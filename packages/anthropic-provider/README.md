@@ -195,6 +195,18 @@ Pictures went the same through both doors: read as bytes, and refused by link.
 
 Not tried: Ollama's own servers.
 
+## A file in a model's turn
+
+Claude writes no file into its own turns. Another provider's model may: OpenAI's draws pictures, and each arrives as a `file` part in its turn. A history that holds one is refused by this provider before anything is sent:
+
+```
+anthropic: cannot send a file in a model turn
+```
+
+- **Anthropic's API takes none there.** Sent as it was, on 2026-12-05, a picture that `gpt-5.4-mini` drew was refused by Anthropic with "'image' blocks are not permitted within assistant turns". The provider says so first, as `@ai-patterns/openai-provider` and `@ai-patterns/chat-completions-provider` do for a file their APIs do not take.
+- **The file is not dropped, and not moved for you.** Either would change what the history says.
+- **To let Claude see it, hand it over as the user's.** The library's README has [the few lines that do](https://github.com/shovon/ai-patterns/blob/main/packages/conversation/README.md#files-a-model-makes). Tried the same day with `claude-haiku-5-5`: with the picture in a user message straight after the turn it was in, Claude named its shape and colour.
+
 ## Betas
 
 The provider calls the SDK's beta namespace, `client.beta.messages.stream`. A request that names no beta is answered as it is on the stable one. To reach what only a beta has, name the beta in the settings, as `betas`, beside the settings it brings.
