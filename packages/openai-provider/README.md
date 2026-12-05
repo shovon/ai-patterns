@@ -246,17 +246,35 @@ Where an answer cites what a search found, or a file, each citation is a `source
 
 ## OpenAI on Azure
 
-The provider asks a client for one thing, the call it makes. The SDK's `AzureOpenAI` has it.
+The provider asks a client for one thing, the call it makes. The SDK's `AzureOpenAI` has it, and so has the plain client pointed at Azure:
 
 ```ts
-import { AzureOpenAI } from "openai";
+import OpenAI, { AzureOpenAI } from "openai";
 import { openai } from "@ai-patterns/openai-provider";
 
-const gpt = openai(new AzureOpenAI({ endpoint, apiVersion }));
+// The SDK's Azure client, with a version of Azure's API.
+const gpt = openai(new AzureOpenAI({ endpoint, apiVersion: "2025-04-01-preview" }));
+
+// Or the plain client at Azure's v1 address, which takes no version.
+const same = openai(new OpenAI({ baseURL: `${endpoint}/openai/v1/`, apiKey }));
+
+const reply = gpt({ messages, settings: { openai: { model: "my-deployment" } } });
 ```
 
 - The settings are addressed to `openai`, and what comes back goes by that name: the models are OpenAI's there.
+- **The model is the deployment's name,** the one you gave it on Azure, and not the model's own.
+- **Azure says a little more of a response than OpenAI does,** such as its `content_filters`. It is in the turn's `details`, under `openai`, with the rest.
 - The type is exported as `OpenAIClient`. Anything with that one call is one, such as a client of yours that wraps the SDK's.
+
+Both were run on 2026-12-05, against a deployment of `gpt-4.1-mini`:
+
+| The client | What Azure did |
+|---|---|
+| `AzureOpenAI`, with `2025-04-01-preview`, `2025-03-01-preview` or `latest` | Answered |
+| `AzureOpenAI`, with `preview` | Refused, as not found |
+| The plain client at the v1 address | Answered |
+
+Through the first: a plain reply with a system prompt, the tool loop, and a shape. A reply cut short by `max_output_tokens` ended as `length`, as with OpenAI's own API. A request for a deployment that does not exist made the stream throw, with Azure's error.
 
 ## Another vendor's API that works like OpenAI's
 
@@ -394,9 +412,10 @@ Against OpenAI's API and Anthropic's together, on 2026-12-04, with `gpt-5.4-mini
 
 Under another name, against another vendor: [Ollama](#ollama-a-vendor-that-needs-no-key), on 2026-12-05.
 
+On Azure, with the SDK's Azure client and with the plain one: [OpenAI on Azure](#openai-on-azure), on 2026-12-05.
+
 Checked only with the SDK's `fetch` replaced, never against a live API:
 
 - A computer call's safety checks, acknowledged in its result, and a computer call of several actions.
 - A response left incomplete by a content filter.
-- The Azure client.
 - A history of Anthropic's that holds its reasoning, sent here. In the one tried live, the model had not reasoned.
