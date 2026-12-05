@@ -478,7 +478,28 @@ messages.push(await inlined(user(file("application/pdf", new URL("http://localho
 A model turn may hold a file too, where a provider's model makes one, such as an image it drew. It arrives whole, as a `file` part among the turn's other parts, and a portable history keeps it.
 
 - Claude does not write files into its turns, so the Anthropic provider never yields one.
-- Handed a history in which another model did, the Anthropic provider sends the file as it sends any other. Whether a file may sit in a model turn is Anthropic's to say, and its API's error is what tells you.
+- Handed a history in which another model did, a provider whose API takes no file in a model turn refuses it before anything is sent, with an error that says so. Anthropic's is one, and so is the Chat Completions provider. The file is not dropped, and not moved for you.
+
+To let such a model see the file, hand it over as the user's, straight after the turn it was in:
+
+```ts
+import { user, type PortableMessage } from "@ai-patterns/conversation";
+
+/** A history with each model turn's files taken out of it, and given as the user's straight after. */
+const filesMoved = (messages: readonly PortableMessage[]): PortableMessage[] =>
+  messages.flatMap((message): PortableMessage[] => {
+    if (message.from !== "model") return [message];
+    const files = message.content.filter((part) => part.type === "file");
+    if (files.length === 0) return [message];
+    return [{ ...message, content: message.content.filter((part) => part.type !== "file") }, user(...files)];
+  });
+
+const reply = claude({ messages: filesMoved(messages), settings });
+```
+
+- It is for a turn that had ended. A turn whose calls are still waiting on results needs those results directly after it, and a user message put there would be in their way.
+- The model that reads it is told the file is the user's. It does not know it was drawn.
+- Keep your own history as it was. The provider whose model made the file takes it back where it sat.
 
 ## Sources
 

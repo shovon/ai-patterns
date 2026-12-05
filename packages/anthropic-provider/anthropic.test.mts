@@ -1356,7 +1356,7 @@ test("a file type Anthropic cannot take is an error, not a silent drop", async (
   await assert.rejects(collect(provider({ messages: [audio] })), /audio\/wav/);
 });
 
-test("a file a model made, in another provider's turn, goes to Anthropic as a file does anywhere", async () => {
+test("a file a model made, in another provider's turn, is refused before anything is sent", async () => {
   const sent: any[] = [];
   const provider = claudeWith(client(sent, says("A cat.")), options);
   // A portable history in which some other model drew a picture.
@@ -1370,28 +1370,28 @@ test("a file a model made, in another provider's turn, goes to Anthropic as a fi
     },
     user(textPart("what did you draw?")),
   ];
-  await collect(provider({ messages }));
-  assert.deepEqual(sent[0].messages[1], {
-    role: "assistant",
-    content: [
-      { type: "text", text: "Here it is." },
-      {
-        type: "image",
-        source: { type: "base64", media_type: "image/png", data: "AQID" },
-      },
-    ],
-  });
-  // A kind Anthropic cannot take is an error there too, never a silent drop.
-  const sung: PortableMessage = {
-    from: "model",
-    content: [file("audio/wav", new Uint8Array())],
-    end: "stop",
-  };
+  // Anthropic's API takes no file in a model turn. The file is not moved, and not dropped.
   await assert.rejects(
-    collect(provider({ messages: [user(textPart("sing")), sung, user(textPart("again"))] })),
-    /audio\/wav/,
+    collect(provider({ messages })),
+    /anthropic: cannot send a file in a model turn/,
   );
-  assert.equal(sent.length, 1);
+  assert.throws(
+    () => params({ messages, settings: { anthropic: options } }),
+    /anthropic: cannot send a file in a model turn/,
+  );
+  assert.equal(sent.length, 0);
+
+  // Moved into a user message by the caller, it goes as a file does anywhere.
+  const moved: PortableMessage[] = [
+    messages[0]!,
+    { from: "model", content: [{ type: "text", text: "Here it is." }], end: "stop" },
+    user(drawn, textPart("what did you draw?")),
+  ];
+  await collect(provider({ messages: moved }));
+  assert.deepEqual(sent[0].messages[2].content[0], {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "AQID" },
+  });
 });
 
 // ── Documents and sources ───────────────────────────────────────────────────

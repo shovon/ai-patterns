@@ -212,7 +212,7 @@ With `{ type: "image_generation" }` among OpenAI's tools, the model can draw.
 
 - The picture arrives whole, as a `file` part in the turn. Its `details`, under OpenAI's name, hold the rest of what OpenAI said of the drawing, such as the prompt as OpenAI revised it.
 - Sent back to OpenAI, the two are put together again as the drawing it was, so the model can be asked to change it.
-- Any other provider is handed a file.
+- Any other provider is handed a file. One whose API takes no file in a model turn, such as Anthropic's, refuses it with an error that says so: see [files a model makes](https://github.com/shovon/ai-patterns/blob/main/packages/conversation/README.md#files-a-model-makes) for how to hand it over.
 - A drawing that failed holds no picture, and is a `native` part.
 - OpenAI's API takes no other file in a model turn. A history in which another provider's model made one is refused, with an error that says so.
 
@@ -337,6 +337,7 @@ Against OpenAI's API and Anthropic's together, on 2026-12-04, with `gpt-5.4-mini
 - One history across the two providers, each way, with a tool call in each. Each vendor went on from the other's history with a call of its own, and answered from both results.
 - A call's id made by the other vendor. Anthropic took one OpenAI made, of 37 characters, beginning `call_`. OpenAI took one of Anthropic's, of 30 characters, beginning `toolu_`.
 - OpenAI's history held its reasoning, which was left out on the way to Anthropic, as [above](#reasoning-and-what-openai-keeps).
+- A picture OpenAI's model drew, sent to Anthropic in the turn it was in, on 2026-12-05. Anthropic refused it: its API takes no picture in a model turn. The Anthropic provider now refuses such a history before it is sent. With the picture moved into a user message, Claude named its shape and colour.
 
 Checked only with the SDK's `fetch` replaced, never against a live API:
 

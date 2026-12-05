@@ -621,10 +621,10 @@ export const named = <Name extends string>(
   ): Anthropic.Beta.BetaContentBlockParam[] => {
     switch (part.type) {
       // A file a model made, in another provider's turn: Claude writes none
-      // into its own. It goes as a file does anywhere, and whether one may sit
-      // in a model turn is Anthropic's to say.
+      // into its own. Anthropic's API takes no file in a model turn, so it is
+      // refused here, where the error can say so. It is not moved elsewhere.
       case "file":
-        return [fileBlock(part, part.settings?.[name])];
+        throw new Error(`${name}: cannot send a file in a model turn`);
       // Shown, never sent. The thinking block itself goes back as a native part.
       case "reasoning":
         return [];
