@@ -326,6 +326,7 @@ Against OpenAI's API on 2026-12-04, with `gpt-5.4-mini` and version 7.69.0 of th
 - A citation of a file, with two text files given to file search and a question that needed both. Each citation was a `source` with no `span`, with the file's name as its `title`, yielded after the sentence it backs. The search itself was a `native` part, which `pendingToolCalls` does not give. That history was carried on, and the next answer cited a file too.
 - A shell in a container of OpenAI's, with `environment: { type: "container_auto" }`. What it did was two `native` parts, the call and what its command gave, and `pendingToolCalls` gave neither. That history was carried on twice: with the shell asked for again, when OpenAI ran the next command in the same container, and with no shell among the tools.
 - A call made by a program of OpenAI's, with `gpt-5.6-luna`, a tool that only a program may call, and `{ type: "programmatic_tool_calling" }`. The program was a `native` part. Each of its three calls was a `tool_call` whose `details` named the program as its `caller`, and went through the loop as any call does. What the program gave was a `native` part, and the answer followed. `gpt-5.4-mini`, `gpt-5.4` and `gpt-5.5` refused the tool.
+- A computer call, on 2026-12-05, with `{ type: "computer" }` and a made-up screen: a picture drawn for the check, which changed when clicked in the right place. Each call was a `tool_call` named `computer`, with a list of one action as its input, and went through the loop as any call does. The result's picture went back as the screenshot, and the model clicked where the picture showed it should. That history was carried on. Not seen: a safety check to acknowledge, since OpenAI raised none, and a call of several actions.
 - A response that failed. The stream threw each time, and no `end` was made up:
   - Before a stream began: a picture or a PDF by a link that could not be fetched, a PDF whose bytes are no PDF, and a model that does not exist. The SDK's error was thrown, with OpenAI's status and message.
   - As the stream's only event, an `error`: a picture whose bytes are no picture. The SDK threw for it.
@@ -341,7 +342,7 @@ Against OpenAI's API and Anthropic's together, on 2026-12-04, with `gpt-5.4-mini
 
 Checked only with the SDK's `fetch` replaced, never against a live API:
 
-- A computer call.
+- A computer call's safety checks, acknowledged in its result, and a computer call of several actions.
 - A response left incomplete by a content filter.
 - The Azure client, and a provider under another name.
 - A history of Anthropic's that holds its reasoning, sent here. In the one tried live, the model had not reasoned.
