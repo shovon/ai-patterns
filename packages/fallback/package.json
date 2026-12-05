@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/fallback",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A second provider for when the first cannot answer, for @ai-patterns/conversation: one for a provider that fails, and one for a provider that declines.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@ai-patterns/anthropic-provider": "*",

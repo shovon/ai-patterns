@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/agent",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A model, its instructions and its tools as one provider for @ai-patterns/conversation: the tool loop as a function, and an agent made from it.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@ai-patterns/anthropic-provider": "*",
