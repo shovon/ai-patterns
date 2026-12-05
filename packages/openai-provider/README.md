@@ -277,6 +277,58 @@ const reply = acme({ messages, settings: { acme: { model: "acme-large" } } });
 - One history can pass between the vendor's provider and OpenAI's. Each sends back its own reasoning and leaves out the other's, and a call the other made goes as a plain function's.
 - This is for the Responses API. A vendor that serves only Chat Completions is not reached by it, and is by [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md).
 
+### Ollama: a vendor that needs no key
+
+[Ollama](https://ollama.com) runs models on your own machine, and serves them in the form of the Responses API. So this example can be run by anybody, with no key and no bill:
+
+```sh
+ollama pull qwen3:4b
+ollama serve
+```
+
+```ts
+import OpenAI from "openai";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { named } from "@ai-patterns/openai-provider";
+
+// Ollama, on this machine. It asks for no key, and the SDK asks for one: any text will do.
+const ollama = named("ollama").provider(
+  new OpenAI({ baseURL: "http://localhost:11434/v1", apiKey: "any text will do" }),
+);
+
+const answer = await text(
+  ollama({
+    messages: [user(textPart("Write a haiku about rain."))],
+    settings: { ollama: { model: "qwen3:4b" } },
+  }),
+);
+```
+
+It was run on 2026-12-05, against Ollama 0.40.21 with `qwen3:4b`, a model that calls tools and thinks, and `gemma3:4b` for a picture. What worked, as with OpenAI's own API:
+
+- A plain reply, with a system prompt of two parts.
+- **Everything went by the name.** The turn's `details`, each part's `details` and every `native` part were under `ollama`, and an error the provider threw began with `ollama:`.
+- A tool call, its result, and an answer. Two calls in one turn both came.
+- The model's working is a `reasoning` part, and Ollama's reasoning item a `native` part under the name. Sent back in a history, it was taken.
+- A `shape` gave JSON, and a picture sent as its bytes was read by the model that sees them.
+- `store: false` and a `reasoning` setting were taken.
+- One history passed between this provider and OpenAI's own, each way, with a tool call in it. Each left out the other's reasoning, and went on from the other's call.
+
+What a model does is the model's, and not Ollama's. `qwen3:4b` reads no pictures, and a request that holds one is refused, with an error that says so.
+
+Where Ollama differs from OpenAI:
+
+| | OpenAI | Ollama |
+|---|---|---|
+| A reply cut short by `max_output_tokens` | Ends as `length`, and the response says it is incomplete | Is cut, but the response says it completed, so the turn ends as `stop` |
+| The tokens spent reasoning | Counted, as `usage.reasoning` | Given as 0, though the model had reasoned |
+
+**Nothing tells you that a reply was cut short.** The one sign is a `usage.output` that equals the limit you set. It is something to check for yourself, and not to wait for an `end` of `length`.
+
+Ollama serves two other forms as well: Anthropic's, which [`@ai-patterns/anthropic-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/anthropic-provider/README.md#ollama-a-vendor-that-needs-no-key) reaches, and Chat Completions, which [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md) reaches. Through both of those, a reply cut short ended as `length`.
+
+Not tried through this door: a request cancelled as it streams, a picture by link, and Ollama's own servers.
+
 ## Make the call yourself
 
 The provider is two functions put together, and both are exported. `params` makes what OpenAI's SDK is asked from a request. `read` makes the library's parts from the events of the SDK's stream.
@@ -340,9 +392,11 @@ Against OpenAI's API and Anthropic's together, on 2026-12-04, with `gpt-5.4-mini
 - OpenAI's history held its reasoning, which was left out on the way to Anthropic, as [above](#reasoning-and-what-openai-keeps).
 - A picture OpenAI's model drew, sent to Anthropic in the turn it was in, on 2026-12-05. Anthropic refused it: its API takes no picture in a model turn. The Anthropic provider now refuses such a history before it is sent. With the picture moved into a user message, Claude named its shape and colour.
 
+Under another name, against another vendor: [Ollama](#ollama-a-vendor-that-needs-no-key), on 2026-12-05.
+
 Checked only with the SDK's `fetch` replaced, never against a live API:
 
 - A computer call's safety checks, acknowledged in its result, and a computer call of several actions.
 - A response left incomplete by a content filter.
-- The Azure client, and a provider under another name.
+- The Azure client.
 - A history of Anthropic's that holds its reasoning, sent here. In the one tried live, the model had not reasoned.
