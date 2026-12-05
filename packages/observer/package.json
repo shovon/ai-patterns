@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/observer",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "What lets you see what a provider does, for @ai-patterns/conversation: a tracer for what goes in and comes out, and a way to read an agent with its sub-agents' work in view.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@ai-patterns/agent": "*",
