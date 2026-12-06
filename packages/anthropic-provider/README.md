@@ -72,25 +72,28 @@ const answer = await text(
 
 ### Why the name matters
 
-One history can pass between the vendor's provider and Anthropic's, because each sends back only what is its own:
+One history can pass between the vendor's provider and Anthropic's. The name on each kept part says whose it is, and each provider's `cleaned` goes by it:
 
 ```ts
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
 
 const claude = anthropic(new Anthropic());
+// Each vendor's cleaning, before its own provider.
+const forDeepseek = named("deepseek").cleaned;
 
 // A history either may add to: each one's hints and details, by name.
 const messages: AnthropicMessage<"anthropic" | "deepseek">[] = [user(textPart("Why is the sky blue?"))];
-messages.push(...(await collect(deepseek({ messages, settings: { model: "deepseek-v4-pro", max_tokens: 8000 } }))));
+messages.push(...(await collect(deepseek({ messages: forDeepseek(messages), settings: { model: "deepseek-v4-pro", max_tokens: 8000 } }))));
 messages.push(user(textPart("And at sunset?")));
-messages.push(...(await collect(claude({ messages, settings: { model: "claude-opus-5-5", max_tokens: 64000 } }))));
+messages.push(...(await collect(claude({ messages: cleaned(messages), settings: { model: "claude-opus-5-5", max_tokens: 64000 } }))));
 ```
 
-- The vendor's thinking is a `native` part under the vendor's name. Anthropic's provider leaves it out, and sends the turn's words.
-- With `anthropic(client)` pointed at the vendor, that thinking would be stored as Anthropic's. Sent to Anthropic later, it would go along, with a signature Anthropic did not make.
-- It holds the other way too: the vendor is never sent Anthropic's thinking, nor what Anthropic's own tools did.
-- The same goes for sources, a call's toolset, and every hint: each provider reads the entry under its own name and no other.
+- The vendor's thinking is a `native` part under the vendor's name. Anthropic's `cleaned` leaves it out, so Anthropic is sent the turn's words.
+- **Without `cleaned`, it goes along.** A provider sends a `native` part as it is, under any name. Anthropic is then sent thinking with a signature it did not make, and what it makes of that is Anthropic's to say.
+- With `anthropic(client)` pointed at the vendor, that thinking would be stored as Anthropic's, and no helper could tell the two apart.
+- It holds the other way too: with its own `cleaned` before it, the vendor is never sent Anthropic's thinking, nor what Anthropic's own tools did.
+- Sources, a call's toolset and every hint need no cleaning: each provider reads the entry under its own name and no other.
 - **None of this holds of a request's settings.** They carry no name. Claude's and the vendor's are one type, so one given in place of the other compiles, and is sent. Keep each with its provider, bound by a closure, above all where the two stand behind one function: see [a fallback across two vendors](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors).
 
 ### What the vendor takes
@@ -99,7 +102,7 @@ messages.push(...(await collect(claude({ messages, settings: { model: "claude-op
 - The types are the SDK's under every name. So a setting is checked as one Anthropic defines, and a block reads as Anthropic's does. What the vendor's API puts in a block is the vendor's to say.
 - The call is the SDK's `client.beta.messages.stream`, which posts to `/v1/messages` under the client's `baseURL`.
 
-DeepSeek's documentation gives the address above. The provider was checked under another name with the SDK's `fetch` replaced: the request goes to that address, and a history crosses between the two names as described. Nothing was run against DeepSeek's live API.
+DeepSeek's documentation gives the address above. The provider was checked under another name with the SDK's `fetch` replaced: the request goes to that address, and a history crosses between the two names as described, with each one's `cleaned` before it. Nothing was run against DeepSeek's live API.
 
 ### Ollama: a vendor that needs no key
 
@@ -194,6 +197,44 @@ Ollama serves the Chat Completions form too, and [`@ai-patterns/chat-completions
 Pictures went the same through both doors: read as bytes, and refused by link.
 
 Not tried: Ollama's own servers.
+
+## A history Anthropic will not take
+
+The provider sends the history it is given. It adds nothing to it, takes nothing from it, and replaces no id in it. Some of what a history may hold, Anthropic refuses, and you meet that as Anthropic's error:
+
+| A history that holds | Sent as it is |
+|---|---|
+| A call with no result, from a turn that was cut off or a call you did not run | Refused: every call has to be answered in the very next message |
+| A call's id that holds anything but letters, digits, `_` and `-`, as another vendor's may | Refused |
+| Another provider's `native` part | Sent as it came, for Anthropic to make what it will of |
+| A turn with nothing to send, such as one that is reasoning alone | Sent empty, and refused |
+
+To have the history changed so that Anthropic takes it, put `cleaned` before the provider:
+
+```ts
+import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new Anthropic());
+
+const tidy = (request: AnthropicRequest) =>
+  claude({ ...request, messages: cleaned(request.messages) });
+```
+
+`tidy` is a provider, and goes wherever `claude` went. What `cleaned` does:
+
+- **Leaves out another provider's `native` parts.**
+- **Leaves out a message that would then send nothing.**
+- **Gives every call with no result one that says it was not run,** marked as a failure.
+- **Replaces an id Anthropic would refuse,** in the call and in its result.
+
+And how:
+
+- It gives back a copy, and leaves the history as it was. A history that needs nothing is given back as it is, and cleaned twice is cleaned once.
+- It is made of pieces you can use alone, all exported: `notRun`, the result for a call that was never answered, and `fitsId` and `freshId`, Anthropic's rule for an id and an id that fits. With `answerToolCalls` and `fitToolIds` from `@ai-patterns/conversation`, one change and not the others is a line: `answerToolCalls(messages, notRun)`.
+- A provider made by `named` has its own, as `named("deepseek").cleaned`. It keeps the `native` parts under that name.
+- Behind a [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors), each vendor's cleaning goes before its own provider.
+
+What is refused before anything is sent is another matter, and is still refused: see the next section.
 
 ## A file in a model's turn
 

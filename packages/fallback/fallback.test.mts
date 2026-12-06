@@ -17,11 +17,12 @@ import {
   type Takes,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import type {
-  AnthropicOut,
-  AnthropicRequest,
+import {
+  cleaned as forClaude,
+  type AnthropicOut,
+  type AnthropicRequest,
 } from "@ai-patterns/anthropic-provider";
-import type { OpenAIOut, OpenAIRequest } from "@ai-patterns/openai-provider";
+import { cleaned as forGpt, type OpenAIOut, type OpenAIRequest } from "@ai-patterns/openai-provider";
 import { fallback, unlessRefused } from "./fallback.ts";
 
 // ── Stand-ins ───────────────────────────────────────────────────────────────
@@ -371,11 +372,16 @@ void (async (
   claude: Takes<AnthropicRequest, AnthropicOut>,
   gpt: Takes<OpenAIRequest, OpenAIOut>,
 ) => {
-  // Each is bound to its own settings first, so the request carries none.
+  // Each is bound to its own settings first, so the request carries none, and
+  // has its own cleaning before it, so each vendor is sent a history it takes.
   const opus = (request: Omit<AnthropicRequest, "settings">) =>
-    claude({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 1024 } });
+    claude({
+      ...request,
+      messages: forClaude(request.messages),
+      settings: { model: "claude-opus-5-5", max_tokens: 1024 },
+    });
   const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
-    gpt({ ...request, settings: { model: "gpt-5.5" } });
+    gpt({ ...request, messages: forGpt(request.messages), settings: { model: "gpt-5.5" } });
 
   // Claude, or GPT when Claude fails or declines.
   const either = fallback(unlessRefused(opus, gpt55), gpt55);

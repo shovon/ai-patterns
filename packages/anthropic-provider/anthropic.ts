@@ -6,6 +6,7 @@ import {
   fitToolIds,
   textPart,
   toolResult,
+  type AnyMessage,
   type End,
   type FilePart,
   type ModelMessage,
@@ -20,6 +21,7 @@ import {
   type TextPart,
   type ToolCall,
   type ToolInputPart,
+  type ToolMessage,
   type ToolResult,
   type ToolSpec,
   type Usage,
@@ -367,14 +369,28 @@ const cite = (
   ).blocks;
 };
 
-// Anthropic rejects a tool-call id holding anything but letters, digits, "_" and "-".
-// The rule is taken from the API's own validation error; it is not in the reference.
-const fitsAnthropic = (id: string) => /^[a-zA-Z0-9_-]+$/.test(id);
-const freshId = (n: number) => `toolu_fitted_${n}`;
+// ── What `cleaned` is made of ───────────────────────────────────────────────
+//
+// The provider sends the history it is given. What follows is for a caller
+// who wants a history changed so that Anthropic will take it: `cleaned` does
+// all of it, and each piece is exported for one who wants a part.
 
-// Anthropic rejects a history in which a tool call is not answered in the very
-// next message. A call left without a result is given this one on the way out.
-const unrun = (call: ToolCall) =>
+/**
+ * Anthropic's rule for a tool call's id: letters, digits, "_" and "-", and at
+ * least one of them. The rule is taken from the API's own validation error; it
+ * is not in the reference. It is what `fitToolIds` is given as `fits`.
+ */
+export const fitsId = (id: string): boolean => /^[a-zA-Z0-9_-]+$/.test(id);
+/** An id Anthropic takes, for the nth id that does not fit. It is what `fitToolIds` is given as `fresh`. */
+export const freshId = (n: number): string => `toolu_fitted_${n}`;
+
+/**
+ * The result for a call that was never given one: it says the call was not
+ * run, and is marked as a failure. Anthropic rejects a history in which a
+ * call is not answered in the very next message. It is what `answerToolCalls`
+ * is given as `missing`.
+ */
+export const notRun = (call: ToolCall): ToolResult =>
   toolResult(
     call,
     [textPart("Not run: this call was never given a result.")],
@@ -448,9 +464,9 @@ const spent = (usage: Anthropic.Beta.BetaUsage): Usage => {
  *
  * The name is all that differs. It is on every native part the provider
  * yields, and it is the one entry the provider reads in a `settings` and
- * writes in a `details`. So one history can pass between this vendor's
- * provider and Anthropic's: each sends back its own native parts and sources,
- * and leaves out the other's.
+ * writes in a `details`. It is also what `cleaned` goes by, to leave out
+ * another provider's native parts for a caller who asks. The provider itself
+ * leaves none out: it sends the history it is given.
  *
  * Nothing here knows the vendor. Where its API is, is the client's to say, as
  * its `baseURL`. The types are the SDK's under every name: what another
@@ -469,6 +485,15 @@ export const named = <Name extends string>(
   provider: (
     client: AnthropicClient,
   ) => Takes<AnthropicRequest<Name>, AnthropicOut<Name>>;
+  /**
+   * A history changed so that the vendor will take it, for a caller who asks:
+   * another provider's native parts and what would then be an empty message
+   * left out, every call with no result given one, and an id the vendor would
+   * refuse replaced. The provider does none of it.
+   */
+  cleaned: <M extends AnyMessage>(
+    messages: readonly M[],
+  ) => readonly (M | ToolMessage)[];
 } => {
   // An entry under this provider's name. A key that is computed is typed as
   // any string, so that it is this one name is said here, once.
@@ -574,10 +599,6 @@ export const named = <Name extends string>(
     }
   };
 
-  // The name is the only evidence a stored native part offers about its value.
-  const isOwn = (part: NativePart): part is AnthropicNative<Name> =>
-    part.provider === name;
-
   // The toolset a call belongs to, as Anthropic said when it made the call. A
   // history may come from storage, written by anything, so it is read with care:
   // a name that is no string is no name.
@@ -647,8 +668,11 @@ export const named = <Name extends string>(
             cache_control: cache(part),
           },
         ];
+      // Sent as it is, under any name: the provider takes nothing out of a
+      // history. What Anthropic makes of another vendor's block is Anthropic's
+      // to say. `cleaned` leaves such a part out, for a caller who asks.
       case "native":
-        return isOwn(part) ? [part.value] : [];
+        return [part.value as Anthropic.Beta.BetaContentBlockParam];
       default:
         throw unsendable(part);
     }
@@ -934,25 +958,67 @@ export const named = <Name extends string>(
     settings,
   }: AnthropicRequest<Name>): AnthropicBody => {
     const { tools: theirs, ...own } = settingsOf(settings);
-    // A result filled in on the way out holds no settings, so the history is
-    // still one of this provider's, under any name.
-    const complete = answerToolCalls(
-      messages,
-      unrun,
-    ) as readonly AnthropicMessage<Name>[];
-    const history = fitToolIds(complete, fitsAnthropic, freshId);
-    // Read once the ids are the ones sent, so a result still finds its call.
-    const toolsetOfCall = toolsets(history);
+    const toolsetOfCall = toolsets(messages);
     return {
       ...own,
       output_config: outputConfig(own.output_config, shape),
       system: instructions(system),
-      // Anthropic has no empty turn; one can be left after foreign parts are dropped.
-      messages: history
-        .map((m) => message(m, toolsetOfCall))
-        .filter((m) => m.content.length > 0),
+      // The history as it was given: nothing is added to it, nothing is taken
+      // from it, and no id in it is replaced. See `cleaned`.
+      messages: messages.map((m) => message(m, toolsetOfCall)),
       tools: toolsSent(ownTools(theirs), tools),
     };
+  };
+
+  /** Whether a message, sent as it is, would hold nothing: Anthropic has no empty turn. */
+  const sendsNothing = (m: AnthropicMessage<Name>): boolean => {
+    try {
+      return message(m, new Map()).content.length === 0;
+    } catch {
+      // What cannot be sent at all is not nothing: the provider says why when it is sent.
+      return false;
+    }
+  };
+
+  /**
+   * A history changed so that Anthropic will take it. The provider does none
+   * of this itself: it sends what it is given. Put this before the provider
+   * where you want it:
+   *
+   *     claude({ ...request, messages: cleaned(request.messages) })
+   *
+   * - Another provider's `native` parts are left out.
+   * - A message that would then send nothing is left out.
+   * - Every call with no result is given one that says it was not run.
+   * - An id Anthropic would refuse is replaced, in the call and in its result.
+   *
+   * It gives back a copy and leaves the history as it was. A history that
+   * needs none of it is given back as it is, and cleaned twice is cleaned once.
+   */
+  const cleaned = <M extends AnyMessage>(
+    messages: readonly M[],
+  ): readonly (M | ToolMessage)[] => {
+    const kept = messages.flatMap((m): M[] => {
+      const said: AnyMessage = m;
+      const content =
+        said.from === "model"
+          ? said.content.filter(
+              (part) =>
+                part.type !== "native" ||
+                (part as NativePart).provider === name,
+            )
+          : said.content;
+      const own =
+        content.length === said.content.length
+          ? m
+          : ({ ...m, content } as M);
+      return sendsNothing(own as unknown as AnthropicMessage<Name>) ? [] : [own];
+    });
+    const fitted = fitToolIds(answerToolCalls(kept, notRun), fitsId, freshId);
+    return fitted.length === messages.length &&
+      fitted.every((m, i) => m === messages[i])
+      ? messages
+      : fitted;
   };
 
   // The second half: the library's parts, read from the SDK's stream.
@@ -1061,7 +1127,7 @@ export const named = <Name extends string>(
       );
     };
 
-  return { params, read, provider };
+  return { params, read, provider, cleaned };
 };
 
 // ── Under Anthropic's own name ──────────────────────────────────────────────
@@ -1103,3 +1169,22 @@ export const read = own.read;
  * makes the same under that vendor's name.
  */
 export const anthropic = own.provider;
+
+/**
+ * A history changed so that Anthropic will take it. The provider sends the
+ * history it is given, and changes nothing in it. This is the change, for a
+ * caller who wants it, put before the provider with a closure:
+ *
+ *     const tidy = (request: AnthropicRequest) =>
+ *       claude({ ...request, messages: cleaned(request.messages) });
+ *
+ * - Another provider's `native` parts are left out.
+ * - A message that would then send nothing is left out.
+ * - Every call with no result is given one that says it was not run (`notRun`).
+ * - An id Anthropic would refuse is replaced, in the call and in its result
+ *   (`fitsId`, `freshId`).
+ *
+ * It gives back a copy and leaves the history as it was. A history that needs
+ * none of it is given back as it is, and cleaned twice is cleaned once.
+ */
+export const cleaned = own.cleaned;

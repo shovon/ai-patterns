@@ -65,7 +65,7 @@ A call further back in the history that never got a result is not given:
 
 <<< ./pending-tool-calls.test.ts#last-turn
 
-Such a history is not broken, and there is nothing to mend. When it is sent, the provider gives each call that was never answered a result of its own. The history you hold keeps what happened.
+Such a history is not broken, and it keeps what happened. But a provider sends it as it is, and some vendors refuse a call that was never answered. To have each such call given a result that says it was not run, put the provider's `cleaned` before it: [A history a vendor will not take](/guide/a-history-a-vendor-will-not-take) shows how.
 
 ## Only the tool message directly after the turn
 

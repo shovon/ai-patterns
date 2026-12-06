@@ -4,6 +4,7 @@ import {
   answerToolCalls,
   textPart,
   toolResult,
+  type AnyMessage,
   type End,
   type FilePart,
   type ModelMessage,
@@ -18,6 +19,7 @@ import {
   type TextPart,
   type ToolCall,
   type ToolInputPart,
+  type ToolMessage,
   type ToolResult,
   type ToolSpec,
   type Usage,
@@ -289,10 +291,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const images = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const isImage = (mediaType: string) => images.includes(mediaType);
 
-// The API rejects a history in which a call is never answered. A call left
-// without a result is given this one on the way out. Anthropic's endpoint of
-// this form refused one, by name. OpenAI's own has not been tried.
-const unrun = (call: ToolCall) =>
+// ── What `cleaned` is made of ───────────────────────────────────────────────
+//
+// The provider sends the history it is given. `cleaned` is for a caller who
+// wants a history changed so that a vendor of this form will take it.
+
+/**
+ * The result for a call that was never given one: it says the call was not
+ * run. Some vendors of this form reject a history in which a call is never
+ * answered: OpenAI's own API and Anthropic's endpoint both did. It is what
+ * `answerToolCalls` is given as `missing`.
+ */
+export const notRun = (call: ToolCall): ToolResult =>
   toolResult(
     call,
     [textPart("Not run: this call was never given a result.")],
@@ -399,6 +409,14 @@ export const named = <Name extends string>(
   provider: (
     client: ChatCompletionsClient,
   ) => Takes<ChatCompletionsRequest<Name>, ChatCompletionsOut<Name>>;
+  /**
+   * A history changed so that the vendor will take it, for a caller who asks:
+   * a turn that would send nothing left out, and every call with no result
+   * given one. The provider does none of it.
+   */
+  cleaned: <M extends AnyMessage>(
+    messages: readonly M[],
+  ) => readonly (M | ToolMessage)[];
 } => {
   // An entry under this provider's name. A key that is computed is typed as
   // any string, so that it is this one name is said here, once.
@@ -558,7 +576,8 @@ export const named = <Name extends string>(
   /**
    * A model turn as the API takes it back: one message from the assistant,
    * with its words and its calls. Text concatenates exactly, so the turn's
-   * text is joined. A turn that said nothing and called nothing sends nothing.
+   * text is joined. A turn that said nothing and called nothing is sent with
+   * neither: the provider takes no turn out.
    *
    * Reasoning, tool input and sources send nothing. Neither does a native
    * part, under any name: this API has no item of a vendor's own to take
@@ -587,7 +606,8 @@ export const named = <Name extends string>(
           throw unsendable(part);
       }
     }
-    if (text === "" && calls.length === 0) return [];
+    // A turn with nothing to send is sent with nothing in it. `cleaned`
+    // leaves such a turn out, for a caller who asks.
     return [
       {
         role: "assistant",
@@ -751,21 +771,59 @@ export const named = <Name extends string>(
     settings,
   }: ChatCompletionsRequest<Name>): ChatCompletionsBody => {
     const { tools: theirs, response_format, ...own } = settingsOf(settings);
-    // A result filled in on the way out holds no settings, so the history is
-    // still one of this provider's, under any name.
-    const history = answerToolCalls(
-      messages,
-      unrun,
-    ) as readonly ChatCompletionsMessage<Name>[];
     const sent = format(response_format, shape);
     const told = toolsSent(ownTools(theirs), tools);
     return {
       ...own,
       ...(sent !== undefined && { response_format: sent }),
-      messages: [...instructions(system), ...history.flatMap(message)],
+      // The history as it was given: nothing is added to it, and nothing is
+      // taken from it. See `cleaned`.
+      messages: [...instructions(system), ...messages.flatMap(message)],
       ...(told !== undefined && { tools: told }),
       stream: true,
     };
+  };
+
+  /** Whether a model turn, sent as it is, would hold neither words nor calls. */
+  const sendsNothing = (m: AnyMessage): boolean => {
+    if (m.from !== "model") return false;
+    try {
+      const [sent] = turn(m.content as never) as {
+        content?: unknown;
+        tool_calls?: unknown;
+      }[];
+      return sent?.content === undefined && sent?.tool_calls === undefined;
+    } catch {
+      // What cannot be sent at all is not nothing: the provider says why when it is sent.
+      return false;
+    }
+  };
+
+  /**
+   * A history changed so that a vendor of this form will take it. The provider
+   * does none of this itself: it sends what it is given. Put this before the
+   * provider where you want it:
+   *
+   *     acme({ ...request, messages: cleaned(request.messages) })
+   *
+   * - A turn that would send nothing is left out: one that holds neither words
+   *   nor calls, such as one that is only another provider's `native` parts.
+   * - Every call with no result is given one that says it was not run.
+   *
+   * No id is replaced: what an id may be is each vendor's to say, and
+   * `fitToolIds` is there for one that refuses some. It gives back a copy and
+   * leaves the history as it was. A history that needs none of it is given
+   * back as it is, and cleaned twice is cleaned once.
+   */
+  const cleaned = <M extends AnyMessage>(
+    messages: readonly M[],
+  ): readonly (M | ToolMessage)[] => {
+    const kept = messages.filter((m) => !sendsNothing(m));
+    const answered = answerToolCalls(kept, notRun);
+    return answered.length === messages.length &&
+      answered.every((m, i) => m === messages[i])
+      ? messages
+      : answered;
   };
 
   // The second half: the library's parts, read from the SDK's stream.
@@ -933,5 +991,5 @@ export const named = <Name extends string>(
       );
     };
 
-  return { params, read, provider };
+  return { params, read, provider, cleaned };
 };

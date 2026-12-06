@@ -5,6 +5,7 @@ import { params as toAnthropic } from "@ai-patterns/anthropic-provider";
 import { params as toResponses } from "@ai-patterns/openai-provider";
 import {
   named,
+  notRun,
   type ChatCompletionsChunk,
   type ChatCompletionsClient,
   type ChatCompletionsMessage,
@@ -12,6 +13,7 @@ import {
   type ChatCompletionsRequest,
 } from "./chat-completions.ts";
 import {
+  answerToolCalls,
   collect,
   file,
   pendingToolCalls,
@@ -324,16 +326,16 @@ test("a model turn goes back as one message: its words joined, and its calls", (
   ]);
 });
 
-test("a turn that only called goes with no content, and one that said and called nothing is not sent", () => {
-  const body = acme.params({
-    messages: [
-      ...hi,
-      { from: "model", content: [{ type: "reasoning", text: "Hm." }], end: "stop" },
-      { from: "model", content: [{ type: "tool_call", id: "c1", name: "weather", input: {} }], end: "stop" },
-      { from: "tool", content: [answer("c1", "Sunny.")] },
-    ],
-    settings,
-  });
+test("a turn that only called goes with no content; one that said and called nothing is sent with neither, and `cleaned` leaves it out", () => {
+  const messages: Message[] = [
+    ...hi,
+    { from: "model", content: [{ type: "reasoning", text: "Hm." }], end: "stop" },
+    { from: "model", content: [{ type: "tool_call", id: "c1", name: "weather", input: {} }], end: "stop" },
+    { from: "tool", content: [answer("c1", "Sunny.")] },
+  ];
+  // The provider takes no turn out: the one with nothing to say is sent with nothing in it.
+  assert.deepEqual(acme.params({ messages, settings }).messages[1], { role: "assistant" });
+  const body = acme.params({ messages: acme.cleaned(messages), settings });
 
   assert.deepEqual(body.messages.slice(1), [
     {
@@ -373,15 +375,40 @@ test("a file in a tool's result is refused, saying which call's: a result is tex
   );
 });
 
-test("a call left with no result is answered on the way out", () => {
-  const body = acme.params({
-    messages: [
-      ...hi,
-      { from: "model", content: [{ type: "tool_call", id: "c1", name: "weather", input: {} }], end: "stop" },
-      user(textPart("Never mind.")),
-    ],
-    settings,
-  });
+test("`cleaned` leaves the history as it was; cleaned twice is cleaned once, and a history that needs nothing is given back as it is", () => {
+  const untidy = (): Message[] => [
+    ...hi,
+    { from: "model", content: [{ type: "native", provider: "other", value: { thinking: "theirs" } }], end: "stop" },
+    { from: "model", content: [textPart("Checking."), { type: "tool_call", id: "c1", name: "weather", input: {} }], end: "stop" },
+    user(textPart("Never mind.")),
+  ];
+  const messages = untidy();
+  const once = acme.cleaned(messages);
+  assert.deepEqual(messages, untidy());
+  // The turn that was another provider's part alone is gone, and the call has a result.
+  assert.deepEqual(once.map((m) => m.from), ["user", "model", "tool", "user"]);
+  assert.deepEqual(once[2]!.content, [notRun({ type: "tool_call", id: "c1", name: "weather", input: {} })]);
+  // No id is replaced: what an id may be is each vendor's to say.
+  assert.equal(acme.cleaned([{ from: "model", content: [{ type: "tool_call", id: "odd id/1", name: "t", input: {} }], end: "stop" }] as Message[])[0]!.content[0]!.type, "tool_call");
+  assert.deepEqual(acme.cleaned(once), once);
+  assert.equal(acme.cleaned(once), once);
+  assert.equal(acme.cleaned(hi), hi);
+  // The one piece it is made of, used alone.
+  assert.deepEqual(answerToolCalls(messages, notRun).map((m) => m.from), ["user", "model", "model", "tool", "user"]);
+});
+
+test("a call left with no result is sent with none; `cleaned` gives it one", () => {
+  const messages: Message[] = [
+    ...hi,
+    { from: "model", content: [{ type: "tool_call", id: "c1", name: "weather", input: {} }], end: "stop" },
+    user(textPart("Never mind.")),
+  ];
+  // The provider sends the history as it is: the call, and no result for it.
+  assert.deepEqual(
+    acme.params({ messages, settings }).messages.map((sent) => sent.role),
+    ["user", "assistant", "user"],
+  );
+  const body = acme.params({ messages: acme.cleaned(messages), settings });
 
   assert.deepEqual(body.messages[2], {
     role: "tool",

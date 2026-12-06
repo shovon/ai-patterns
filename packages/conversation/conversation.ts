@@ -300,9 +300,10 @@ export type Request<
 // tells nothing of the kind emits the call alone, and nothing else changes.
 //
 // Anything provider-specific travels as a NativePart carrying the provider's
-// name. A provider sends its own native parts back to its API and leaves out
-// everyone else's, so one history can pass between providers without losing
-// what each of them needs.
+// name. A provider sends a native part's value back as it is, under any name:
+// it takes nothing out of a history. The name is there for whoever cleans a
+// history before it is sent, so that one history can pass between providers
+// without losing what each of them needs.
 //
 // What only one provider understands sits in one of two fields, under that
 // provider's name, and nowhere else: `settings` for what is addressed to a
@@ -335,15 +336,20 @@ export type Request<
 // that takes a request without them and gives the provider one with them. Two
 // providers behind one function, as in a fallback, are each bound first.
 //
+// A provider sends the history it is given. It adds nothing to it, takes
+// nothing from it, and replaces no value in it. Where a vendor refuses what a
+// history may hold, the caller meets the vendor's error, and the change that
+// would get it taken is a helper the caller applies. Two such changes are
+// here, for a helper to be made of, or for a caller to use alone:
+//
 // A tool call's id is whatever the provider that made the call chose, and it
 // must be unique within a history. Providers disagree about what an id may
-// look like, so a provider rewrites the ids it cannot accept on the way out
-// (fitToolIds). The history keeps the originals.
+// look like. `fitToolIds` rewrites the ids one cannot accept, in a copy.
 //
 // A history may hold a tool call that was never answered: its turn was cut
-// off, or stopped, or the call was simply not run. A provider that needs every
-// call answered gives such a call a result on the way out (answerToolCalls). The
-// history keeps what happened.
+// off, or stopped, or the call was simply not run. `answerToolCalls` gives
+// such a call a result, in a copy, for a vendor that needs every call
+// answered.
 //
 // A request may ask for the answer in a shape. Each API takes a schema in its
 // own dialect, so a provider fits the schema on the way out (fitSchema). It may
@@ -894,7 +900,8 @@ export type Runs<
  * result. A history that ends any other way is waiting on nothing.
  *
  * So it may be asked again when only some of the calls are answered, and it
- * gives the rest: the ones `answerToolCalls` would otherwise answer for you.
+ * gives the rest: the ones `answerToolCalls` would give a result of its own
+ * to, were you to ask it. No provider answers a call for you.
  * Their results belong in the tool message that is already there, beside the
  * others, or in a new one when there is none yet. That is where `append` puts
  * a result, so `results.reduce(append, messages)` is the history with them in.

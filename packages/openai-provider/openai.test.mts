@@ -2,9 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import OpenAI, { AzureOpenAI } from "openai";
 import Anthropic from "@anthropic-ai/sdk";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned as forClaude } from "@ai-patterns/anthropic-provider";
 import {
+  cleaned,
+  fitsId,
+  freshId,
   named,
+  notRun,
   openai,
   params,
   read,
@@ -17,9 +21,11 @@ import {
   type OpenAITool,
 } from "./openai.ts";
 import {
+  answerToolCalls,
   append,
   collect,
   file,
+  fitToolIds,
   isSource,
   pendingToolCalls,
   supported,
@@ -353,7 +359,7 @@ test("request: each origin is translated to its item; the model turn goes back a
   ]);
 });
 
-test("a call left without a result is answered on the way out, and the history keeps what happened", () => {
+test("a call left without a result is sent with none; `cleaned` gives it one, and the history keeps what happened", () => {
   const messages: OpenAIMessage[] = [
     user(textPart("weather?")),
     {
@@ -364,7 +370,12 @@ test("a call left without a result is answered on the way out, and the history k
     user(textPart("never mind")),
   ];
   const before = structuredClone(messages);
-  assert.deepEqual(asked({ messages }).input.slice(1, 3), [
+  // The provider sends the history as it is: the call, and no result for it.
+  assert.deepEqual(
+    asked({ messages }).input.map((sent: any) => sent.type),
+    ["message", "function_call", "message"],
+  );
+  assert.deepEqual(asked({ messages: cleaned(messages) }).input.slice(1, 3), [
     { type: "function_call", call_id: "call_1", name: "get_weather", arguments: "{}" },
     {
       type: "function_call_output",
@@ -375,7 +386,73 @@ test("a call left without a result is answered on the way out, and the history k
   assert.deepEqual(messages, before);
 });
 
-test("a call's id that OpenAI would refuse is made acceptable, and still pairs with its result", () => {
+// ── `cleaned`, and what it is made of ───────────────────────────────────────
+
+// A history that wants all three changes: another provider's private part
+// beside OpenAI's own, an id OpenAI would refuse, and a call never answered.
+const reasoned = { type: "reasoning", id: "rs_1", summary: [] };
+const untidy = (): PortableMessage[] => [
+  user(textPart("go")),
+  {
+    from: "model",
+    end: "stop",
+    content: [
+      { type: "native", provider: "openai", value: reasoned },
+      { type: "native", provider: "other", value: { type: "thinking", thinking: "theirs" } },
+      textPart("Checking."),
+      { type: "tool_call", id: "x".repeat(65), name: "get_weather", input: {} },
+    ],
+  },
+  user(textPart("never mind")),
+];
+
+test("`cleaned` does the three things the provider no longer does, and leaves the history as it was", () => {
+  const messages = untidy();
+  const once = cleaned(messages);
+  assert.deepEqual(messages, untidy());
+  const call = { type: "tool_call", id: "call_fitted_0", name: "get_weather", input: {} } as const;
+  assert.deepEqual(once, [
+    user(textPart("go")),
+    { from: "model", end: "stop", content: [{ type: "native", provider: "openai", value: reasoned }, textPart("Checking."), call] },
+    { from: "tool", content: [notRun(call)] },
+    user(textPart("never mind")),
+  ]);
+  // Not cleaned, the other provider's part is sent as it came, the id as it is, and no result.
+  assert.deepEqual(
+    asked({ messages: messages as OpenAIMessage[] }).input.map((sent: any) => sent.type),
+    ["message", "reasoning", "thinking", "message", "function_call", "message"],
+  );
+  assert.deepEqual(
+    asked({ messages: once as OpenAIMessage[] }).input.map((sent: any) => sent.type),
+    ["message", "reasoning", "message", "function_call", "function_call_output", "message"],
+  );
+});
+
+test("cleaned twice is cleaned once, and a history that needs nothing is given back as it is", () => {
+  const once = cleaned(untidy());
+  assert.deepEqual(cleaned(once), once);
+  assert.equal(cleaned(once), once);
+  const tidy: PortableMessage[] = [user(textPart("hi")), { from: "model", content: [textPart("Hello.")], end: "stop" }];
+  assert.equal(cleaned(tidy), tidy);
+});
+
+test("each piece `cleaned` is made of does its one thing alone, and under another name it keeps that name's parts", () => {
+  const messages = untidy();
+  const answered = answerToolCalls(messages, notRun);
+  assert.deepEqual(answered.map((m) => m.from), ["user", "model", "tool", "user"]);
+  assert.equal(answered[1], messages[1]);
+  assert.deepEqual([fitsId("x".repeat(65)), fitsId("weird id/with:chars"), fitsId("")], [false, true, false]);
+  const fitted = fitToolIds(messages, fitsId, freshId);
+  assert.equal((fitted[1]!.content.at(-1) as { id: string }).id, "call_fitted_0");
+  assert.deepEqual(fitted.map((m) => m.from), ["user", "model", "user"]);
+  // Under the other's name, it is OpenAI's part that is left out.
+  assert.deepEqual(
+    named("other").cleaned(messages)[1]!.content.flatMap((part) => (part.type === "native" ? [part.provider] : [])),
+    ["other"],
+  );
+});
+
+test("a call's id that OpenAI would refuse is sent as it is; `cleaned` makes it acceptable, and it still pairs with its result", () => {
   const long = "x".repeat(65);
   const messages: OpenAIMessage[] = [
     {
@@ -394,8 +471,13 @@ test("a call's id that OpenAI would refuse is made acceptable, and still pairs w
       ],
     },
   ];
+  // The provider replaces no id.
   assert.deepEqual(
     asked({ messages }).input.map((sent: any) => sent.call_id),
+    [long, "toolu_01A", long, "toolu_01A"],
+  );
+  assert.deepEqual(
+    asked({ messages: cleaned(messages) }).input.map((sent: any) => sent.call_id),
     ["call_fitted_0", "toolu_01A", "call_fitted_0", "toolu_01A"],
   );
 });
@@ -446,14 +528,17 @@ const claudeSays = (words: string) =>
     { type: "message_stop" },
   ];
 
-test("one history across the two real providers: each gets its own private parts back, and only its own", async () => {
+test("one history across the two real providers, each with its own `cleaned` before it: each gets its own private parts back, and only its own", async () => {
   const toOpenAI: any[] = [];
   const toAnthropic: any[] = [];
   const thinksThenSays = (words: string) =>
     sse([...thinks(0), ...speaks(1, "msg_1", [words]), finish()]);
-  const gpt = gptWith(
+  const bare = gptWith(
     client(toOpenAI, thinksThenSays("O1"), thinksThenSays("O2")),
   );
+  // Each vendor's cleaning goes before its own provider.
+  const gpt: Provider<PortableMessage, any> = (request) =>
+    bare({ ...request, messages: cleaned(request.messages) });
   const claude = anthropic(
     new Anthropic({
       apiKey: "test",
@@ -476,6 +561,7 @@ test("one history across the two real providers: each gets its own private parts
   const viaClaude: Provider<PortableMessage, any> = (request) =>
     claude({
       ...request,
+      messages: forClaude(request.messages),
       settings: { model: "claude-opus-5-5", max_tokens: 1024 },
     });
   await hit(gpt, "one");
@@ -1419,9 +1505,9 @@ test("under another name the provider is the same but for the name: in what it y
   assert.deepEqual(Object.keys(turn.details ?? {}), ["acme"]);
   assert.deepEqual(Object.keys(turn.content.at(-1)?.details ?? {}), ["acme"]);
 
-  // Sent under OpenAI's own name, nothing addressed to the vendor goes along:
+  // Cleaned and sent under OpenAI's own name, nothing addressed to the vendor goes along:
   // not its reasoning, not the message's phase, and its call is a plain function's.
-  const crossed = asked({ messages: messages as unknown as OpenAIMessage[] });
+  const crossed = asked({ messages: cleaned(messages as unknown as OpenAIMessage[]) });
   assert.deepEqual(crossed.input.slice(1), [
     { type: "message", role: "assistant", content: "Checking." },
     { type: "function_call", call_id: "call_1", name: "get_weather", arguments: '{"city":"Toronto"}' },
