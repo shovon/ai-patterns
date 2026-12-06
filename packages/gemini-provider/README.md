@@ -1,0 +1,339 @@
+# @ai-patterns/gemini-provider
+
+Google's Gemini as a provider for [`@ai-patterns/conversation`](https://github.com/shovon/ai-patterns/blob/main/packages/conversation/README.md). Google's SDK is yours to install, and the provider is made with a client from it: one for the Gemini API, with a key, or one for [Vertex AI](#gemini-on-vertex-ai).
+
+```sh
+npm install @ai-patterns/conversation @ai-patterns/gemini-provider @google/genai
+```
+
+```ts
+import { GoogleGenAI } from "@google/genai";
+import { collect, pendingToolCalls, textPart, toolResult, user, type ToolSpec } from "@ai-patterns/conversation";
+import { gemini, type GeminiMessage } from "@ai-patterns/gemini-provider";
+
+// A provider is a function. This one is Google's.
+const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
+const settings = { model: "gemini-3.8-flash", store: false };
+
+const clock = {
+  name: "clock",
+  description: "The current time, as ISO 8601.",
+  schema: { type: "object", properties: {} },
+} as const satisfies ToolSpec;
+
+const messages: GeminiMessage[] = [user(textPart("What time is it?"))];
+
+for (;;) {
+  messages.push(...(await collect(flash({ messages, tools: [clock], settings }))));
+  const calls = pendingToolCalls(messages);
+  if (calls.length === 0) break;
+  messages.push({ from: "tool", content: calls.map((call) => toolResult(call, [textPart(new Date().toISOString())])) });
+}
+```
+
+Everything the library's README says of a provider holds for this one: streaming, the loop, structured outputs, files, sources and cancelling. What follows is what is Google's own.
+
+## Which of Google's APIs
+
+Google has two APIs that do this job. The provider speaks the Interactions API, which is the one Google advises for new work.
+
+- The call is the SDK's `ai.interactions.create`, for a model's reply that streams.
+- A conversation there is a list of steps, each of one kind: what the user said, what the model said, a thought, a call, a result.
+- `generateContent` is the older API, with a request and a stream of another shape, and is not read here.
+- The SDK is `@google/genai`. An older one, `@google/generative-ai`, is still on npm and is not the one to use: Google has deprecated it.
+- Google also serves Gemini through an API shaped like OpenAI's Chat Completions. [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md) is the provider for that form. Gemini has not been tried through it.
+
+## Settings
+
+The provider is made with a client and nothing else. Google's settings go on each request, in `settings`, as they are. There is no name around them: a request is given to one provider.
+
+```ts
+const answer = await text(
+  flash({
+    messages: [user(textPart("Write a haiku about rain."))],
+    settings: {
+      model: "gemini-3.8-flash",
+      store: false,
+      generation_config: { thinking_level: "low", max_output_tokens: 2000 },
+    },
+  }),
+);
+```
+
+- They are everything `interactions.create` takes for a model besides `input`, `system_instruction` and `stream`. Among them are `model`, `store`, `previous_interaction_id` and `response_format`, and `tools` for [the tools Google defines](#googles-own-tools). It is the SDK's own type, so a setting Google adds later needs nothing but a newer SDK.
+- Most of what shapes a reply sits one level down, in `generation_config`: `max_output_tokens`, `thinking_level`, `thinking_summaries`, `tool_choice`, `temperature`.
+- They are sent as they are. The provider fills nothing in, and keeps nothing from one request to the next.
+- A request with no settings is refused before anything is sent: there is no model to send it to.
+- **Settings written for another vendor are sent as they are.** Nothing on them says whose they are. So keep each vendor's with its provider, bound by a closure, above all where two vendors stand behind one function: see [a fallback across two vendors](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors).
+- What the request is comes from the request: its messages, its system prompt and a function you define cannot be set there. A `shape` on the request is used in place of a `response_format`.
+
+## What Google keeps
+
+Google keeps an interaction unless it is told not to, and goes on from one it kept.
+
+- **`store` is yours to say.** Left out, Google keeps the interaction. With `store: false` it keeps nothing, and gives the interaction no id.
+- **`previous_interaction_id` goes on from a kept interaction.** Only what is new is then sent as `messages`: a call's results, or the next question. The library holds no state, so which id to go on from is yours to keep.
+- **A turn's id is the interaction's**, where Google gave one: `turn.id`. With `store: false` a turn has no `id`.
+
+The provider adds neither setting. A history sent whole, with `store: false`, is the way that works with every other provider.
+
+## Thinking
+
+A Gemini model thinks before it answers, and what it thought comes back as a step of its own.
+
+- **A thought is a `native` part**, under the name `gemini`, with a `signature` and, where one was asked for, a `summary`. It goes back to Google as it came.
+- **A `reasoning` part says a thought has begun**, and then holds its summary as it is written. It is for showing, and is never sent.
+- **A summary is asked for** with `generation_config: { thinking_summaries: "auto" }`. `gemini-3.8-flash` gave one. `gemini-4-hydrogen` and `gemini-3.5-flash-lite` gave none, and no error.
+- **A signature sent back changed is refused:** "Invalid thought signature".
+- **`max_output_tokens` counts thinking.** With 40 allowed, a reply was cut after 2 tokens of text, having spent 34 thinking.
+- **One Gemini model takes another's thoughts.** Turns of text were passed between `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3.6-flash` and `gemini-3.1-flash-image`, thoughts and all, and each was taken.
+
+## Tools
+
+A tool is plain data, and is told to Gemini as a function. A tool may carry Google's own settings for it, under the name `gemini`:
+
+```ts
+const readFile = {
+  name: "read_file",
+  description: "Read a file from the workspace.",
+  schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  settings: { gemini: { defer_loading: true } },
+} as const satisfies GeminiTool;
+```
+
+- The entry takes every setting Google's API has for a function. It is sent as it is. What the tool is, its name, description and schema, comes from the tool.
+- Every other provider ignores the entry and is told the same tool.
+- A call arrives as a `tool_call`, with its input told as it is written, as `tool_input` parts. Every call Google made had an id.
+- **A result is sent with the name of its function.** Google refuses one without: "Name cannot be empty." A result holds its call's id and no name, so the provider reads the name from the call in the history. A result whose call is not in the history is sent with no name, and Google refuses it.
+- A result marked as an error is sent as one, and a result may hold a file.
+- A call's input goes to Google as an object. One that never became JSON, from a turn that was cut off, is the text the model wrote, and Google refuses it: "Expected an object, got string."
+
+### Google's own tools
+
+The tools Google defines go in `settings.tools`, and are sent as they are, before the request's:
+
+```ts
+const settings = {
+  model: "gemini-3.8-flash",
+  store: false,
+  tools: [{ type: "google_search" }, { type: "code_execution" }],
+} satisfies GeminiSettings;
+```
+
+- They are every tool the SDK knows but a function you define: Google Search, code execution, URL context, file search, Maps, retrieval, the computer and an MCP server.
+- **What each did arrives as `native` parts**, a call and then its result, in the order Google ran them. None is a call for you to run.
+- **Each goes back to Google as it came.** Google's stream gives a step as it begins and then its pieces, and never the step whole, so the provider joins each from its pieces. A search and a run of code, joined that way, were sent back and taken.
+- A function of your own is refused in `settings.tools`, with an error that says it goes in the request's `tools`.
+- Every tool is sent. Where one of Google's and one of yours have the same name, both go, and what Google makes of that has not been tried.
+
+## A history Google will not take
+
+The provider sends the history it is given. It adds nothing to it, takes nothing from it, and replaces no id in it. Some of what a history may hold, Google refuses, and you meet that as Google's error:
+
+| A history that holds | Sent as it is |
+|---|---|
+| A call another vendor's model made, in the exchange still under way | Refused: "Function call is missing a thought_signature in functionCall parts." |
+| Another provider's `native` part | Refused: "The value 'reasoning' is not supported for 'type' at 'input[1]'." |
+| A call another vendor's model made, in an exchange that is over | Taken |
+| A call with no result, from a turn that was cut off or a call you did not run | Taken |
+| A call's id of any form, such as one of Anthropic's, or one with spaces in it | Taken |
+| A model turn with nothing to send, such as one that is reasoning alone | Taken: it sends no step |
+
+**The first row is every call Claude or GPT made that is still being answered.** Google asks that a call be behind a thought with a signature, which only its own model writes. It holds to that every model turn after the last user message, and none before it. So a history that began with another vendor can be carried on by Gemini once its exchange is over, and is refused while a tool loop is in the middle.
+
+To have the history changed so that Google takes it, put `cleaned` before the provider:
+
+```ts
+import { gemini, cleaned, type GeminiRequest } from "@ai-patterns/gemini-provider";
+
+const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
+
+const tidy = (request: GeminiRequest) =>
+  flash({ ...request, messages: cleaned(request.messages) });
+```
+
+`tidy` is a provider, and goes wherever `flash` went. What `cleaned` does:
+
+- **Leaves out another provider's `native` parts.**
+- **Puts a stand-in thought before a call that has no thought of Google's.** It goes before the first call of each model turn after the last user message, where no thought of Google's with a signature comes before that call. One serves every call in the turn.
+
+And how:
+
+- **The stand-in is Google's own.** It is a thought whose signature is the fixed text `context_engineering_is_the_way_to_go`, which Google gives for a call its model did not make, and takes. It is exported as `standIn`, and goes in the history as a `native` part under the name `gemini`.
+- **It does no more than gets a history taken.** A call with no result is left with none, an id is left as it is, and an exchange that is over is not touched.
+- It gives back a copy, and leaves the history as it was. A history that needs nothing is given back as it is, and cleaned twice is cleaned once.
+- A provider made by `named` has its own, as `named("other").cleaned`. It keeps the `native` parts under that name, and puts its stand-in under it.
+- Behind a [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors), each vendor's cleaning goes before its own provider.
+
+A history Gemini made goes to another vendor through that vendor's `cleaned`, which leaves Google's thoughts out.
+
+## Structured outputs
+
+A `shape` on the request is asked for as Google's `response_format`: text that is JSON, with the schema as you wrote it.
+
+```ts
+const person = {
+  type: "object",
+  properties: { name: { type: "string", maxLength: 40 }, age: { type: "integer", minimum: 0, maximum: 150 } },
+  required: ["name", "age"],
+} as const;
+
+const answer = parse(person, JSON.parse(await text(flash({ messages, shape: { schema: person }, settings }))));
+```
+
+- **The schema is sent as it was written.** Google took one with bounds on a text, a number and a list, and with an object that was not closed.
+- A shape needs no name and has no settings for Google.
+- It is used in place of a `response_format` in the settings. With no shape, one in the settings goes as it is, which is how audio or an image is asked for.
+- What is sent is `{ type: "text", mime_type: "application/json", schema }`. Google refuses a schema with no `mime_type` beside it: "schema can only be set when mimeType is application/json."
+- **A shape and a tool in one request did not end with `gemini-3.8-flash`.** Given the tool's result, it called the tool again, three times of three, and never wrote the JSON. `gemini-4-hydrogen` and `gemini-3.6-flash` wrote it. With `generation_config: { tool_choice: "none" }` on the request that holds the result, `gemini-3.8-flash` wrote it too.
+
+## Files
+
+A file goes to Google as the kind its media type is:
+
+| The media type | Google's kind |
+|---|---|
+| `image/…` | `image` |
+| `audio/…` | `audio` |
+| `video/…` | `video` |
+| Anything else | `document` |
+
+- A file goes by its bytes, or by link as Google's `uri`. Which files Google reads is its API's to say.
+- A file may carry Google's own settings for it, under the name `gemini`, such as the `resolution` an image is read at: `settings: { gemini: { resolution: "low" } }`. They are sent as they are, and read on a file in a user message, not on one inside a tool result.
+- A file in a tool result is sent in the result.
+
+### A file the model makes
+
+A model that makes pictures, such as `gemini-3.1-flash-image`, gives each as a `file` part in its turn.
+
+- Its `details`, under the name `gemini`, hold the rest of what Google said of it. Sent back to Google, the two are put together again, in the turn the file was in.
+- **A file in a model turn is sent in that turn**, whoever made it: Google's form has a place for one. A picture in a model turn, with no thought before it, was taken by `gemini-3.8-flash`.
+- A turn with a drawn picture was sent back to the model that drew it, and taken.
+- **Given to another Gemini model with its thoughts, a drawn picture's turn was refused:** "Request contains an invalid argument." With the thoughts taken out, it was taken.
+- Seen once, and not again: a turn that streamed with its words first and its only thought before the picture. Sent back as it came, Google refused it: "Model turns with images must start with a thought block in Nano Banana models."
+- Audio and video a model makes are read the same way, and have not been tried.
+
+## Sources
+
+Where an answer cites what a search found, each citation is a `source` part.
+
+- Google tells of the citations once the text is written. Each source is yielded then, after the text so far.
+- Its `span` reaches from where the passage begins to the end of the text yielded so far.
+- Its `details`, under the name `gemini`, hold the annotation as Google gave it, with where the passage begins and ends.
+- **Google counts that place in bytes of UTF-8**, and `end_index` is the passage's last byte. An accented letter is two bytes and most emoji four, where a string's `length` counts them as one and two. The `span` is counted as a string's `length` counts.
+- A citation of a file has the file's name as its `title`, and one of a place the place's name.
+- **On Vertex AI a search's sources came with no `span`.** There Google wrote the text, then the search's own steps, and told of the citations only after them. A source supports the text directly before it, and by then that text was behind other parts. So each source there follows the search's parts, `supported` gives nothing for it, and where its passage sits is in its `details` alone.
+- No source is sent back: the text goes back to Google as plain words.
+
+## How a turn ends
+
+| The interaction's `status` | `end` | |
+|---|---|---|
+| `completed` | `stop` | Met |
+| `requires_action` | `stop` | Met: the turn holds calls, and waits for their results |
+| `incomplete` | `length` | Met: a reply cut short by `max_output_tokens` |
+| `budget_exceeded` | `length` | Read from its name |
+| `requires_continuation` | `pause` | Read from its name |
+| `failed` | The stream throws | Read from its name |
+| Any other, `cancelled` among them | `unknown` | |
+
+- A stream that stops before Google says how the interaction ended throws. No `end` is made up.
+- **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On Vertex AI that is how a request Google refuses for what it holds arrives. Through the Gemini API the same request is refused before the stream, as the SDK's own error.
+- **`usage.output` is Google's output and its thinking, added.** Google counts thinking apart, as `total_thought_tokens`, and the library counts reasoning within the output. `usage.reasoning` is the thinking alone.
+- `usage.input` is Google's `total_input_tokens`, which already counts the tokens read from a cache.
+- The turn's `details`, under the name `gemini`, hold the interaction as Google closed it: `turn.details?.gemini?.status`, `usage`, `service_tier` and the rest. It is the API's own object as it came, without its steps.
+- Google has not been seen to end a turn as a refusal, and the provider has no status it reads as one.
+
+## Cancelling
+
+A request's `signal` is given to the SDK, and is also watched by the provider.
+
+- Given before the request is sent, nothing is sent, and the stream throws.
+- **Given as the reply streams, the stream throws at once**, and reads no further. It does not wait for the SDK.
+- Where the SDK stops the request itself, its own error is what is thrown, an `APIUserAbortError`. Where it does not, the provider throws the signal's reason.
+- **The SDK has not stopped for the signal every time.** Through the Gemini API it did, each time it was tried. Through Vertex AI it read on to the end of the reply on 2026-12-05, none of two, and stopped at once on 2026-12-06, two of two. That is why the provider watches the signal too.
+- Whether Google goes on writing a reply nobody reads is not known.
+
+## Gemini on Vertex AI
+
+The provider asks a client for one thing, the call it makes. The SDK's client has it wherever it points:
+
+```ts
+const onVertex = gemini(new GoogleGenAI({ vertexai: true, project, location: "global" }));
+```
+
+- The name is `gemini` in both places: the models are Google's own.
+- **A request Google refuses for what it holds arrives as an `error` event**, once the stream has begun. The provider throws for it.
+- A model that does not exist is refused with a 400 there, "not supported by the Interactions API", where the Gemini API gives a 404.
+- Not every model is served in every location. `gemini-3.6-flash` was not served in `global`.
+- **An interaction that was not kept has an empty id there**, where the Gemini API gives none. The provider takes an empty id for none, so a turn has no `id` either way. The turn's `details` hold it as it came.
+- **A search's steps come after the text there**, and its citations after them: see [Sources](#sources).
+- A reply with a search in it gave nothing for some twenty seconds after its stream began, and then all of it at once.
+
+## Another vendor's API that works like Google's
+
+No other vendor is known to serve an API in Google's form. Should one, `named` makes the same provider under that vendor's name, so that neither vendor's parts and settings are taken for the other's:
+
+```ts
+import { named } from "@ai-patterns/gemini-provider";
+
+const vendor = named("some-vendor");
+const model = vendor.provider(client);
+```
+
+- `named(name)` gives `params`, `read`, `provider` and `cleaned`. `named("gemini")` gives what this package exports.
+- The name is on every `native` part the provider yields, and it is the one entry the provider reads in a `settings` and writes in a `details`.
+- One name stands for one form of API.
+
+## Make the call yourself
+
+The provider is two functions put together, and both are exported. `params` makes what Google's SDK is asked from a request. `read` makes the library's parts from the events of the SDK's stream.
+
+```ts
+import { params, read } from "@ai-patterns/gemini-provider";
+
+// What `gemini(client)` does with a request, once its stream is first read:
+const parts = read(await ai.interactions.create(params(request), { signal: request.signal }));
+```
+
+- `read` takes any async iterable of the stream's events, and nothing else.
+- The second argument to the call is the SDK's own options for one request: headers, a timeout, retries.
+- To reach an event `read` makes nothing of, read the events on their way in, and yield each on.
+- To send a step the library has no part for, add it to what `params` made: `{ ...body, input: [...body.input, step] }`.
+- **An agent of Google's, such as Deep Research, is another request**, with `agent` in place of `model`. `params` makes a request for a model. Whether `read` reads what an agent sends has not been tried.
+- The Live API, batches, the file store and the caches are other calls, and are not made here.
+
+## What has been tried
+
+Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is named, and version 3.7.0 of the SDK. Each was run with a key, through the Gemini API. Those marked "both" were run through Vertex AI as well, in `global`, and went the same way but where it says.
+
+- A plain reply with a system prompt of two parts, the tool loop, and that history carried on with its thoughts in it. Both.
+- Two calls in one turn, both answered. Both.
+- Thinking with a summary asked for, and usage with thinking counted apart. Both.
+- A reply cut short by `max_output_tokens`: the turn ended as `length`. Both. On Vertex AI it was cut while still thinking, and held no text.
+- A shape with bounds and an object that is not closed, as written. Both.
+- A shape and a tool in one request, on three models: see [Structured outputs](#structured-outputs).
+- A picture as its bytes, with a `resolution` said. A tool result that holds a picture, and one marked as an error. Both.
+- Google Search, with its citations, and that history sent back with the search's steps joined from their pieces. Both. On Vertex AI the sources had no `span`.
+- Code execution, and that history sent back. Both.
+- A picture drawn by `gemini-3.1-flash-image`, and its turn sent back to it.
+- One Gemini model's turn given to another, with its thoughts and without, between four models.
+- A model that does not exist, and a request with no settings. Both.
+- A request cancelled as it streams, and one cancelled before it is sent. Both.
+- What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
+- **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
+  - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
+  - A call Claude or GPT made, answered and still under way, was refused by Google as it was. Cleaned, with the stand-in thought before the call, it was taken and answered.
+  - A history Gemini made, with a call in it, was carried on by Claude and by GPT, each with its own `cleaned` before it.
+
+Not tried:
+
+- A turn that ends as `requires_continuation`, `budget_exceeded`, `failed` or `cancelled`. Each is read from its name.
+- A refusal, and a reply stopped by a safety setting.
+- An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider. It worked with the SDK alone on 2026-12-05.
+- URL context, file search, Maps, retrieval, the computer and an MCP server.
+- Audio and video, given or made.
+- An agent of Google's, such as Deep Research.
+- A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
+- Gemini behind a fallback with another vendor's model.
+- A history passed to or from the Chat Completions provider against a live API.

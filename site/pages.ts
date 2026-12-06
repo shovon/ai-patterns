@@ -20,6 +20,7 @@ export type Site = {
   anthropic: Page[];
   openai: Page[];
   chat: Page[];
+  gemini: Page[];
 };
 
 /** Where the site is read on the web, for a link to it from a README. */
@@ -165,6 +166,7 @@ export const site = (readmes: {
   anthropic: Source;
   openai: Source;
   chat: Source;
+  gemini: Source;
 }): Site => {
   const sources = Object.values(readmes);
   const start = onePage(readmes.start, "index", onTheStartPage);
@@ -175,7 +177,8 @@ export const site = (readmes: {
   const anthropic = pagePerSection(readmes.anthropic, "anthropic");
   const openai = pagePerSection(readmes.openai, "openai");
   const chat = pagePerSection(readmes.chat, "chat-completions");
-  const cuts = [start, ...guide, ...agent, ...observer, ...fallback, ...anthropic, ...openai, ...chat];
+  const gemini = pagePerSection(readmes.gemini, "gemini");
+  const cuts = [start, ...guide, ...agent, ...observer, ...fallback, ...anthropic, ...openai, ...chat, ...gemini];
 
   const finished = ({ path, title, text, file }: Cut): Page => ({
     path,
@@ -192,5 +195,6 @@ export const site = (readmes: {
     anthropic: anthropic.map(finished),
     openai: openai.map(finished),
     chat: chat.map(finished),
+    gemini: gemini.map(finished),
   };
 };
