@@ -119,10 +119,11 @@ export type GeminiNative<Name extends string = "gemini"> = NativePart<
  * the provider's name, the annotation as its API gave it, with the link, file
  * or place it points at and where in the text its passage sits. Google counts
  * that place in bytes of UTF-8, from the start of its step's text, and its
- * `end_index` is the passage's last byte.
+ * `end_index` is the byte after the passage.
  *
- * A citation Google tells of before its text is yielded once that text has
- * been, so that the source follows what it supports.
+ * A citation Google tells of before its text is yielded where its passage
+ * ends: the text is cut there, so that the source follows what it supports
+ * and nothing more.
  */
 export type GeminiSource<Name extends string = "gemini"> = SourcePart & {
   details: Under<Name, Annotation>;
@@ -358,6 +359,18 @@ const size = (text: string): number => {
   for (const point of text) count += bytes(point);
   return count;
 };
+
+// Where a citation's passage begins in its step's text, and the byte after
+// its end, in bytes of UTF-8. One that names no place has neither, and one
+// that names a start alone ends where it begins.
+const begins = (annotation: Annotation): number | undefined =>
+  "start_index" in annotation && typeof annotation.start_index === "number"
+    ? annotation.start_index
+    : undefined;
+const ends = (annotation: Annotation): number | undefined =>
+  "end_index" in annotation && typeof annotation.end_index === "number"
+    ? annotation.end_index
+    : begins(annotation);
 
 // Text parts mean the same as their texts joined, with nothing between them.
 const joined = (content: readonly (TextPart | FilePart)[]) =>
@@ -791,17 +804,19 @@ export const named = <Name extends string>(
   // on across it. Google says where in the step's text a passage begins and
   // ends. A source counts back from the end of the text before it. So its
   // span reaches from where the passage begins to the end of what has been
-  // yielded, which is the passage and whatever came after it. Where the
-  // passage ends is in the details. An annotation that names no place in the
+  // yielded. For a citation told after its text that is the passage and
+  // whatever came after it, and where the passage ends is in the details.
+  // For one told before its text, the text is cut where the passage ends,
+  // and the span is the passage. An annotation that names no place in the
   // text has no span, and neither has one whose passage begins behind a file.
   const cited = (
     annotation: Annotation,
     before: string,
     skipped: number,
   ): GeminiSource<Name> => {
-    const from = "start_index" in annotation ? annotation.start_index : undefined;
+    const from = begins(annotation);
     const span =
-      typeof from === "number" && from >= skipped
+      from !== undefined && from >= skipped
         ? before.length - offset(before, from - skipped)
         : 0;
     const titled =
@@ -982,10 +997,10 @@ export const named = <Name extends string>(
     // stands behind a file. Google counts a citation's place in all of the
     // step's text, on across a file.
     const behind = new Map<number, number>();
-    // The citations Google told of before their text. An agent of Google's
-    // tells of every citation in its answer at once, part of the way through
-    // it. A source supports the text before it, so such a citation waits here
-    // until its passage has been yielded.
+    // The citations Google has told of that are not yielded yet. An agent of
+    // Google's tells of every citation in its answer at once, part of the way
+    // through it. A source supports the text before it, so such a citation
+    // waits here until its passage has been yielded.
     const held = new Map<number, Annotation[]>();
     // `told.latest` is the step whose text is the last thing yielded, sources
     // aside: `read` forgets it when any other part is yielded. A source
@@ -997,45 +1012,78 @@ export const named = <Name extends string>(
     // that is still the last thing yielded, and otherwise none.
     const before = (index: number): string =>
       told.latest === index ? (texts.get(index) ?? "") : "";
-    // Whether a citation's passage is not all yielded yet. Its end is counted
-    // as the passage's last byte, which is what Google's models were seen to
-    // give. If an end is ever the byte after, a passage that closes a piece
-    // of text waits for the next piece, or for the step's end: late, and
-    // never early.
+    // How many bytes of a step's text have been yielded.
+    const yielded = (index: number): number =>
+      (behind.get(index) ?? 0) + size(texts.get(index) ?? "");
+    // Whether a citation's passage is not all yielded yet. Google's end is
+    // the byte after the passage.
     const ahead = (index: number, annotation: Annotation): boolean => {
-      const end =
-        "end_index" in annotation && typeof annotation.end_index === "number"
-          ? annotation.end_index
-          : "start_index" in annotation
-            ? annotation.start_index
-            : undefined;
-      return (
-        typeof end === "number" &&
-        end >= (behind.get(index) ?? 0) + size(texts.get(index) ?? "")
-      );
+      const end = ends(annotation);
+      return end !== undefined && end > yielded(index);
     };
-    // A citation as a source, or kept until its text has come.
-    function* citing(
+    // Whether a place in a step's text is inside the passage of a citation
+    // that waits. A source supports the text directly before it, back to the
+    // first part that is not text. One put inside a passage would stand
+    // between the passage's beginning and its own source, which would then
+    // support less than Google said.
+    const inside = (index: number, at: number): boolean =>
+      (held.get(index) ?? []).some((one) => {
+        const from = begins(one);
+        const to = ends(one);
+        return from !== undefined && to !== undefined && from < at && at < to;
+      });
+    // The citations of a step that can be told now, as sources, in the order
+    // Google told of them: each whose passage has been yielded, unless the
+    // text so far stops inside another's passage, and then they wait for that
+    // passage's end. A file ends the text, so before one nothing waits for
+    // another's passage. At the step's end every one is told, and a citation
+    // whose text never came has no span.
+    function* due(
       index: number,
-      annotation: Annotation,
+      at: "text" | "file" | "end" = "text",
     ): Iterable<GeminiOut<Name>> {
-      if (ahead(index, annotation))
-        held.set(index, [...(held.get(index) ?? []), annotation]);
-      else yield cited(annotation, before(index), behind.get(index) ?? 0);
-    }
-    // The kept citations of a step whose text has now come, in the order
-    // Google told of them. With `all`, every one of them: the step is over,
-    // and a citation whose text never came is told with no span.
-    function* due(index: number, all = false): Iterable<GeminiOut<Name>> {
       const waiting = held.get(index);
       if (!waiting) return;
-      const still = all ? [] : waiting.filter((one) => ahead(index, one));
+      if (at === "text" && inside(index, yielded(index))) return;
+      const still =
+        at === "end" ? [] : waiting.filter((one) => ahead(index, one));
       if (still.length > 0) held.set(index, still);
       else held.delete(index);
       for (const annotation of waiting)
         if (!still.includes(annotation))
           yield cited(annotation, before(index), behind.get(index) ?? 0);
     }
+    // Citations as Google tells of them: each is a source now, after the text
+    // yielded so far, or waits until its passage has been.
+    function* citing(
+      index: number,
+      annotations: readonly Annotation[],
+    ): Iterable<GeminiOut<Name>> {
+      if (annotations.length === 0) return;
+      held.set(index, [...(held.get(index) ?? []), ...annotations]);
+      yield* due(index);
+    }
+    // How much of a text to yield as one part: up to where the passage of a
+    // citation that waits ends in it, so that the source can follow its
+    // passage and nothing more. All of it, where no passage ends in it, or
+    // where each that does ends inside another's. An end that falls inside a
+    // character is taken as the end of that character.
+    const upTo = (index: number, text: string): number => {
+      const here = yielded(index);
+      const marks = [
+        ...new Set(
+          (held.get(index) ?? [])
+            .map(ends)
+            .filter((end): end is number => end !== undefined && end > here),
+        ),
+      ].sort((a, b) => a - b);
+      for (const end of marks) {
+        const at = offset(text, end - here);
+        if (at >= text.length) break;
+        if (!inside(index, here + size(text.slice(0, at)))) return at;
+      }
+      return text.length;
+    };
 
     // One piece of what the model said, as the part it is.
     function* said(
@@ -1043,25 +1091,28 @@ export const named = <Name extends string>(
       piece: Record<string, unknown>,
     ): Iterable<GeminiOut<Name>> {
       if (piece.type === "text") {
-        if (typeof piece.text === "string" && piece.text !== "") {
-          texts.set(index, (texts.get(index) ?? "") + piece.text);
+        // A text is yielded as Google sent it, unless the passage of a
+        // citation that waits ends in it: then it is cut there, and the
+        // source follows its passage. The texts joined are what Google sent.
+        let rest = typeof piece.text === "string" ? piece.text : "";
+        while (rest !== "") {
+          const at = upTo(index, rest);
+          texts.set(index, (texts.get(index) ?? "") + rest.slice(0, at));
           told.latest = index;
-          yield { type: "text", text: piece.text };
+          yield { type: "text", text: rest.slice(0, at) };
+          rest = rest.slice(at);
           yield* due(index);
         }
         if (Array.isArray(piece.annotations))
-          for (const annotation of piece.annotations as Annotation[])
-            yield* citing(index, annotation);
+          yield* citing(index, piece.annotations as Annotation[]);
         return;
       }
       // A file the model made is a file, with the rest of what Google said of
       // it in its details.
       if (isKind(piece.type)) {
         const { data, uri, mime_type, ...rest } = piece;
-        behind.set(
-          index,
-          (behind.get(index) ?? 0) + size(texts.get(index) ?? ""),
-        );
+        yield* due(index, "file");
+        behind.set(index, yielded(index));
         texts.delete(index);
         const at =
           typeof data === "string"
@@ -1144,16 +1195,15 @@ export const named = <Name extends string>(
             } else join(step, delta);
           } else if (delta.type === "text_annotation_delta") {
             // A source is told when Google tells of it, after the text
-            // yielded so far, or when its text has come, if that is later.
+            // yielded so far, or where its passage ends, if that is later.
             const { annotations } = delta as Interactions.StepDelta.TextAnnotationDelta;
-            for (const annotation of annotations ?? [])
-              yield* citing(event.index, annotation);
+            yield* citing(event.index, annotations ?? []);
           } else yield* said(event.index, delta);
           break;
         }
         case "step.stop": {
           known(event.index, "the end");
-          yield* due(event.index, true);
+          yield* due(event.index, "end");
           const call = calling.get(event.index);
           const step = joining.get(event.index);
           calling.delete(event.index);
@@ -1183,7 +1233,7 @@ export const named = <Name extends string>(
               cause: event.interaction,
             });
           // A citation still kept belongs to a step that never ended.
-          for (const index of [...held.keys()]) yield* due(index, true);
+          for (const index of [...held.keys()]) yield* due(index, "end");
           yield ending(event.interaction);
           return;
         // Google sends a request it refuses this way where the stream has

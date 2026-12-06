@@ -218,12 +218,13 @@ A model that makes pictures, such as `gemini-3.1-flash-image`, gives each as a `
 Where an answer cites what a search found, each citation is a `source` part.
 
 - Google tells of the citations once the text is written. Each source is yielded then, after the text so far.
-- **A citation Google tells of before its text is kept until that text has come.** One of Google's agents told of every citation in its answer at once, part of the way through it. A source supports the text before it, so each is yielded once its passage has been. One whose text never comes is yielded when its step ends, with no `span`.
-- Its `span` reaches from where the passage begins to the end of the text yielded so far. So a source told of late takes in what was written after its passage.
+- Its `span` reaches from where the passage begins to the end of the text yielded so far. So a source told of after its text takes in what was written after its passage.
+- **A citation Google tells of before its text is yielded where its passage ends, and the text is cut there.** One of Google's agents told of every citation in its answer at once, part of the way through it. Each of those sources follows its passage and nothing more, so its `span` is the passage. The text parts joined are the text Google sent.
+- **No source is put inside the passage of a citation that is still to come.** A source supports the text directly before it, back to the first part that is not text, so one put there would cut that passage short. A citation whose passage ends there waits for the other passage's end, and its `span` takes in what was written between. No reply seen had passages that overlap.
+- A citation whose text never comes is yielded when its step ends, with no `span`.
 - Its `details`, under the name `gemini`, hold the annotation as Google gave it, with where the passage begins and ends.
-- **Google counts that place in bytes of UTF-8**, and `end_index` is the passage's last byte. An accented letter is two bytes and most emoji four, where a string's `length` counts them as one and two. The `span` is counted as a string's `length` counts.
+- **Google counts that place in bytes of UTF-8**, and `end_index` is the byte after the passage. A passage Google's search cites stops before its sentence's closing mark. An accented letter is two bytes and most emoji four, where a string's `length` counts them as one and two. The `span` is counted as a string's `length` counts.
 - **It counts on across a file the model made.** Where a picture stands between two texts of one step, a place in the second is counted from the start of the first. The `span` is counted in the text directly before the source, which is the second.
-- **An agent's citations read as if `end_index` were the byte after the passage.** If that is so, a passage that closes the text so far is taken for one not yet whole, and its source waits for the next text or the step's end. It is never yielded early.
 - A citation of a file has the file's name as its `title`, and one of a place the place's name.
 - **On Vertex AI a search's sources came with no `span`.** There Google wrote the text, then the search's own steps, and told of the citations only after them. A source supports the text directly before it, and by then that text was behind other parts. So each source there follows the search's parts, `supported` gives nothing for it, and where its passage sits is in its `details` alone.
 - No source is sent back: the text goes back to Google as plain words.
@@ -282,7 +283,7 @@ const research = gemini(ai)({
 - One run was read, on 2026-12-06. It took three minutes, and came as one thought and then the answer.
   - The thought was told as `reasoning`, a piece of its summary at a time, and had no signature.
   - The answer was text, sources, and a picture the agent drew without being asked, as a `file` part.
-- **Its sources point at markers.** The answer holds markers such as `[cite: 1, 2]`, and ends with its own numbered list of links. Each source points at a marker, and not at what its link bears out: see [Sources](#sources).
+- **Its sources point at markers.** The answer holds markers such as `[cite: 1, 2]`, and ends with its own numbered list of links. Each source points at a marker, and not at what its link bears out. For a marker in text still to come, `supported` gives the marker alone: see [Sources](#sources).
 - **While the agent works, Google sends pieces with nothing in them,** some 23 seconds apart. Nothing is made of one.
 - `usage.input` counts what the agent's searches found: see [How a turn ends](#how-a-turn-ends).
 
@@ -413,6 +414,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A shape and a tool in one request, on three models: see [Structured outputs](#structured-outputs).
 - A picture as its bytes, with a `resolution` said. A tool result that holds a picture, and one marked as an error. Both.
 - Google Search, with its citations, and that history sent back with the search's steps joined from their pieces. Both. On Vertex AI the sources had no `span`.
+- Two more searches, with a key, whose passages end at no full stop: a citation's `end_index` is the byte after its passage.
 - Code execution, and that history sent back. Both.
 - A picture drawn by `gemini-3.1-flash-image`, and its turn sent back to it.
 - One Gemini model's turn given to another, with its thoughts and without, between four models.
