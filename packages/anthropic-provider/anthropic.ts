@@ -412,23 +412,98 @@ export const notRun = (call: ToolCall): ToolResult =>
 
 // ── A shape, as Anthropic takes it ──────────────────────────────────────────
 //
-// Anthropic compiles the schema and holds the model to it, but takes a
-// narrower schema than the library does. The rules are from its structured
-// outputs guide. Two limits there are left to the API to report: 24 optional
-// properties and 16 properties with alternatives in one request.
+// A shape's schema is sent as it was written. Anthropic compiles the schema
+// and holds the model to it, but takes a narrower schema than the library
+// does, and refuses the rest. What follows is the change that gets a schema
+// taken, as a helper the caller applies. The rules are from Anthropic's
+// structured outputs guide. Two limits there are left to the API to report: 24
+// optional properties and 16 properties with alternatives in one request.
 
-// The bounds Anthropic does not enforce, each with what the model is told in its place.
+// The bounds Anthropic refuses, each with what the model is told in its place.
+// The list is of what was refused when each was sent alone (claude-haiku-5-5,
+// 2026-12-06), and of nothing else: `minLength` and `maxLength` are taken, so
+// they are left as they were written.
 const bounds: Record<string, (limit: unknown) => string> = {
   minimum: (limit) => `Must be ${limit} or more.`,
   maximum: (limit) => `Must be ${limit} or less.`,
-  minLength: (limit) => `Must be ${limit} or more characters long.`,
-  maxLength: (limit) => `Must be ${limit} or fewer characters long.`,
   minItems: (limit) => `Must have ${limit} or more items.`,
   maxItems: (limit) => `Must have ${limit} or fewer items.`,
 };
-// The one exception: a list may be required to be non-empty.
-const enforced = (keyword: string, limit: unknown) =>
+// The one exception: Anthropic takes a `minItems` of 0 or 1.
+const taken = (keyword: string, limit: unknown) =>
   keyword === "minItems" && (limit === 0 || limit === 1);
+
+/**
+ * One schema with the bounds Anthropic refuses taken out, and each said in
+ * the schema's `description` instead, after whatever was there: "Must be 150
+ * or less." The model is then told of the bound and not held to it, so check
+ * the answer against the schema as it was written, which `parse` does.
+ *
+ * The bounds are `minimum`, `maximum`, `maxItems`, and a `minItems` above 1.
+ * Every other keyword is left as it was written, `minLength` and `maxLength`
+ * among them, which Anthropic takes. It is one of the two rules `fitted` gives
+ * `fitSchema`, which takes it through every schema inside a schema. A schema
+ * with none of those bounds is returned as it is.
+ */
+export const boundsInWords = (schema: Record<string, unknown>): object => {
+  const dropped = Object.keys(bounds).filter(
+    (keyword) =>
+      Object.hasOwn(schema, keyword) && !taken(keyword, schema[keyword]),
+  );
+  if (dropped.length === 0) return schema;
+  const kept = Object.fromEntries(
+    Object.entries(schema).filter(([keyword]) => !dropped.includes(keyword)),
+  );
+  const told = [
+    ...(typeof schema.description === "string" ? [schema.description] : []),
+    ...dropped.map((keyword) => bounds[keyword]!(schema[keyword])),
+  ];
+  return { ...kept, description: told.join(" ") };
+};
+
+/**
+ * One schema with its object closed, by `additionalProperties: false`, which
+ * Anthropic requires of every object. The model then writes only the listed
+ * properties, all of which the schema as written accepts. It is the other
+ * rule `fitted` gives `fitSchema`. A schema that is not of an object, or is
+ * of one already closed, is returned as it is.
+ *
+ * It throws for an open object with no listed properties, saying where, which
+ * `fitSchema` gives it as `at`. Closed, such an object could only be answered
+ * with `{}`, which is not what a schema for any object asks for.
+ */
+export const closed = (schema: Record<string, unknown>, at = ""): object => {
+  const { properties } = schema;
+  const isObject = schema.type === "object" || isRecord(properties);
+  if (!isObject || schema.additionalProperties === false) return schema;
+  if (!isRecord(properties) || Object.keys(properties).length === 0)
+    throw new Error(
+      `cannot close an object with no listed properties (${at || "the whole answer"})`,
+    );
+  return { ...schema, additionalProperties: false };
+};
+
+/**
+ * A schema changed so that Anthropic takes it as a `shape`'s, and no more than
+ * that: every bound Anthropic refuses is said in words (`boundsInWords`), and
+ * every object is closed (`closed`), at every depth. The provider sends a schema as it was
+ * written, so this goes before it, on the schema a request is given:
+ *
+ *     claude({ messages, shape: { schema: fitted(person) }, settings });
+ *
+ * - It returns a copy, and the schema it was given is as it was. One that
+ *   needs nothing is returned as it is.
+ * - Fitted twice is fitted once.
+ * - It throws where `closed` does.
+ * - The answer is checked against the schema as it was written, not this one:
+ *   that is what still holds the answer to its bounds.
+ *
+ * For one of the two changes alone, give its rule to `fitSchema`.
+ */
+export const fitted = (schema: object): object =>
+  fitSchema(schema, (inside, at) =>
+    closed(boundsInWords(inside) as Record<string, unknown>, at),
+  );
 
 // Every stop reason the SDK knows, by name. When the SDK gains one, this stops
 // compiling until it is given a meaning. One the SDK does not know yet arrives
@@ -827,48 +902,6 @@ export const named = <Name extends string>(
   };
 
   /**
-   * One schema as Anthropic takes it. A bound it does not enforce is left out
-   * and said in the description, so the model is still told; the reader checks
-   * it. An object is closed, which Anthropic requires: the model then writes
-   * only the listed properties, all of which the schema as given accepts.
-   *
-   * An open object with no listed properties is refused. Anthropic could only
-   * answer `{}` for it, which is not what a schema for any object asks for.
-   *
-   * Whether Anthropic accepts a schema whose whole is not an object is not
-   * documented and has not been checked against the live API; one is sent as is.
-   */
-  const fitted = (schema: Record<string, unknown>, at: string): object => {
-    const dropped = Object.keys(bounds).filter(
-      (keyword) =>
-        Object.hasOwn(schema, keyword) && !enforced(keyword, schema[keyword]),
-    );
-    const { properties, description } = schema;
-    const isObject = schema.type === "object" || isRecord(properties);
-    const closed = schema.additionalProperties === false;
-    if (isObject && !closed) {
-      const listed = isRecord(properties) && Object.keys(properties).length > 0;
-      if (!listed)
-        throw new Error(
-          `${name}: cannot ask for an object with no listed properties (${at || "the whole answer"})`,
-        );
-    }
-    if (dropped.length === 0 && (!isObject || closed)) return schema;
-    const kept = Object.fromEntries(
-      Object.entries(schema).filter(([keyword]) => !dropped.includes(keyword)),
-    );
-    const told = [
-      ...(typeof description === "string" ? [description] : []),
-      ...dropped.map((keyword) => bounds[keyword]!(schema[keyword])),
-    ];
-    return {
-      ...kept,
-      ...(dropped.length > 0 && { description: told.join(" ") }),
-      ...(isObject && { additionalProperties: false }),
-    };
-  };
-
-  /**
    * This provider's settings for a request: the request's `settings`, as they
    * are. A request may come from code that knows nothing of Anthropic, so one
    * with no settings is refused here: there is no model to send it to.
@@ -946,12 +979,11 @@ export const named = <Name extends string>(
       ? {
           ...config,
           // Built from the schema alone: the shape itself is never forwarded.
+          // The schema goes as it was written. What Anthropic will not take of
+          // it, Anthropic refuses, and `fitted` is the caller's to apply.
           format: {
             type: "json_schema",
-            schema: fitSchema(
-              shape.schema,
-              fitted,
-            ) as Anthropic.Beta.BetaJSONOutputFormat["schema"],
+            schema: shape.schema as Anthropic.Beta.BetaJSONOutputFormat["schema"],
           },
         }
       : config;

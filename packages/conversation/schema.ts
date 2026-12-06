@@ -506,7 +506,7 @@ export const partial = (text: string): unknown => {
   return read;
 };
 
-// ── For provider authors: a schema as one API takes it ─────────────────────
+// ── For a provider's helper: a schema as one API takes it ──────────────────
 
 // A copy with every value through `to`; the same list or record back if none changed.
 const mapList = (
@@ -542,6 +542,9 @@ const mapRecord = (
  * `fit` may loosen or tighten what a schema accepts. It must not give back one
  * whose values would have to be rewritten to fit the original; it throws
  * instead. It must give the same output for the same schema every time.
+ *
+ * This is for a helper a caller applies before a provider, and not for what
+ * makes a provider's request: a provider sends a schema as it was written.
  */
 export const fitSchema = (
   schema: object,

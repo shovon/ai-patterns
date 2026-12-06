@@ -351,13 +351,16 @@ export type Request<
 // such a call a result, in a copy, for a vendor that needs every call
 // answered.
 //
-// A request may ask for the answer in a shape. Each API takes a schema in its
-// own dialect, so a provider fits the schema on the way out (fitSchema). It may
-// send a looser one, dropping a bound its API cannot enforce and saying it in
-// the description instead, or a tighter one, closing an object its API needs
-// closed. It never sends one whose answers would have to be rewritten on the
-// way back: what is read is what the model wrote, checked against the schema
-// as it was given. A schema it cannot fit that way, it refuses by throwing.
+// A request may ask for the answer in a shape. A provider sends the shape's
+// schema as it was written, as it sends a history. Each API takes a schema in
+// its own dialect, so a vendor may refuse one, and the caller meets its error.
+// The change that would get it taken is a helper the caller applies, made
+// with `fitSchema`. Such a helper may give a looser schema, taking out a bound
+// the API refuses and saying it in the description instead, or a tighter one,
+// closing an object the API needs closed. It never gives one whose answers
+// would have to be rewritten on the way back: what is read is what the model
+// wrote, checked against the schema as it was written. A schema it cannot fit
+// that way, it refuses by throwing.
 
 /** Anything with a provider's shape, whatever request it takes. */
 export type Takes<R, Out extends Part> = (

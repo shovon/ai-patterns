@@ -252,6 +252,69 @@ anthropic: cannot send a file in a model turn
 - **The file is not dropped, and not moved for you.** Either would change what the history says.
 - **To let Claude see it, hand it over as the user's.** The library's README has [the few lines that do](https://github.com/shovon/ai-patterns/blob/main/packages/conversation/README.md#files-a-model-makes). Tried the same day with `claude-haiku-5-5`: with the picture in a user message straight after the turn it was in, Claude named its shape and colour.
 
+## A schema Anthropic will not take
+
+The provider sends a `shape`'s schema as you wrote it. Anthropic takes a narrower schema than the library does, and refuses the rest. You meet that as Anthropic's error:
+
+| A schema that holds | Sent as it is |
+|---|---|
+| `minimum` or `maximum` | Refused: "For 'integer' type, property 'maximum' is not supported" |
+| `maxItems`, or a `minItems` above 1 | Refused: "For 'array' type, property 'maxItems' is not supported" |
+| An object not closed with `additionalProperties: false` | Refused: "For 'object' type, 'additionalProperties' must be explicitly set to false" |
+| `minLength` or `maxLength` | Taken. The model was not held to a `maxLength` of 5: asked for a sentence, it wrote 139 characters |
+| A `minItems` of 0 or 1 | Taken |
+| A closed object with no listed properties | Taken, and answered with `{}` |
+
+Anthropic names the first thing it meets, and not all of them. Each row was sent to `claude-haiku-5-5` on 2026-12-06.
+
+To have the schema changed so that Anthropic takes it, put `fitted` on it:
+
+```ts
+import { anthropic, fitted } from "@ai-patterns/anthropic-provider";
+import { parse, text } from "@ai-patterns/conversation";
+
+const reply = claude({ messages, shape: { schema: fitted(person) }, settings });
+
+// The answer is checked against the schema as you wrote it.
+const answer = parse(person, JSON.parse(await text(reply)));
+```
+
+What `fitted` does, at every depth of the schema:
+
+- **Takes out `minimum`, `maximum`, `maxItems` and a `minItems` above 1,** and says each in the schema's `description`, after whatever was there: "Must be 150 or less."
+  - Those are words in your prompt that you did not write.
+  - The model is told of the bound and not held to it. `parse`, given the schema as you wrote it, is what holds the answer to it.
+- **Closes every object.** The model then writes only the properties you listed.
+- **Changes nothing else.** It does only what gets a schema taken, so `minLength` and `maxLength`, which Anthropic takes, go as you wrote them. To have a length said to the model in words, write it in the `description` yourself.
+- **Throws for an open object with no listed properties,** saying where. Closed, it could only be answered with `{}`, which is not what a schema for any object asks for.
+
+```
+cannot close an object with no listed properties (rows[])
+```
+
+And how:
+
+- It gives back a copy, and leaves the schema as it was. A schema that needs nothing is given back as it is, and fitted twice is fitted once.
+- It is made of two rules you can use alone, both exported: `boundsInWords` and `closed`. Each takes one schema, and `fitSchema` from `@ai-patterns/conversation` takes it through every schema inside another. So the bounds said in words and the objects left as they are is a line: `fitSchema(person, boundsInWords)`.
+- `named` does not give one. The rule needs no name, so the one function is for a provider under any name. What another vendor of Anthropic's form makes of a bound has not been tried.
+- A tool's schema is not a shape's. The provider sends it as you wrote it too, and `fitted` was not made for one.
+
+Where one request goes to two vendors, as behind a [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors), OpenAI takes a bound as written and Anthropic does not. So the fitting goes where Claude is bound to its settings, beside its cleaning:
+
+```ts
+import { anthropic, cleaned, fitted, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+
+const claudeWith = (settings: AnthropicSettings) => (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    shape: request.shape && { ...request.shape, schema: fitted(request.shape.schema) },
+    messages: cleaned(request.messages),
+    settings,
+  });
+```
+
+The request keeps the schema as you wrote it, and so do you: the fitted one exists only inside that function.
+
 ## Betas
 
 The provider calls the SDK's beta namespace, `client.beta.messages.stream`. A request that names no beta is answered as it is on the stable one. To reach what only a beta has, name the beta in the settings, as `betas`, beside the settings it brings.
