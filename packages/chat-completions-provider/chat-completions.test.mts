@@ -30,7 +30,7 @@ import {
 // A vendor that serves this form of API. The provider is always made under a
 // vendor's name: here, a made-up one.
 const acme = named("acme");
-const settings = { acme: { model: "m-1" } };
+const settings = { model: "m-1" };
 type Asked = ChatCompletionsRequest<"acme">;
 type Message = ChatCompletionsMessage<"acme">;
 
@@ -142,13 +142,11 @@ test("settings are sent as they are, one a vendor adds of its own included", () 
   const body = acme.params({
     messages: hi,
     settings: {
-      acme: {
-        model: "m-1",
-        temperature: 0,
-        stream_options: { include_usage: true },
-        // A setting OpenAI's types do not have.
-        ...({ top_k: 40 } as object),
-      },
+      model: "m-1",
+      temperature: 0,
+      stream_options: { include_usage: true },
+      // A setting OpenAI's types do not have.
+      ...({ top_k: 40 } as object),
     },
   });
 
@@ -157,20 +155,26 @@ test("settings are sent as they are, one a vendor adds of its own included", () 
   assert.equal((body as { top_k?: number }).top_k, 40);
 });
 
-test("a request with no settings under the provider's name is refused", () => {
-  assert.throws(
-    () => acme.params({ messages: hi, settings: { other: { model: "m" } } } as never),
-    /acme: a request needs this provider's settings, in settings\.acme/,
-  );
+test("a request with no settings is refused, and settings that are there are sent as they are", () => {
+  for (const none of [undefined, null, "m-1", [settings]])
+    assert.throws(
+      () => acme.params({ messages: hi, settings: none } as never),
+      /acme: a request needs this provider's settings, in settings: /,
+    );
+  // Settings carry no name. Ones written for another vendor are sent as they are, and what to make
+  // of them is the vendor's to say.
+  const theirs = { model: "claude-opus-5-5", max_tokens: 1024 };
+  const body = acme.params({ messages: hi, settings: theirs });
+  assert.deepEqual([body.model, body.max_tokens], ["claude-opus-5-5", 1024]);
 });
 
 test("a request that asks for several choices is refused, and one that asks for one is not", () => {
   assert.throws(
-    () => acme.params({ messages: hi, settings: { acme: { model: "m-1", n: 3 } } }),
-    /acme: a reply is one turn, so settings\.acme\.n cannot ask for 3 choices/,
+    () => acme.params({ messages: hi, settings: { model: "m-1", n: 3 } }),
+    /acme: a reply is one turn, so settings\.n cannot ask for 3 choices/,
   );
   assert.equal(
-    acme.params({ messages: hi, settings: { acme: { model: "m-1", n: 1 } } }).n,
+    acme.params({ messages: hi, settings: { model: "m-1", n: 1 } }).n,
     1,
   );
 });
@@ -392,7 +396,7 @@ test("a request's tools go as functions, after the tools the settings name, each
   const body = acme.params({
     messages: hi,
     tools: [{ ...weather, settings: { acme: { strict: true } } }],
-    settings: { acme: { model: "m-1", tools: [custom] } },
+    settings: { model: "m-1", tools: [custom] },
   });
 
   assert.deepEqual(body.tools, [
@@ -414,11 +418,9 @@ test("a function of your own among the settings' tools is refused: it goes in th
     () =>
       acme.params({
         messages: hi,
-        settings: {
-          acme: { model: "m-1", tools: [{ type: "function", function: { name: "weather" } }] },
-        },
+        settings: { model: "m-1", tools: [{ type: "function", function: { name: "weather" } }] },
       } as never),
-    /acme: settings\.acme\.tools holds only tools the API defines; a function of your own "weather" goes in the request's tools/,
+    /acme: settings\.tools holds only tools the API defines; a function of your own "weather" goes in the request's tools/,
   );
 });
 
@@ -427,7 +429,7 @@ test("a shape goes as a schema format, with the name and the rest its settings s
   const body = acme.params({
     messages: hi,
     shape: { schema, settings: { acme: { name: "triage", strict: true } } },
-    settings: { acme: { model: "m-1", response_format: { type: "json_object" } } },
+    settings: { model: "m-1", response_format: { type: "json_object" } },
   });
 
   assert.deepEqual(body.response_format, {
@@ -446,7 +448,7 @@ test("no name is made up for a shape: one without is refused, saying where it go
 test("with no shape, a format in the settings is sent as it is", () => {
   const body = acme.params({
     messages: hi,
-    settings: { acme: { model: "m-1", response_format: { type: "json_object" } } },
+    settings: { model: "m-1", response_format: { type: "json_object" } },
   });
 
   assert.deepEqual(body.response_format, { type: "json_object" });
@@ -728,10 +730,8 @@ test("two vendors' providers each read what is under their own name, and nothing
       ]);
   const history = [...hi, ...reply] as never;
 
-  // Its own settings are not the other's.
-  assert.throws(() => other.params({ messages: history, settings } as never), /other: a request needs/);
   // What `acme` said of the call is not read by `other`: there it is a call to a function.
-  const body = other.params({ messages: history, settings: { other: { model: "o-1" } } });
+  const body = other.params({ messages: history, settings: { model: "o-1" } });
   assert.deepEqual((body.messages[1] as any).tool_calls, [
     { id: "c1", type: "function", function: { name: "notes", arguments: "milk" } },
   ]);
@@ -749,7 +749,7 @@ test("a turn this provider made goes to Anthropic's provider and to OpenAI's as 
 
   const claude = toAnthropic({
     messages: history,
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
   // As JSON: a field Anthropic's provider leaves undefined is not sent.
   assert.deepEqual(JSON.parse(JSON.stringify(claude.messages[1])), {
@@ -760,7 +760,7 @@ test("a turn this provider made goes to Anthropic's provider and to OpenAI's as 
     ],
   });
 
-  const gpt = toResponses({ messages: history, settings: { openai: { model: "gpt-5.5" } } });
+  const gpt = toResponses({ messages: history, settings: { model: "gpt-5.5" } });
   assert.deepEqual(
     (gpt.input as any[]).slice(1).map((item) => item.type),
     ["message", "function_call", "function_call_output"],
@@ -818,8 +818,8 @@ void ((client: OpenAI) => {
     provider({ ...request, settings });
   void any;
 
-  // @ts-expect-error settings under another name are not this provider's
-  void provider({ messages: hi, settings: { other: { model: "m" } } });
+  // @ts-expect-error a request says its settings: nothing else names a model
+  void provider({ messages: hi });
   // @ts-expect-error a tool the vendor defines goes in the settings, not a function of your own
-  void provider({ messages: hi, settings: { acme: { model: "m", tools: [{ type: "function", function: { name: "x" } }] } } });
+  void provider({ messages: hi, settings: { model: "m", tools: [{ type: "function", function: { name: "x" } }] } });
 });

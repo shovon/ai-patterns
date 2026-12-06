@@ -168,7 +168,7 @@ const options = { model: "claude-opus-5-5", max_tokens: 1024 };
 const claudeWith =
   (client: Anthropic, settings: AnthropicSettings) =>
   (request: Omit<AnthropicRequest, "settings">) =>
-    anthropic(client)({ ...request, settings: { anthropic: settings } });
+    anthropic(client)({ ...request, settings });
 const weather: ToolSpec = {
   name: "get_weather",
   description: "Weather.",
@@ -1376,7 +1376,7 @@ test("a file a model made, in another provider's turn, is refused before anythin
     /anthropic: cannot send a file in a model turn/,
   );
   assert.throws(
-    () => params({ messages, settings: { anthropic: options } }),
+    () => params({ messages, settings: options }),
     /anthropic: cannot send a file in a model turn/,
   );
   assert.equal(sent.length, 0);
@@ -1646,7 +1646,7 @@ test("a source is sent only where Anthropic can take it: its own, after text, wi
 const sentBack = (content: Extract<AnthropicMessage, { from: "model" }>["content"]) => {
   const request = params({
     messages: [user(textPart("margins?")), { from: "model", content, end: "stop" }, user(textPart("go on"))],
-    settings: { anthropic: options },
+    settings: options,
   });
   const blocks: Anthropic.Beta.BetaContentBlockParam[] = JSON.parse(
     JSON.stringify(
@@ -1887,24 +1887,21 @@ test("a shape shares output_config with the request's settings, and is used in p
 // Everything a request was sent with but its messages.
 const settingsSent = ({ messages, ...rest }: any) => rest;
 
-test("a request's settings for Anthropic are sent as they are, and nothing else in the field is", async () => {
+test("a request's settings are Anthropic's own, with no name around them, and are sent as they are", async () => {
   const sent: any[] = [];
   const claude = anthropic(client(sent, says("ok"), says("ok"), says("ok")));
   const request = {
     messages: [user(textPart("go"))],
     settings: {
-      anthropic: {
-        model: "claude-haiku-5-5",
-        max_tokens: 256,
-        output_config: { effort: "low" },
-        stop_sequences: ["\n"],
-        tool_choice: { type: "none" },
-      },
-      other: { temperature: 0 },
+      model: "claude-haiku-5-5",
+      max_tokens: 256,
+      output_config: { effort: "low" },
+      stop_sequences: ["\n"],
+      tool_choice: { type: "none" },
     },
   } satisfies AnthropicRequest;
   await collect(claude(request));
-  // The field itself is never sent, and neither is another provider's entry.
+  // The field itself is never sent: what is in it is, as it is.
   assert.deepEqual(settingsSent(sent[0]), {
     model: "claude-haiku-5-5",
     max_tokens: 256,
@@ -1915,7 +1912,7 @@ test("a request's settings for Anthropic are sent as they are, and nothing else 
   });
   // The provider keeps nothing from one request to the next: each says its own.
   await collect(
-    claude({ messages: request.messages, settings: { anthropic: options } }),
+    claude({ messages: request.messages, settings: options }),
   );
   assert.deepEqual(settingsSent(sent[1]), { ...options, stream: true });
   // Settings are plain data: stored and loaded, the request is sent the same.
@@ -1923,25 +1920,22 @@ test("a request's settings for Anthropic are sent as they are, and nothing else 
   assert.deepEqual(sent[2], sent[0]);
 });
 
-test("a request with no settings for Anthropic is refused here, and nothing is sent", async () => {
+test("a request with no settings is refused here, and nothing is sent", async () => {
   const sent: any[] = [];
-  const claude = anthropic(client(sent));
+  const claude = anthropic(client(sent, says("ok")));
   // As code that knows nothing of Anthropic might call it, or with a request read from storage.
   const loose = claude as (request: any) => ReturnType<typeof claude>;
-  const without = [
-    undefined,
-    {},
-    { other: options },
-    { anthropic: null },
-    { anthropic: "claude-opus-5-5" },
-    { anthropic: [options] },
-  ];
+  const without = [undefined, null, "claude-opus-5-5", [options]];
   for (const settings of without)
     await assert.rejects(
       collect(loose({ messages: [user(textPart("hi"))], settings })),
-      /^Error: anthropic: a request needs this provider's settings, in settings\.anthropic: /,
+      /^Error: anthropic: a request needs this provider's settings, in settings: /,
     );
   assert.equal(sent.length, 0);
+  // Settings that are there are sent as they are, whatever they hold. Ones that name no model, or
+  // that were written for another vendor, are the vendor's to refuse: there is no name on them to tell.
+  await collect(loose({ messages: [user(textPart("hi"))], settings: { temperature: 0 } }));
+  assert.deepEqual(settingsSent(sent[0]), { temperature: 0, stream: true });
 });
 
 test("settings cannot replace what the request is", async () => {
@@ -1959,7 +1953,7 @@ test("settings cannot replace what the request is", async () => {
       system: [textPart("Be brief.")],
       messages: [user(textPart("hi"))],
       tools: [weather],
-      settings: { anthropic: replacing },
+      settings: replacing,
     }),
   );
   assert.equal(sent[0].system, "Be brief.");
@@ -1971,7 +1965,7 @@ test("settings cannot replace what the request is", async () => {
   assert.equal(sent[0].stream, true);
   // A request with no system prompt and no tools still has none.
   await collect(
-    claude({ messages: [user(textPart("hi"))], settings: { anthropic: replacing } }),
+    claude({ messages: [user(textPart("hi"))], settings: replacing }),
   );
   assert.equal(sent[1].messages.length, 1);
   assert.equal("system" in sent[1], false);
@@ -1987,7 +1981,7 @@ test("settings filled in by a function of the program's own make a provider that
     output_config: { effort: "high" },
   } satisfies AnthropicSettings;
   const provider: Provider<PortableMessage, Part> = (request) =>
-    claude({ ...request, settings: { anthropic: opus } });
+    claude({ ...request, settings: opus });
   // A wrapper that knows nothing of Anthropic: it is typed against Provider,
   // changes one field and passes the rest of the request on.
   const brief =
@@ -2006,7 +2000,7 @@ test("settings filled in by a function of the program's own make a provider that
   await collect(
     claude({
       messages: [user(textPart("hi"))],
-      settings: { anthropic: { ...opus, output_config: { effort: "low" } } },
+      settings: { ...opus, output_config: { effort: "low" } },
     }),
   );
   assert.deepEqual(settingsSent(sent[1]), {
@@ -2219,9 +2213,7 @@ const codeExecution = {
   type: "code_execution_20260521",
   name: "code_execution",
 } as const satisfies AnthropicOwnTool;
-const withTools = (...tools: AnthropicOwnTool[]) => ({
-  anthropic: { ...options, tools },
-});
+const withTools = (...tools: AnthropicOwnTool[]) => ({ ...options, tools });
 
 test("Anthropic's own tools go in its settings and are sent as they are, before the request's tools", async () => {
   const sent: any[] = [];
@@ -2293,7 +2285,7 @@ test("a tool of your own in Anthropic's settings is refused, saying where it goe
       collect(
         loose({
           messages: [user(textPart("hi"))],
-          settings: { anthropic: { ...options, tools } },
+          settings: { ...options, tools },
         }),
       ),
       /a tool of your own "get_weather" goes in the request's tools/,
@@ -2303,10 +2295,10 @@ test("a tool of your own in Anthropic's settings is refused, saying where it goe
       collect(
         loose({
           messages: [user(textPart("hi"))],
-          settings: { anthropic: { ...options, tools } },
+          settings: { ...options, tools },
         }),
       ),
-      /settings\.anthropic\.tools/,
+      /settings\.tools/,
     );
   assert.equal(sent.length, 0);
 });
@@ -2422,7 +2414,7 @@ test("what Anthropic's tools did arrives as native parts, in order, and goes bac
   // Stored and loaded, the history sends the same request, and so it does with
   // the tool no longer declared.
   const stored: AnthropicMessage[] = JSON.parse(JSON.stringify(messages));
-  await collect(claude({ messages: stored, settings: { anthropic: options } }));
+  await collect(claude({ messages: stored, settings: options }));
   assert.deepEqual(sent[3].messages, sent[2].messages);
   assert.equal("tools" in sent[3], false);
 });
@@ -2914,26 +2906,26 @@ export const illegal = (
   bare({
     messages: [],
     // @ts-expect-error and a model and a limit are among them
-    settings: { anthropic: { output_config: { effort: "low" } } },
+    settings: { output_config: { effort: "low" } },
   });
   bare({
     messages: [],
     // @ts-expect-error a setting has to be one Anthropic defines
-    settings: { anthropic: { ...options, output_config: { effort: "lowest" } } },
+    settings: { ...options, output_config: { effort: "lowest" } },
   });
   bare({
     messages: [],
     // @ts-expect-error the provider always streams, so that is not a setting
-    settings: { anthropic: { ...options, stream: false } },
+    settings: { ...options, stream: false },
   });
   bare({
     messages: [],
     // @ts-expect-error what the request is cannot be set among them
-    settings: { anthropic: { ...options, system: "Replaced." } },
+    settings: { ...options, system: "Replaced." },
   });
   bare({
     messages: [],
-    settings: { anthropic: options },
+    settings: options,
     // @ts-expect-error a vendor's settings go in `settings`, never beside the request's own fields
     anthropic: options,
   });
@@ -2948,39 +2940,35 @@ export const illegal = (
   same(bare)({
     messages: [],
     // @ts-expect-error through such a wrapper, a setting still has to be one Anthropic defines
-    settings: { anthropic: { ...options, output_config: { effort: "lowest" } } },
+    settings: { ...options, output_config: { effort: "lowest" } },
   });
-  same(bare)({ messages: [], settings: { anthropic: options } });
+  same(bare)({ messages: [], settings: options });
   // Anthropic's own tools go in its settings: those it runs, those the caller
   // runs, and a whole family of them in one entry.
   bare({
     messages: [],
     settings: {
-      anthropic: {
-        ...options,
-        tools: [
-          { type: "web_search_20260209", name: "web_search" },
-          { type: "bash_20250124", name: "bash" },
-          { type: "computer_toolset_20260801" },
-        ],
-      },
+      ...options,
+      tools: [
+        { type: "web_search_20260209", name: "web_search" },
+        { type: "bash_20250124", name: "bash" },
+        { type: "computer_toolset_20260801" },
+      ],
     },
   });
   bare({
     messages: [],
     settings: {
-      anthropic: {
-        ...options,
-        // @ts-expect-error a tool of your own goes in the request's tools, never in the settings
-        tools: [{ name: "get_weather", description: "Weather.", input_schema: { type: "object" } }],
-      },
+      ...options,
+      // @ts-expect-error a tool of your own goes in the request's tools, never in the settings
+      tools: [{ name: "get_weather", description: "Weather.", input_schema: { type: "object" } }],
     },
   });
   bare({
     messages: [],
     // @ts-expect-error and one of Anthropic's goes in the settings, never in the request's tools
     tools: [{ type: "web_search_20260209", name: "web_search" }],
-    settings: { anthropic: options },
+    settings: options,
   });
 };
 
@@ -3165,7 +3153,7 @@ test("a turn holding only reasoning is left out, not sent empty", async () => {
 const asksWeather = {
   messages: [user(textPart("weather?"))],
   tools: [weather],
-  settings: { anthropic: options },
+  settings: options,
 } satisfies AnthropicRequest;
 
 test("the provider is its two halves put together: it asks what `params` makes, and yields what `read` reads", async () => {
@@ -3308,7 +3296,7 @@ test("a provider of the caller's own, made from the two halves, keeps a response
   const provider: Takes<AnthropicRequest, AnthropicOut> = keepingHeaders(sdk);
   const request = (messages: KeepingHeaders[]): AnthropicRequest => ({
     messages,
-    settings: { anthropic: options },
+    settings: options,
   });
 
   const made = provider(request([user(textPart("hi"))]));
@@ -3366,7 +3354,7 @@ test("a provider of the caller's own, made from the two halves, gives the SDK it
   });
   const request: AnthropicRequest = {
     messages: [user(textPart("hi"))],
-    settings: { anthropic: options },
+    settings: options,
   };
 
   // It is a provider like the one it is made from, and fits where that does.
@@ -3428,7 +3416,7 @@ test("a provider of the caller's own takes the SDK's options from a field of its
   const claude = takingOptions(sdk);
   const request: AnthropicRequest = {
     messages: [user(textPart("hi"))],
-    settings: { anthropic: options },
+    settings: options,
   };
 
   // One provider serves every request, and each says its own options.
@@ -3520,9 +3508,7 @@ for (const name of ["bedrock", "bedrock mantle", "vertex", "foundry"] as const)
     const reply: readonly AnthropicMessage[] = await collect(
       anthropic(cloud)({
         messages: [user(textPart("hi"))],
-        settings: {
-          anthropic: { ...options, betas: ["context-management-2025-06-27"] },
-        },
+        settings: { ...options, betas: ["context-management-2025-06-27"] },
       }),
     );
     assert.equal(asked.length, 1);
@@ -3559,7 +3545,7 @@ test("a client of your own is one too: anything with the SDK's one call", async 
   };
   assert.equal(
     await text(
-      anthropic(watched)({ messages: [user(textPart("hi"))], settings: { anthropic: options } }),
+      anthropic(watched)({ messages: [user(textPart("hi"))], settings: options }),
     ),
     "Hi.",
   );
@@ -3623,10 +3609,10 @@ const renamed = (value: unknown, from: string, to: string): any => {
   );
 };
 
-// A request that holds everything the provider reads under its name: a hint
+// A history, a system prompt and tools that hold everything the provider reads under its name: a hint
 // on a system part, a file's settings, its own thinking and source, a call
-// that names its toolset, a result's settings, a tool's settings, and the
-// request's.
+// that names its toolset, a result's settings and a tool's settings. The
+// request's own settings are under no name: they are whoever's it is given to.
 const navigates = member("browser", "navigate", "toolu_1", { url: "example.com" });
 const everything: AnthropicRequest = {
   system: [
@@ -3666,7 +3652,7 @@ const everything: AnthropicRequest = {
     },
   ],
   tools: [{ ...weather, settings: { anthropic: { strict: true } } }],
-  settings: { anthropic: { ...options, tools: [browser] } },
+  settings: { ...options, tools: [browser] },
 };
 // What only the provider whose name it is under sends.
 const ownOnly = [
@@ -3677,7 +3663,6 @@ const ownOnly = [
   "toolset_name",
   "browser_state",
   "strict",
-  "browser_toolset_20260801",
 ];
 
 test("one history across Anthropic and a vendor whose API is alike: each gets its own thinking back, and only its own", async () => {
@@ -3691,7 +3676,7 @@ test("one history across Anthropic and a vendor whose API is alike: each gets it
     client(toDeepseek, thinksThenSays("D1"), thinksThenSays("D2")),
   );
   const deep = (request: Omit<DeepseekRequest, "settings">) =>
-    theirs({ ...request, settings: { deepseek: theirOptions } });
+    theirs({ ...request, settings: theirOptions });
 
   const messages: PortableMessage[] = [];
   // Both fit the one type any provider for a portable history fits.
@@ -3791,10 +3776,7 @@ test("under another name the provider is the same but for the name: in what it y
 
 test("a request made for one name, sent under another: nothing that was addressed to the first goes along", () => {
   // Everything here is Anthropic's, but for the settings the vendor needs.
-  const crossed = deepseek.params({
-    ...everything,
-    settings: { ...everything.settings, deepseek: theirOptions },
-  });
+  const crossed = deepseek.params({ ...everything, settings: theirOptions });
   for (const own of ownOnly)
     assert.ok(!JSON.stringify(crossed).includes(own), own);
   // What any provider can read is all that is sent.
@@ -3846,41 +3828,46 @@ test("a request made for one name, sent under another: nothing that was addresse
   // And the other way round it is the same.
   const back = params({
     ...renamed(everything, "anthropic", "deepseek"),
-    settings: { deepseek: everything.settings.anthropic, anthropic: theirOptions },
+    settings: theirOptions,
   });
   assert.deepEqual(back, crossed);
 });
 
-test("under another name, settings addressed to Anthropic are not read, and an error says whose it is", async () => {
+test("under another name, an error says whose it is, and settings written for another vendor are sent as they are", async () => {
   const sent: any[] = [];
   // As code that knows nothing of the vendor might call it.
   const loose = deepseek.provider(client(sent)) as (
     request: any,
   ) => AsyncIterable<Part>;
-  // Anthropic's settings name a model of Anthropic's. They are not sent on.
   await assert.rejects(
-    collect(loose({ messages: [user(textPart("hi"))], settings: { anthropic: options } })),
-    /^Error: deepseek: a request needs this provider's settings, in settings\.deepseek: /,
+    collect(loose({ messages: [user(textPart("hi"))] })),
+    /^Error: deepseek: a request needs this provider's settings, in settings: /,
   );
   await assert.rejects(
     collect(
       loose({
         messages: [user(textPart("hi"))],
-        settings: { deepseek: { ...theirOptions, tools: "web_search" } },
+        settings: { ...theirOptions, tools: "web_search" },
       }),
     ),
-    /^Error: deepseek: settings\.deepseek\.tools has to be a list$/,
+    /^Error: deepseek: settings\.tools has to be a list$/,
   );
   await assert.rejects(
     collect(
       loose({
         messages: [user(file("text/plain", new URL("https://example.com/a.txt")))],
-        settings: { deepseek: theirOptions },
+        settings: theirOptions,
       }),
     ),
     /^Error: deepseek: cannot send a text\/plain file by link$/,
   );
   assert.equal(sent.length, 0);
+  // A request's settings carry no name. Ones written for Anthropic name a model of Anthropic's, and
+  // are sent to this vendor as they are: what to make of them is the vendor's to say.
+  assert.equal(
+    deepseek.params({ messages: [user(textPart("hi"))], settings: options }).model,
+    options.model,
+  );
 });
 
 test("where the vendor's API is, is the client's to say: the request goes to its address", async () => {
@@ -3898,7 +3885,7 @@ test("where the vendor's API is, is the client's to say: the request goes to its
   const reply: readonly AnthropicMessage<"deepseek">[] = await collect(
     deepseek.provider(sdk)({
       messages: [user(textPart("hi"))],
-      settings: { deepseek: theirOptions },
+      settings: theirOptions,
     }),
   );
   assert.equal(asked.length, 1);
@@ -3930,11 +3917,11 @@ test("under Anthropic's name, `named` gives the package's own `params`, `read` a
 // Must compile, and must not where marked: the name is in the types.
 export const underAName = (sdk: Anthropic, end: AnthropicEnd<"deepseek">) => {
   const deep = deepseek.provider(sdk);
-  const settings = { deepseek: theirOptions };
+  const settings = theirOptions;
   deep({ messages: [], settings });
-  // @ts-expect-error its settings go under its own name, not under Anthropic's
-  deep({ messages: [], settings: { anthropic: options } });
-  // @ts-expect-error and Anthropic's provider takes none under another name
+  // A request's settings carry no name. Two vendors of one form share one type for them, so one
+  // vendor's given to the other compiles: which is which is the caller's to keep straight.
+  deep({ messages: [], settings: options });
   anthropic(sdk)({ messages: [], settings });
   // A hint for it goes under its name, and is checked as Anthropic's are.
   const hinted = { cache_control: { type: "ephemeral" } } as const;
@@ -3965,17 +3952,17 @@ export const underAName = (sdk: Anthropic, end: AnthropicEnd<"deepseek">) => {
   const ours: AnthropicMessage[] = [];
   const theirs: AnthropicMessage<"deepseek">[] = [];
   deep({ messages: ours, settings });
-  anthropic(sdk)({ messages: theirs, settings: { anthropic: options } });
+  anthropic(sdk)({ messages: theirs, settings: options });
   // One history may be typed for both: each one's hints and details, by name.
   const both: AnthropicMessage<"anthropic" | "deepseek">[] = [...ours, ...theirs];
   deep({ messages: both, settings });
-  anthropic(sdk)({ messages: both, settings: { anthropic: options } });
+  anthropic(sdk)({ messages: both, settings: options });
   // And a reply from either is added to it.
   const add = async () => {
     both.push(...(await collect(deep({ messages: both, settings }))));
     both.push(
       ...(await collect(
-        anthropic(sdk)({ messages: both, settings: { anthropic: options } }),
+        anthropic(sdk)({ messages: both, settings: options }),
       )),
     );
   };
@@ -4021,7 +4008,7 @@ test("a beta is named in the settings: the SDK sends it as a header, never in th
     claude({
       messages: [user(textPart("hi"))],
       tools: [weather],
-      settings: { anthropic: connector },
+      settings: connector,
     }),
   );
   assert.equal(asked[0]?.beta, "mcp-client-2026-09-15");
@@ -4039,7 +4026,7 @@ test("a beta is named in the settings: the SDK sends it as a header, never in th
 
   // A request that names no beta sends no such header.
   await text(
-    claude({ messages: [user(textPart("hi"))], settings: { anthropic: options } }),
+    claude({ messages: [user(textPart("hi"))], settings: options }),
   );
   assert.equal(asked[1]?.beta, null);
 });
@@ -4107,7 +4094,7 @@ test("what an MCP server did arrives as native parts, each call with its whole i
   const claude = anthropic(
     client(sent, serverAnswers, serverAnswers, says("ok")),
   );
-  const settings = { anthropic: connector };
+  const settings = connector;
   const chunks: any[] = [];
   for await (const chunk of claude({ messages: [user(textPart("rain?"))], settings }))
     chunks.push(chunk);
@@ -4164,7 +4151,7 @@ test("the reply to a compaction request is the summary alone: its turn ends as u
     ...(await collect(
       claude({
         messages: [user(textPart("My favourite number is 41."))],
-        settings: { anthropic: compacting },
+        settings: compacting,
       }),
     )),
   ];
@@ -4183,7 +4170,7 @@ test("the reply to a compaction request is the summary alone: its turn ends as u
     ...reply,
     user(textPart("What is my favourite number?")),
   ];
-  const settings = { anthropic: { ...options, betas: ["compact-2026-09-04"] } };
+  const settings = { ...options, betas: ["compact-2026-09-04"] };
   assert.equal(await text(claude({ messages, settings })), "41");
   assert.deepEqual(sent[1].messages, [
     { role: "assistant", content: [summary] },
@@ -4236,7 +4223,7 @@ test("what context management cleared, and each attempt a fallback made, are on 
   } satisfies AnthropicSettings;
   const reply: AnthropicMessage[] = [
     ...(await collect(
-      claude({ messages: [user(textPart("hi"))], settings: { anthropic: managing } }),
+      claude({ messages: [user(textPart("hi"))], settings: managing }),
     )),
   ];
   const [turn] = reply;
@@ -4272,7 +4259,7 @@ test("a vendor's field beside a part's own fields is not read: not a hint, not a
   ];
   const tool: any = { ...weather, anthropic: { strict: true } };
   await collect(
-    claude({ messages: stored, tools: [tool], settings: { anthropic: options } }),
+    claude({ messages: stored, tools: [tool], settings: options }),
   );
   assert.deepEqual(sent[0].messages, [
     { role: "user", content: [{ type: "text", text: "hi" }] },

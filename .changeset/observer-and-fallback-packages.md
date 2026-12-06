@@ -37,4 +37,4 @@ const careful = unlessRefused(first, second);
 
 - `fallback(first, second)` is `first`, or `second` when `first` fails before it has said anything. A request you cancelled is not tried again.
 - `unlessRefused(first, second)` is `first`, or `second` when `first` declines. It shows nothing of `first` until `first` has ended.
-- The two need not be alike, so one vendor's model can stand behind another's. What comes back takes a request that both take, such as one that says both vendors' settings, and gives the parts of either.
+- The two need not be alike, so one vendor's model can stand behind another's. Each is bound to its own settings first, so the request both take carries none, and what comes back gives the parts of either.

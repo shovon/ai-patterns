@@ -769,6 +769,6 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
   return french({
     messages: [],
     system: [textPart("Be brief.")],
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });

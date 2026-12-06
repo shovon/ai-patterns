@@ -379,6 +379,6 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut>) => {
 
   return seen({
     messages: [],
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });

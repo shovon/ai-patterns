@@ -65,6 +65,19 @@ What `see` is handed is a `Seen`, one of five kinds:
 - **It goes around anything that is a provider.** Around the model inside an agent, it sees each request the agent makes. Around the agent, it sees what the agent's caller does: one request in, and every turn and call that came out.
 - **It decides no wording and no name.** A `see` that knows who it is watching is a closure of yours: `traced(model, noted("the researcher's model"))`.
 
+### A provider bound to its settings
+
+A provider's settings are often bound by a closure, so that a request carries none. A tracer put around that closure is shown the request it was given, with no `settings` in it. To see what was asked, put the tracer around the vendor's provider before it is bound:
+
+```ts
+const watched = traced(claude, see);
+
+const opus = (request: Omit<AnthropicRequest, "settings">) =>
+  watched({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 64000 } });
+```
+
+It is the same closure, with one more function inside it. `opus` is still a provider, and goes wherever it went before.
+
 ## See what a sub-agent does
 
 An agent that is a tool of another agent is out of sight. The lead's history holds what the sub-agent answered, and nothing of the steps it took or what they cost.

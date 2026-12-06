@@ -285,8 +285,8 @@ test("the two go together: a first that fails or declines gives way", async () =
 
 // ── Two that are not alike ──────────────────────────────────────────────────
 
-// Two providers that take different requests and give different parts: each
-// reads a setting under its own name, and says a part of its own kind.
+// Two made-up providers that take different requests and give different
+// parts: each asks for a field of its own, and says a part of its own kind.
 type Red = { type: "red"; said: string };
 type Blue = { type: "blue"; said: string };
 type AskedRed = { settings: { red: { works: boolean } }; signal?: AbortSignal };
@@ -362,7 +362,7 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut>) => {
 
   return careful({
     messages: [],
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });
 
@@ -371,25 +371,32 @@ void (async (
   claude: Takes<AnthropicRequest, AnthropicOut>,
   gpt: Takes<OpenAIRequest, OpenAIOut>,
 ) => {
-  // As they come: Claude, or GPT when Claude fails or declines.
-  const either = fallback(unlessRefused(claude, gpt), gpt);
+  // Each is bound to its own settings first, so the request carries none.
+  const opus = (request: Omit<AnthropicRequest, "settings">) =>
+    claude({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 1024 } });
+  const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
+    gpt({ ...request, settings: { model: "gpt-5.5" } });
+
+  // Claude, or GPT when Claude fails or declines.
+  const either = fallback(unlessRefused(opus, gpt55), gpt55);
   either satisfies Takes<
-    AnthropicRequest & OpenAIRequest,
+    Omit<AnthropicRequest, "settings"> & Omit<OpenAIRequest, "settings">,
     AnthropicOut | OpenAIOut
   >;
 
-  // A request says each vendor's settings, under each vendor's name.
-  const settings = {
-    anthropic: { model: "claude-opus-5-5", max_tokens: 1024 },
-    openai: { model: "gpt-5.5" },
-  };
   const question = [user(textPart("What is the capital of Peru?"))];
-  const reply = await collect(either({ messages: question, settings }));
+  const reply = await collect(either({ messages: question }));
 
   // What it gave is folded and sent back through it, whichever of the two
   // said it.
-  void either({ messages: [...question, ...reply], settings });
+  void either({ messages: [...question, ...reply] });
 
-  // @ts-expect-error a request with one vendor's settings alone is refused
-  void either({ messages: question, settings: { anthropic: settings.anthropic } });
+  // Not bound, the two are handed the one `settings`. That compiles wherever a
+  // value fits both vendors' types, and each is then sent what was written for
+  // the other. `fallback` does not guard against it: binding each first does.
+  const unbound = fallback(claude, gpt);
+  void unbound({
+    messages: question,
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
+  });
 });

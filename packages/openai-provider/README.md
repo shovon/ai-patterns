@@ -13,7 +13,7 @@ import { openai, type OpenAIMessage } from "@ai-patterns/openai-provider";
 
 // A provider is a function. This one is OpenAI's.
 const gpt = openai(new OpenAI());
-const settings = { openai: { model: "gpt-5.5" } };
+const settings = { model: "gpt-5.5" };
 
 const clock = {
   name: "clock",
@@ -42,20 +42,21 @@ OpenAI has two APIs that do this job. The provider speaks the Responses API, whi
 
 ## Settings
 
-The provider is made with a client and nothing else. OpenAI's settings go on each request, in `settings`, under OpenAI's name.
+The provider is made with a client and nothing else. OpenAI's settings go on each request, in `settings`, as they are. There is no name around them: a request is given to one provider.
 
 ```ts
 const answer = await text(
   gpt({
     messages: [user(textPart("Write a haiku about rain."))],
-    settings: { openai: { model: "gpt-5.5", reasoning: { effort: "low" }, max_output_tokens: 2000 } },
+    settings: { model: "gpt-5.5", reasoning: { effort: "low" }, max_output_tokens: 2000 },
   }),
 );
 ```
 
-- The entry is everything `responses.create` takes besides `input`, `instructions` and `stream`. Among it are `model`, `reasoning`, `include`, `store`, `previous_response_id`, `tool_choice` and `max_output_tokens`, and `tools` for [the tools OpenAI defines](#openais-own-tools). It is the SDK's own type, so a setting OpenAI adds later needs nothing but a newer SDK.
-- The entry is sent as it is. The provider fills nothing in, and keeps nothing from one request to the next.
-- A request with no entry for OpenAI is refused before anything is sent: there is no model to send it to.
+- They are everything `responses.create` takes besides `input`, `instructions` and `stream`. Among them are `model`, `reasoning`, `include`, `store`, `previous_response_id`, `tool_choice` and `max_output_tokens`, and `tools` for [the tools OpenAI defines](#openais-own-tools). It is the SDK's own type, so a setting OpenAI adds later needs nothing but a newer SDK.
+- They are sent as they are. The provider fills nothing in, and keeps nothing from one request to the next.
+- A request with no settings is refused before anything is sent: there is no model to send it to.
+- **Settings written for another vendor are sent as they are.** Nothing on them says whose they are. So keep each vendor's with its provider, bound by a closure, above all where two vendors stand behind one function: see [a fallback across two vendors](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors).
 - What the request is comes from the request: its messages, its system prompt and a function you define cannot be set there. A `shape` on the request is used in place of a `format` in `text`.
 - The system prompt goes as OpenAI's `instructions`, which is one string. Its parts are joined exactly. No hint is read on a system part, since `instructions` has nowhere to put one.
 
@@ -144,7 +145,7 @@ const weather = {
 const reply = gpt({
   messages,
   tools: [weather],
-  settings: { openai: { model: "gpt-5.6-luna", tools: [{ type: "programmatic_tool_calling" }] } },
+  settings: { model: "gpt-5.6-luna", tools: [{ type: "programmatic_tool_calling" }] },
 });
 ```
 
@@ -185,7 +186,7 @@ const provider: Provider<PortableMessage, OpenAIOut> = (request) =>
   gpt({
     ...request,
     shape: request.shape && { ...request.shape, settings: { openai: { name: "answer" } } },
-    settings: { openai: { model: "gpt-5.5" } },
+    settings: { model: "gpt-5.5" },
   });
 ```
 
@@ -258,10 +259,10 @@ const gpt = openai(new AzureOpenAI({ endpoint, apiVersion: "2025-04-01-preview" 
 // Or the plain client at Azure's v1 address, which takes no version.
 const same = openai(new OpenAI({ baseURL: `${endpoint}/openai/v1/`, apiKey }));
 
-const reply = gpt({ messages, settings: { openai: { model: "my-deployment" } } });
+const reply = gpt({ messages, settings: { model: "my-deployment" } });
 ```
 
-- The settings are addressed to `openai`, and what comes back goes by that name: the models are OpenAI's there.
+- The settings are OpenAI's, and what comes back goes by the name `openai`: the models are OpenAI's there.
 - **The model is the deployment's name,** the one you gave it on Azure, and not the model's own.
 - **Azure says a little more of a response than OpenAI does,** such as its `content_filters`. It is in the turn's `details`, under `openai`, with the rest.
 - The type is exported as `OpenAIClient`. Anything with that one call is one, such as a client of yours that wraps the SDK's.
@@ -287,10 +288,10 @@ import { named } from "@ai-patterns/openai-provider";
 const { provider, params, read } = named("acme");
 const acme = provider(new OpenAI({ baseURL: "https://api.acme.example/v1", apiKey: process.env.ACME_API_KEY }));
 
-const reply = acme({ messages, settings: { acme: { model: "acme-large" } } });
+const reply = acme({ messages, settings: { model: "acme-large" } });
 ```
 
-- The provider reads its settings under that name, and what it yields goes by it: every `native` part, and each entry in a `details`. An error it throws begins with it.
+- What the provider yields goes by that name: every `native` part, and each entry in a `details`. It reads the hints on a part, a tool or a shape under it, and an error it throws begins with it. A request's own `settings` are not under it.
 - `openai` is what `named("openai")` gives. The types take the name: `OpenAIRequest<"acme">`, `OpenAIMessage<"acme">`, `OpenAIOut<"acme">`.
 - One history can pass between the vendor's provider and OpenAI's. Each sends back its own reasoning and leaves out the other's, and a call the other made goes as a plain function's.
 - This is for the Responses API. A vendor that serves only Chat Completions is not reached by it, and is by [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md).
@@ -317,7 +318,7 @@ const ollama = named("ollama").provider(
 const answer = await text(
   ollama({
     messages: [user(textPart("Write a haiku about rain."))],
-    settings: { ollama: { model: "qwen3:4b" } },
+    settings: { model: "qwen3:4b" },
   }),
 );
 ```

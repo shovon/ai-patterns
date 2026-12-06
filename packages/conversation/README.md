@@ -25,13 +25,13 @@ import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-pa
 const claude = anthropic(new Anthropic());
 ```
 
-A client is all a provider is made with. Which model answers, and how, is said by each request, in `settings` under the provider's name. Settings are plain data, so the ones every request shares are filled in by a function of your own:
+A client is all a provider is made with. Which model answers, and how, is said by each request, in `settings`. Settings are plain data, so the ones every request shares are bound by a function of your own:
 
 ```ts
 const opus = { model: "claude-opus-5-5", max_tokens: 64000 } satisfies AnthropicSettings;
 
 const provider = (request: Omit<AnthropicRequest, "settings">) =>
-  claude({ ...request, settings: { anthropic: opus } });
+  claude({ ...request, settings: opus });
 ```
 
 The examples below call this `provider`. The settings are anything Anthropic's `beta.messages.stream` accepts, except `messages` and `system`, which are the request's own, and the tools you define, which are the request's `tools`. See [Settings](#settings).
@@ -642,23 +642,24 @@ const readFileTool = {
 
 ## Settings
 
-A provider is made with a client and nothing else. Its vendor's settings go on each request, in `settings`, under the provider's name.
+A provider is made with a client and nothing else. Its vendor's settings go on each request, in `settings`, as they are.
 
 ```ts
 const answer = await text(
   claude({
     messages: [user(textPart("Write a haiku about rain."))],
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
   }),
 );
 ```
 
-- With Anthropic the entry is everything `beta.messages.stream` accepts besides `messages` and `system`. It needs `model` and `max_tokens`. Among the rest are `output_config`, `stop_sequences`, `tool_choice` and `thinking`, and `tools` for the tools Anthropic defines (see [Anthropic's own tools](#anthropics-own-tools)). It is the SDK's own type, so a setting Anthropic adds later needs nothing but a newer SDK.
+- With Anthropic they are everything `beta.messages.stream` accepts besides `messages` and `system`. They need `model` and `max_tokens`. Among the rest are `output_config`, `stop_sequences`, `tool_choice` and `thinking`, and `tools` for the tools Anthropic defines (see [Anthropic's own tools](#anthropics-own-tools)). It is the SDK's own type, so a setting Anthropic adds later needs nothing but a newer SDK.
 - What only one of Anthropic's betas takes goes there too, such as `mcp_servers`, with the beta named in `betas`. The [Anthropic provider's README](https://github.com/shovon/ai-core/blob/main/packages/anthropic-provider/README.md#betas) shows how.
-- The entry is sent as it is. The provider keeps nothing from one request to the next.
-- A request with no entry for Anthropic is refused before anything is sent: there is no model to send it to.
+- They are sent as they are. The provider keeps nothing from one request to the next.
+- A request with no settings is refused before anything is sent: there is no model to send it to.
 - What the request is comes from the request: `messages` and `system` cannot be set there, and neither can a tool you define. A `shape` on the request is used in place of a `format` in `output_config`.
-- `settings` is the one place on a request for a vendor's settings, and it is plain data. A provider reads the entry under its own name and ignores every other.
+- `settings` is the one place on a request for a vendor's settings, and it is plain data. There is no name around it. A request is given to one provider, and its settings are that provider's own.
+- **Settings written for one vendor and given to another are sent as they are.** Nothing on them says whose they are. A vendor will usually say what is wrong with them. One that passes over what it does not know may say nothing.
 - Which stop sequence ended a turn is on the turn, as `turn.details?.anthropic?.stop_sequence`.
 - A timeout, a header and retries for one request are not settings. They are the SDK's own options for a call, and the [Anthropic provider's README](https://github.com/shovon/ai-core/blob/main/packages/anthropic-provider/README.md#set-a-timeout-or-a-header-for-one-request) shows how to give them.
 
@@ -673,23 +674,24 @@ const opus = {
 
 // The settings every request shares: a function of your own.
 const provider = (request: Omit<AnthropicRequest, "settings">) =>
-  claude({ ...request, settings: { anthropic: opus } });
+  claude({ ...request, settings: opus });
 
 // One request that differs: the same value, with what differs changed.
 const title = await text(
   claude({
     messages: [user(textPart("Give this conversation a title."))],
-    settings: { anthropic: { ...opus, output_config: { effort: "low" }, stop_sequences: ["\n"] } },
+    settings: { ...opus, output_config: { effort: "low" }, stop_sequences: ["\n"] },
   }),
 );
 
 // A setting that changes often: a function that takes it.
 const withEffort = (effort: "low" | "medium" | "high") => (request: Omit<AnthropicRequest, "settings">) =>
-  claude({ ...request, settings: { anthropic: { ...opus, output_config: { effort } } } });
+  claude({ ...request, settings: { ...opus, output_config: { effort } } });
 ```
 
 - `claude` takes only a request that says its settings, so it does not fit where a `Provider` for any request is asked for. With them filled in, as in `provider` and `withEffort("low")`, it does, and a function that wraps any provider takes it.
 - Written as a literal, settings are type-checked wherever they are handed to `claude`.
+- **Two providers behind one function are each bound first.** A [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors) hands both the request it was given. So each is bound to its own settings, as `provider` is above, and the request then carries none.
 
 ## Anthropic's own tools
 
@@ -706,7 +708,7 @@ const searching = {
 
 const messages: AnthropicMessage[] = [user(textPart("What changed in the last TypeScript release?"))];
 for (;;) {
-  messages.push(...(await collect(claude({ messages, settings: { anthropic: searching } }))));
+  messages.push(...(await collect(claude({ messages, settings: searching }))));
   const last = messages.at(-1);
   if (last?.from === "model" && last.end === "pause") continue;
   break;
@@ -776,7 +778,7 @@ For a real one:
 - Anything only your API understands that is a part of its own travels as a `native` part carrying your provider's name. Send your own native parts back and leave out everyone else's, so one history can pass between providers.
 - Close each turn with an `end` chunk. Besides the reason and usage, say the response's `id` and `model` if your API gives them, and put whatever else it says of the response in the end's `details`, under your provider's name. Keep it plain JSON, with nothing undefined in it, and leave the content out. `append` keeps all of it on the turn.
 - Say usage on an `end` only where your API said it. If your API tells it only when a setting asks, do not ask on the caller's behalf: show the setting.
-- If the form of API you speak is one that several vendors serve, give your provider no name of its own. Let it be made under the name of whoever serves the API, so that no vendor's settings and parts are taken for another's.
+- If the form of API you speak is one that several vendors serve, give your provider no name of its own. Let it be made under the name of whoever serves the API, so that no vendor's hints and parts are taken for another's.
   - A reply from such a vendor may hold a field you do not know. Read nothing from it, and lose none of it: keep it in the end's `details`, as it came.
 - Where your API has no place for something, such as a file in a tool's result or a second answer to one request, refuse the request before anything is sent. Move nothing to somewhere it was not, and drop nothing without a word.
 - Build what you send from the fields you know. Never forward a part whole.
@@ -786,11 +788,11 @@ For a real one:
   - You may loosen a schema, by leaving out a bound your API cannot enforce and saying it in the description, or tighten it, by closing an object your API needs closed.
   - Never send a schema whose answers you would have to rewrite on the way back. Throw instead, saying where. Throw too if your API cannot ask for a shape at all.
   - Give the same output for the same schema every time.
-- Take your vendor's settings from the request, in `settings` under your provider's name. Be made with nothing but what reaches your API, such as a client.
-  - Read the entry under your own name and no other, and never forward the field.
-  - Send what is in the entry as it is, and after it what the request itself says, so nothing in the entry can replace the messages, the request's tools or a `shape`.
-  - If your vendor defines tools of its own, take them in your entry. Send them before the request's tools, and where one has the name of a request tool, send the request's. What such a tool did on your vendor's side travels as `native` parts. A call the caller has to run is a `tool_call`.
-  - A request may come from storage, or from code that does not know you. If your API cannot be called without settings, throw for a request that has none.
+- Take your vendor's settings from the request's `settings`, as they are. There is no name around them: the request was given to you. Be made with nothing but what reaches your API, such as a client.
+  - Never forward the field itself.
+  - Send what is in the settings as it is, and after it what the request itself says, so nothing in them can replace the messages, the request's tools or a `shape`.
+  - If your vendor defines tools of its own, take them in the settings. Send them before the request's tools, and where one has the name of a request tool, send the request's. What such a tool did on your vendor's side travels as `native` parts. A call the caller has to run is a `tool_call`.
+  - A request may come from code that does not know you. If your API cannot be called without settings, throw for a request that has none. Settings written for another vendor cannot be told from yours: send them, and let your vendor answer.
 - A provider that does not know a request field ignores it. One written before `shape` existed lets the model answer in prose, and the caller's `JSON.parse` reports text that is not JSON. A scripted provider in a test can return canned JSON for the same reason.
 
 Code that only needs text can ask for the narrowest provider, and any richer one fits:

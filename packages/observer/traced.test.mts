@@ -195,13 +195,13 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut>) => {
   const watched = traced(claude, (seen) => {
     // What is seen is typed as the provider's own request and parts.
     if (seen.type === "asked")
-      seen.request.settings.anthropic.model satisfies string;
+      seen.request.settings.model satisfies string;
     if (seen.type === "chunk") seen.chunk satisfies AnthropicOut | End;
   });
   watched satisfies Takes<AnthropicRequest, AnthropicOut>;
 
   return watched({
     messages: [],
-    settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+    settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });

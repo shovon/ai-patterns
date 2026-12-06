@@ -44,8 +44,10 @@ export type OpenAIEvent = OpenAI.Responses.ResponseStreamEvent;
 // ── The name ────────────────────────────────────────────────────────────────
 //
 // A provider goes by one name. It is the name on the native parts it yields,
-// and the one entry it reads in a `settings` and writes in a `details`. For
-// OpenAI's API, on OpenAI or on Azure, the name is "openai".
+// the one entry it reads in the `settings` of a part, a tool, a result or a
+// shape, and the one it writes in a `details`. A request's own `settings` are
+// not under it: they are this provider's, as they are. For OpenAI's API, on
+// OpenAI or on Azure, the name is "openai".
 //
 // Another vendor may serve an API that takes and gives what OpenAI's does. A
 // provider for it is made by `named`, under that vendor's name, so that
@@ -360,17 +362,20 @@ export type OpenAIShapeHints<Name extends string = "openai"> = {
  * A request as this provider takes one. Its messages and its tools may carry
  * hints, and its shape says its name for OpenAI.
  *
- * It holds OpenAI's settings, in `settings` under the provider's name, and
- * they are sent as they are. The provider is made with none of its own:
- * settings are plain data, so the ones every request shares are filled in by
- * whatever builds the request.
+ * It holds OpenAI's settings, in `settings`, as they are, and they are sent
+ * as they are. There is no name around them: a request is given to one
+ * provider. The provider is made with none of its own: settings are plain
+ * data, so the ones every request shares are bound by a closure around the
+ * provider.
+ *
+ * The type still takes the name, for the hints and details in its messages.
  */
 export type OpenAIRequest<Name extends string = "openai"> = Omit<
   Request<OpenAIMessage<Name>, TextPart, OpenAITool<Name>>,
   "shape"
 > & {
   shape?: ShapeSpec & OpenAIShapeHints<Name>;
-  settings: Under<Name, OpenAISettings>;
+  settings: OpenAISettings;
 };
 
 /**
@@ -919,25 +924,21 @@ export const named = <Name extends string>(
   };
 
   /**
-   * This provider's settings for a request. The name is the only evidence a
-   * request offers about whose settings they are. A request may come from
-   * storage, or from code that knows nothing of OpenAI, so one with no
-   * settings is refused here: there is no model to send it to.
+   * This provider's settings for a request: the request's `settings`, as they
+   * are. A request may come from code that knows nothing of OpenAI, so one
+   * with no settings is refused here: there is no model to send it to.
    */
-  const settingsOf = (
-    settings: { readonly [provider: string]: unknown } | undefined,
-  ): OpenAISettings => {
-    const own = entry(settings);
-    if (!own)
+  const settingsOf = (settings: unknown): OpenAISettings => {
+    if (!isRecord(settings))
       throw new Error(
-        `${name}: a request needs this provider's settings, in settings.${name}: a model at least`,
+        `${name}: a request needs this provider's settings, in settings: a model at least`,
       );
-    return own as OpenAISettings;
+    return settings as OpenAISettings;
   };
 
   /**
    * The tools OpenAI defines, as a request's settings give them. They are
-   * addressed to this provider by name, so each goes as it is. The settings
+   * this provider's own, so each goes as it is. The settings
    * may come from storage, so what is there is checked for the one thing that
    * would change what the request is: a function of the caller's own is
    * refused, and so is anything that is no tool at all.
@@ -945,7 +946,7 @@ export const named = <Name extends string>(
   const ownTools = (given: unknown): OpenAIOwnTool[] => {
     if (given === undefined) return [];
     if (!Array.isArray(given))
-      throw new Error(`${name}: settings.${name}.tools has to be a list`);
+      throw new Error(`${name}: settings.tools has to be a list`);
     return given.map((tool: unknown) => {
       if (
         isRecord(tool) &&
@@ -956,7 +957,7 @@ export const named = <Name extends string>(
       const called =
         isRecord(tool) && typeof tool.name === "string" ? ` "${tool.name}"` : "";
       throw new Error(
-        `${name}: settings.${name}.tools holds only tools OpenAI defines; a function of your own${called} goes in the request's tools`,
+        `${name}: settings.tools holds only tools OpenAI defines; a function of your own${called} goes in the request's tools`,
       );
     });
   };
@@ -1347,7 +1348,7 @@ const own = named("openai");
  * provider. It is what `client.responses.create` takes as its body, for a
  * reply that streams.
  *
- * The settings are addressed to this provider by name, so they go as they are.
+ * The request's settings are this provider's own, so they go as they are.
  * What the request is comes after, so nothing there can replace it. A
  * request's `signal` is no part of this: it is one of the SDK's request
  * options, beside the body.

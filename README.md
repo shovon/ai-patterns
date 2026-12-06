@@ -18,7 +18,7 @@ import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provide
 
 // A provider is a function. This one is Anthropic's.
 const claude = anthropic(new Anthropic());
-const settings = { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } };
+const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
 
 // A tool is plain data. Running it is your code.
 const clock = {
