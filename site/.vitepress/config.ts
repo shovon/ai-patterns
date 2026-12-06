@@ -26,6 +26,7 @@ const readmes = {
   anthropic: "packages/anthropic-provider/README.md",
   openai: "packages/openai-provider/README.md",
   chat: "packages/chat-completions-provider/README.md",
+  gemini: "packages/gemini-provider/README.md",
 };
 
 /** The pages of `written/patterns`, in the order the sidebar lists them. A page not named here comes after these. */
@@ -44,9 +45,10 @@ const make = () => {
     anthropic: read(readmes.anthropic),
     openai: read(readmes.openai),
     chat: read(readmes.chat),
+    gemini: read(readmes.gemini),
   });
   const fromReadmes = new Map(
-    [cut.start, ...cut.guide, ...cut.agent, ...cut.observer, ...cut.fallback, ...cut.anthropic, ...cut.openai, ...cut.chat].map((page) => [
+    [cut.start, ...cut.guide, ...cut.agent, ...cut.observer, ...cut.fallback, ...cut.anthropic, ...cut.openai, ...cut.chat, ...cut.gemini].map((page) => [
       `${page.path}.md`,
       page.text,
     ]),
@@ -87,6 +89,7 @@ export default defineConfig({
       { text: "Anthropic", link: address(made.anthropic[0]!) },
       { text: "OpenAI", link: address(made.openai[0]!) },
       { text: "Chat Completions", link: address(made.chat[0]!) },
+      { text: "Gemini", link: address(made.gemini[0]!) },
       { text: "Patterns", link: address(made.patterns) },
       { text: "Write a provider", link: "/guide/write-a-provider" },
     ],
@@ -99,6 +102,7 @@ export default defineConfig({
       { text: "Anthropic", items: made.anthropic.map(entry) },
       { text: "OpenAI", items: made.openai.map(entry) },
       { text: "Chat Completions", items: made.chat.map(entry) },
+      { text: "Gemini", items: made.gemini.map(entry) },
       { text: "Patterns", link: address(made.patterns), items: made.each.map(entry) },
       { text: "A closer look", items: made.closer.map(entry) },
     ],

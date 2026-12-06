@@ -54,8 +54,9 @@ The whole of the rest is in [the README of `@ai-patterns/conversation`](packages
 | [`@ai-patterns/anthropic-provider`](packages/anthropic-provider/README.md) | Anthropic's API as a provider. Anthropic's SDK is yours to install. | [On npm](https://www.npmjs.com/package/@ai-patterns/anthropic-provider) |
 | [`@ai-patterns/openai-provider`](packages/openai-provider/README.md) | OpenAI's Responses API as a provider. OpenAI's SDK is yours to install. | Not yet |
 | [`@ai-patterns/chat-completions-provider`](packages/chat-completions-provider/README.md) | The Chat Completions form of OpenAI's API as a provider: the form most other vendors serve, under the name of whoever serves it. OpenAI's SDK is yours to install. | Not yet |
+| [`@ai-patterns/gemini-provider`](packages/gemini-provider/README.md) | Google's Gemini as a provider, through its Interactions API, with a key or on Vertex AI. Google's SDK is yours to install. | Not yet |
 
-All seven are ES modules, with their types included.
+All eight are ES modules, with their types included.
 
 ## Write your own provider
 
