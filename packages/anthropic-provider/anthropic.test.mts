@@ -2276,7 +2276,7 @@ test("Anthropic's own tools go in its settings and are sent as they are, before 
   assert.deepEqual(JSON.parse(JSON.stringify(settings)), settings);
 });
 
-test("a tool of the request's own wins over one of Anthropic's with its name, and the rest are still sent", async () => {
+test("a tool of the request's own and one of Anthropic's with its name are both sent: the provider takes neither out", async () => {
   const sent: any[] = [];
   const claude = anthropic(client(sent, says("ok")));
   const mine: ToolSpec = {
@@ -2291,7 +2291,10 @@ test("a tool of the request's own wins over one of Anthropic's with its name, an
       settings: withTools(webSearch, codeExecution),
     }),
   );
+  // Anthropic's first, then the request's, as they were given. Two of one name is the
+  // request's own mistake, and Anthropic's to refuse: "Tool names must be unique."
   assert.deepEqual(sent[0].tools, [
+    webSearch,
     codeExecution,
     {
       name: "web_search",
@@ -2299,6 +2302,16 @@ test("a tool of the request's own wins over one of Anthropic's with its name, an
       input_schema: { type: "object" },
     },
   ]);
+  // To have a tool of the request's own take the place of Anthropic's, take Anthropic's out:
+  // it is the caller's choice, and two lines.
+  const taken = new Set([mine].map((tool) => tool.name));
+  const theirs = [webSearch, codeExecution].filter((tool) => !("name" in tool && taken.has(tool.name)));
+  assert.deepEqual(
+    params({ messages: [user(textPart("hi"))], tools: [mine], settings: withTools(...theirs) }).tools?.map(
+      (tool: any) => tool.type ?? tool.name,
+    ),
+    [codeExecution.type, "web_search"],
+  );
 });
 
 test("a tool of your own in Anthropic's settings is refused, saying where it goes, and nothing is sent", async () => {

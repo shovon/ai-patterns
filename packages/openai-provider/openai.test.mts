@@ -1143,17 +1143,18 @@ test("a request with no settings is refused here, and nothing is sent", async ()
   assert.deepEqual([body.model, body.max_tokens], ["claude-opus-5-5", 1024]);
 });
 
-test("OpenAI's own tools go in its settings and are sent as they are, before the request's; a function there is refused", () => {
+test("OpenAI's own tools go in its settings and are sent as they are, before the request's, whatever their names; a function there is refused", () => {
   const search = { type: "web_search" as const };
   const custom = { type: "custom" as const, name: "get_weather" };
   const body = asked(
     { messages: hi, tools: [weather] },
     { ...options, tools: [search, custom] },
   );
-  // A tool of the request's own wins over one of OpenAI's with its name.
+  // Every one is sent. A tool of OpenAI's and one of the request's with its name both go:
+  // the provider takes neither out, and OpenAI took both when it was tried.
   assert.deepEqual(
     body.tools.map((tool: any) => [tool.type, tool.name]),
-    [["web_search", undefined], ["function", "get_weather"]],
+    [["web_search", undefined], ["custom", "get_weather"], ["function", "get_weather"]],
   );
   assert.throws(
     () =>
