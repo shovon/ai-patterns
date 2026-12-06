@@ -988,9 +988,8 @@ export const named = <Name extends string>(
   /**
    * The tools a request is sent with: OpenAI's own from the settings, then
    * the request's, each in the order given, so the list is the same every
-   * time. Where one of each has the same name, the request's is the one sent:
-   * what the request says comes after the settings, so nothing there can
-   * replace it.
+   * time. Every one is sent. Where one of each has the same name, both go:
+   * the provider takes nothing out of a request. OpenAI took both when tried.
    *
    * A request tool's settings for OpenAI are addressed to it by name, so they
    * go as they are. What the tool is comes after, for the same reason. Whether
@@ -1003,9 +1002,8 @@ export const named = <Name extends string>(
     theirs: readonly OpenAIOwnTool[],
     yours: readonly OpenAITool<Name>[] = [],
   ): OpenAI.Responses.Tool[] | undefined => {
-    const taken = new Set(yours.map((tool) => tool.name));
     const sent: OpenAI.Responses.Tool[] = [
-      ...theirs.filter((tool) => !("name" in tool && taken.has(tool.name))),
+      ...theirs,
       ...yours.map(
         (tool) =>
           ({

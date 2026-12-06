@@ -101,6 +101,7 @@ for (;;) {
 - **A tool's result is text.** This API takes nothing else there: see [What is refused](#what-is-refused). And it has no place to say that a result is a failure, so the result's text is all the model is told.
 - **A call left with no result is sent with none.** OpenAI's own API and Anthropic's endpoint of this form both refuse a history in which a call is never answered, and Ollama takes one. To have each given a result that says it was not run, put [`cleaned`](#a-history-a-vendor-will-not-take) before the provider.
 - **A call's input that is no JSON is kept as the text it is.** That happens when a reply is cut short. The call is still there in the turn. `pendingToolCalls` does not give it, since the turn did not end as `stop`, so it is one of those left with no result.
+- **Give each tool a name of its own.** Where a function of yours has the name of a tool in the settings, both are sent. Run against OpenAI's own API on 2026-12-05, both were taken, and a call by that name came as a call to the custom tool, with JSON as its text. Through OpenAI's Responses API the same pair gave a call to the function. So which of the two a call reaches is the vendor's to say, and differs.
 - **A tool the API defines** goes in the settings, as `tools`, and is sent before the request's. In OpenAI's types that is a custom tool, which takes text where a function takes JSON. A call to one is a `tool_call` whose `input` is a string, with `{ type: "custom" }` in its `details` under the name, and it goes back as the kind it was.
 
 ### A call's id

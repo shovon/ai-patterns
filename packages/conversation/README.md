@@ -760,7 +760,13 @@ for (;;) {
 
 - Each entry is the SDK's own type and is sent as it is, so a tool version Anthropic adds later needs nothing but a newer SDK.
 - They are sent before the request's own `tools`, in the order given.
-- A tool you define goes in the request's `tools`, as always. Where it has the name of one of Anthropic's, yours is the one sent. One of yours in the settings is refused before anything is sent.
+- A tool you define goes in the request's `tools`, as always. One of yours in the settings is refused before anything is sent.
+- **Every tool is sent, whatever it is called.** Where a tool of yours has the name of one of Anthropic's, both go, and Anthropic refuses the request: "Tool names must be unique." The provider takes neither out. To have yours stand in its place, take Anthropic's out of the settings yourself:
+
+  ```ts
+  const mine = new Set(tools.map((tool) => tool.name));
+  const theirs = searching.tools.filter((tool) => !("name" in tool && mine.has(tool.name)));
+  ```
 
 What a tool that Anthropic runs did is in the turn:
 
@@ -835,7 +841,7 @@ For a real one:
 - Take your vendor's settings from the request's `settings`, as they are. There is no name around them: the request was given to you. Be made with nothing but what reaches your API, such as a client.
   - Never forward the field itself.
   - Send what is in the settings as it is, and after it what the request itself says, so nothing in them can replace the messages, the request's tools or a `shape`.
-  - If your vendor defines tools of its own, take them in the settings. Send them before the request's tools, and where one has the name of a request tool, send the request's. What such a tool did on your vendor's side travels as `native` parts. A call the caller has to run is a `tool_call`.
+  - If your vendor defines tools of its own, take them in the settings. Send them before the request's tools, every one. Where one has the name of a request tool, send both: taking either out is not yours to do, and what two tools of one name mean is your vendor's to say. What such a tool did on your vendor's side travels as `native` parts. A call the caller has to run is a `tool_call`.
   - A request may come from code that does not know you. If your API cannot be called without settings, throw for a request that has none. Settings written for another vendor cannot be told from yours: send them, and let your vendor answer.
 - A provider that does not know a request field ignores it. One written before `shape` existed lets the model answer in prose, and the caller's `JSON.parse` reports text that is not JSON. A scripted provider in a test can return canned JSON for the same reason.
 

@@ -879,8 +879,8 @@ export const named = <Name extends string>(
   /**
    * The tools a request is sent with: Anthropic's own from the settings, then
    * the request's, each in the order given, so the list is the same every time.
-   * Where one of each has the same name, the request's is the one sent: what the
-   * request says comes after the settings, so nothing there can replace it.
+   * Every one is sent. Where one of each has the same name, both go, and
+   * Anthropic refuses the request: the provider takes nothing out of it.
    *
    * A request tool's settings for Anthropic are addressed to it by name, so they
    * go as they are. What the tool is comes after, for the same reason.
@@ -891,9 +891,8 @@ export const named = <Name extends string>(
     theirs: readonly AnthropicOwnTool[],
     yours: readonly AnthropicTool<Name>[] = [],
   ): Anthropic.Beta.BetaToolUnion[] | undefined => {
-    const taken = new Set(yours.map((tool) => tool.name));
     const sent: Anthropic.Beta.BetaToolUnion[] = [
-      ...theirs.filter((tool) => !("name" in tool && taken.has(tool.name))),
+      ...theirs,
       ...yours.map((tool) => {
         const settings: ToolSettings | undefined = tool.settings?.[name];
         return {

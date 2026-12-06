@@ -95,11 +95,13 @@ const readFileTool = {
 
 ### OpenAI's own tools
 
-OpenAI defines tools of its own. They go in OpenAI's settings, as `tools`, and are sent as they are, before the request's.
+OpenAI defines tools of its own. They go in OpenAI's settings, as `tools`, and are sent as they are, before the request's, every one.
 
 ```ts
 const searching = { model: "gpt-5.5", tools: [{ type: "web_search" }] } satisfies OpenAISettings;
 ```
+
+**Give each tool a name of its own.** Where a tool of yours has the name of one in the settings, such as a custom tool, both are sent, and OpenAI takes both. Run on 2026-12-05 with `gpt-5.4-mini` and `gpt-5.5`, a call by that name came as a call to the function, which is yours. The provider takes neither out, and which of the two a call reaches is OpenAI's to say.
 
 Those OpenAI runs, such as web search, file search, the code interpreter and MCP:
 
