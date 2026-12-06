@@ -68,6 +68,8 @@ const answer = await text(
 - `anthropic` is what `named("anthropic")` gives. Everything this README and the library's say of Anthropic's provider holds under another name, with that name where `anthropic` stands.
 - `params` and `read` are the two halves under that name, for [making the call yourself](#make-the-call-yourself).
 - The types take the name: `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, `AnthropicOut<"deepseek">`. With no name given, a type is Anthropic's.
+- With a name the compiler cannot see, such as one read from a setting and typed `string`, the types let go: any name, and anything under it. Hints and details then go unchecked. Give the name as a literal to have them checked.
+- **One name stands for one form.** `cleaned` tells a provider's own kept parts by the name on them, and by nothing else. So a vendor that serves two forms, reached through two packages under one name, would have each take the other's kept parts for its own. In one history, give each form a name of its own.
 - For Claude on a cloud, use `anthropic`. The model and its blocks are Anthropic's there, so the name is too.
 
 ### Why the name matters
@@ -195,6 +197,8 @@ Ollama serves the Chat Completions form too, and [`@ai-patterns/chat-completions
 | A `shape` | Passed over | The answer was the JSON asked for |
 
 Pictures went the same through both doors: read as bytes, and refused by link.
+
+Ollama serves a third form too, that of OpenAI's Responses API, and [`@ai-patterns/openai-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/openai-provider/README.md#ollama-a-vendor-that-needs-no-key) reaches it. Its README makes that provider as `named("ollama")`, as this one does here. Each is right alone. In one history the two would take each other's kept thinking for their own, so there, give each form a name of its own: `ollama` for one, say, and `ollama-responses` for the other.
 
 Not tried: Ollama's own servers.
 

@@ -6,6 +6,7 @@ import {
   textPart,
   toolResult,
   type AnyMessage,
+  type ByProvider,
   type End,
   type FilePart,
   type ModelMessage,
@@ -59,10 +60,22 @@ export type OpenAIEvent = OpenAI.Responses.ResponseStreamEvent;
 // unless another is given. Where a comment says "under the provider's name",
 // that is the name meant.
 
-/** One entry under a provider's name, as a `settings` or a `details` holds it. */
-type Under<Name extends string, Entry> = { [N in Name]: Entry };
+/**
+ * One entry under a provider's name, as a `settings` or a `details` holds it.
+ *
+ * Where the name is one the compiler can see, a literal such as "anthropic",
+ * that entry is typed. Where it is not, such as a name read from a setting and
+ * typed `string`, the type lets go: any name, and anything under it. Typed as
+ * an entry under every name, it would refuse a part that holds some other
+ * provider's, which is every part of a history that crosses two.
+ */
+type Under<Name extends string, Entry> = string extends Name
+  ? ByProvider
+  : { [N in Name]: Entry };
 /** The same, where the entry may be left out. */
-type MaybeUnder<Name extends string, Entry> = { [N in Name]?: Entry };
+type MaybeUnder<Name extends string, Entry> = string extends Name
+  ? ByProvider
+  : { [N in Name]?: Entry };
 
 /** Each member of a union without some of its fields. */
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -571,7 +584,9 @@ export const named = <Name extends string>(
   const entry = (
     by: { readonly [provider: string]: unknown } | undefined,
   ): Record<string, unknown> | undefined => {
-    const own = by?.[name];
+    // Only an entry that is the object's own: every object inherits something
+    // under a name such as `__proto__`, and that is no entry.
+    const own = by !== undefined && Object.hasOwn(by, name) ? by[name] : undefined;
     return isRecord(own) ? own : undefined;
   };
 
@@ -615,9 +630,10 @@ export const named = <Name extends string>(
   ):
     | OpenAI.Responses.ResponseInputImage
     | OpenAI.Responses.ResponseInputFile => {
-    const { detail, prompt_cache_breakpoint } = settings as NonNullable<
-      OpenAIFileHints<Name>["settings"]
-    >[Name] & {};
+    const { detail, prompt_cache_breakpoint } = settings as {
+      detail?: OpenAI.Responses.ImageDetail;
+      prompt_cache_breakpoint?: Breakpoint;
+    };
     if (isImage(part.mediaType))
       return {
         type: "input_image",

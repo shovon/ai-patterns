@@ -50,7 +50,8 @@ const { provider, params, read } = named("acme");
 
 - **There is no provider here under a name of its own.** No vendor that serves this form is this package's own, so the name is always yours to say.
 - **Say the vendor's name.** Two vendors under two names can share one history: each reads what is under its own name and leaves the rest.
-- **Do not say `openai`** where `@ai-patterns/openai-provider` is used too. That is the name its parts are kept under, and this provider has nowhere to send them.
+- **One name stands for one form.** A vendor that is reached through another package too, in another form, wants another name there. So do not say `openai` where `@ai-patterns/openai-provider` is used too: that is the name its parts are kept under, and this provider would read them as its own.
+- With a name the compiler cannot see, such as one read from a setting and typed `string`, the types let go: any name, and anything under it. Hints and details then go unchecked. Give the name as a literal to have them checked.
 
 ## Settings
 
