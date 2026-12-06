@@ -843,7 +843,7 @@ For a real one:
   - Sending one back, put it on the text it supports as `supported` reads it, which may be more than one text part. Read that text from the turn, not from what you send: a part you leave out still ends it, and so does another provider's source.
   - Never join text parts to do it. What a part carries for you, such as a hint, stays on that part.
   - Your API may tell of a source only once more text has been written. Yield it then, with a `span` that reaches back to where its passage begins, and keep the passage's exact place in its `details`.
-  - Your API may tell of a source before its text is written. Keep it, and yield it once that text has been yielded.
+  - Your API may tell of a source before its text is written. Keep it, and yield it where its passage ends: cut the text there, so that the source follows its passage and nothing more. Put no source inside a passage whose own source is still to come.
   - Your API may count a passage's place in units of its own, such as bytes. Count the `span` as a string's `length` counts, and keep your API's own numbers in the `details`, as they came.
 - A file may carry your API's own settings for it, in its `settings` under your provider's name. Read them on a file in a message, not on one inside a tool result.
 - What else only your API understands sits in one of two fields, under your provider's name, and nowhere else. `settings` is for what is addressed to you, and `details` is for what you say. Put no field of your own beside the library's.

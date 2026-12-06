@@ -1076,7 +1076,8 @@ test("a history is plain JSON: stored and loaded, it is equal and sends the same
 
 test("a source is told when Google tells of it, after the text so far; Google counts bytes, and the span counts as a string does", async () => {
   // As Google sent it on 2026-12-06: two sentences, with an emoji and
-  // accents, and the indexes in bytes of UTF-8, the last byte included.
+  // accents, and the indexes in bytes of UTF-8. A passage stops before its
+  // sentence's full stop, and its end is the byte after it.
   const first = "🎉 Ganó en el año 2026.";
   const second = "Fue por su trayectoria en español.";
   const whole = `${first} ${second}`;
@@ -1166,7 +1167,7 @@ test("a source told of once other parts have come after its text has no span: it
   assert.deepEqual(close?.content.at(-1), { type: "source", span: 5, title: "a.test", url: "https://a.test", details: { gemini: citation } });
 });
 
-test("a citation told of before its text waits until that text has come; an agent's reply, as Google sent one", async () => {
+test("a citation told of before its text is told where its passage ends, and the text is cut there; an agent's reply, as Google sent one", async () => {
   // As Deep Research answered on 2026-12-06, made short: a thought with
   // pieces that hold nothing, then the first of the answer, every citation at
   // once, a picture, and the rest of the answer. Each citation points at a
@@ -1225,13 +1226,17 @@ test("a citation told of before its text waits until that text has come; an agen
       `https://a.test ${first.length - first.indexOf("[cite: 1]")}`,
       `https://b.test ${first.length - first.indexOf("[cite: 2]")}`,
       "file",
-      second,
-      // Told of before its text, and kept until that text came.
-      `https://c.test ${second.length - second.indexOf("[cite: 3]")}`,
+      // Told of before its text: the text is cut where its marker ends, and
+      // its span is the marker.
+      "Whitehouse's voltage burnt it out [cite: 3]",
+      `https://c.test ${"[cite: 3]".length}`,
+      ".\n",
       // Its text never came: told at the step's end, with no span.
       "https://d.test undefined",
     ],
   );
+  // Cut or not, the text is what Google sent.
+  assert.equal(turn.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""), whole);
   // The thought holds its one piece of summary, and nothing of the empty pieces.
   assert.deepEqual(turn.content[1], {
     type: "native",
@@ -1241,12 +1246,14 @@ test("a citation told of before its text waits until that text has come; an agen
   // What each is said to support is in its own text, from its marker on.
   const sources = turn.content.flatMap((part, index) => (part.type === "source" ? [index] : []));
   assert.equal(supported(turn.content, sources[1]!), "[cite: 2].\n\n");
-  assert.equal(supported(turn.content, sources[2]!), "[cite: 3].\n");
+  assert.equal(supported(turn.content, sources[2]!), "[cite: 3]");
   // Google's own numbers are kept as they came.
   assert.deepEqual((turn.content[sources[2]!] as { details: object }).details, { gemini: citations[2] });
 });
 
-test("a citation whose passage closes the text so far, with its end counted as the byte after, is told at the step's end with its span", async () => {
+test("a citation's end is the byte after its passage: one whose passage closes the text so far is told at once", async () => {
+  // As Google sent one on 2026-12-06: a last line of 32 bytes, cited from 44
+  // to 76 of the text's 76.
   const citation = { type: "url_citation", start_index: 5, end_index: 8, url: "https://a.test", title: "a.test" };
   const [turn] = await collect(
     reading(
@@ -1256,6 +1263,7 @@ test("a citation whose passage closes the text so far, with its end counted as t
           { type: "model_output" },
           { type: "text", text: "Lima [1]" },
           { type: "text_annotation_delta", annotations: [citation] },
+          { type: "text", text: " is the capital." },
         ),
         finish(),
       ),
@@ -1264,19 +1272,167 @@ test("a citation whose passage closes the text so far, with its end counted as t
   assert.deepEqual(turn?.content, [
     { type: "text", text: "Lima [1]" },
     { type: "source", span: 3, title: "a.test", url: "https://a.test", details: { gemini: citation } },
+    { type: "text", text: " is the capital." },
   ]);
-  // A step that never ends still tells of it, before the turn's end.
+  // One whose passage is a byte short of whole waits for it.
+  const [short] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text", text: "Lima [1" },
+          { type: "text_annotation_delta", annotations: [citation] },
+          { type: "text", text: "] is the capital." },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  // The pieces before the source are one text in the turn.
+  assert.deepEqual(short?.content, turn?.content);
+  // A step that never ends still tells of one whose text never came, before
+  // the turn's end.
   const [open] = await collect(
     reading(
       events(
         { event_type: "step.start", index: 0, step: { type: "model_output" } },
-        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Lima [1]" } },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Lima" } },
         { event_type: "step.delta", index: 0, delta: { type: "text_annotation_delta", annotations: [citation] } },
         finish(),
       ),
     ),
   );
-  assert.deepEqual(open?.content, turn?.content);
+  assert.deepEqual(open?.content, [
+    { type: "text", text: "Lima" },
+    { type: "source", title: "a.test", url: "https://a.test", details: { gemini: citation } },
+  ]);
+});
+
+test("a text is cut where a waiting citation's passage ends, counted in bytes, and the span is the passage", async () => {
+  const utf8 = (said: string) => new TextEncoder().encode(said).length;
+  const whole = "Ñandú 🎉 corre [1]. Año 🎉 [2] y más. Fin 🎉";
+  const at = (marker: string, url: string) => {
+    const start = utf8(whole.slice(0, whole.indexOf(marker)));
+    return { type: "url_citation", start_index: start, end_index: start + utf8(marker), url };
+  };
+  // The last ends inside the closing emoji, on the second of its four bytes.
+  const within = { type: "url_citation", start_index: utf8(whole) - utf8("Fin 🎉"), end_index: utf8(whole) - 2, url: "https://c.test" };
+  // Two for the one marker: sources in a row share their text.
+  const citations = [at("[1]", "https://a.test"), at("[1]", "https://a2.test"), at("[2]", "https://b.test"), within];
+  const [turn] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text_annotation_delta", annotations: citations },
+          // The pieces break inside the first marker. What comes before a
+          // source is one text in the turn.
+          { type: "text", text: "Ñandú 🎉 corre [" },
+          { type: "text", text: "1]. Año 🎉 [2] y más. Fin 🎉" },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.ok(turn?.from === "model");
+  assert.deepEqual(
+    turn.content.map((part) => (part.type === "source" ? `${part.url} ${part.span}` : part.type === "text" ? part.text : part.type)),
+    [
+      "Ñandú 🎉 corre [1]",
+      "https://a.test 3",
+      "https://a2.test 3",
+      ". Año 🎉 [2]",
+      "https://b.test 3",
+      // An end inside a character is taken as the end of that character.
+      " y más. Fin 🎉",
+      "https://c.test 6",
+    ],
+  );
+  const sources = turn.content.flatMap((part, index) => (part.type === "source" ? [index] : []));
+  assert.deepEqual(
+    sources.map((index) => supported(turn.content, index)),
+    ["[1]", "[1]", "[2]", "Fin 🎉"],
+  );
+  assert.equal(turn.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""), whole);
+  // What goes back to Google is the text whole.
+  assert.deepEqual(asked({ messages: [...hi, turn] }).input[1], {
+    type: "model_output",
+    content: [{ type: "text", text: whole }],
+  });
+});
+
+test("no source is put inside a waiting citation's passage: one that ends there waits for that passage's end, or for a file", async () => {
+  const cite = (start_index: number, end_index: number, url: string) => ({ type: "url_citation", start_index, end_index, url });
+  const shown = (content: readonly { type: string }[]) =>
+    content.map((part) => {
+      const one = part as { type: string; text?: string; url?: string; span?: number };
+      return one.type === "source" ? `${one.url} ${one.span}` : one.type === "text" ? one.text : one.type;
+    });
+  // The second passage begins inside the first and ends after it.
+  const [turn] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text_annotation_delta", annotations: [cite(0, 10, "https://a.test"), cite(5, 20, "https://b.test"), cite(20, 26, "https://c.test")] },
+          { type: "text", text: "0123456789abc" },
+          { type: "text", text: "defghijKLMNOP rest" },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.ok(turn?.from === "model");
+  assert.deepEqual(shown(turn.content), [
+    // No source at 10, where the first passage ends inside the second, and
+    // none at 13, where the first piece stops inside it too. Both are at the
+    // second passage's end, and the first reaches past its own.
+    "0123456789abcdefghij",
+    "https://a.test 20",
+    "https://b.test 15",
+    "KLMNOP",
+    "https://c.test 6",
+    " rest",
+  ]);
+  assert.equal(supported(turn.content, 2), "56789abcdefghij");
+  // A citation told of after its text waits as well, while the text so far
+  // stops inside a passage that is still to end.
+  const [late] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text", text: "0123456" },
+          { type: "text_annotation_delta", annotations: [cite(0, 3, "https://a.test"), cite(5, 10, "https://b.test")] },
+          { type: "text", text: "789 rest" },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.deepEqual(shown(late?.content ?? []), ["0123456789", "https://a.test 10", "https://b.test 5", " rest"]);
+  // A file ends the text. A citation whose passage has come is told before
+  // it, and one whose passage began before it has no span after it.
+  const [filed] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text_annotation_delta", annotations: [cite(0, 4, "https://a.test"), cite(2, 12, "https://b.test")] },
+          { type: "text", text: "abcdef" },
+          { type: "image", mime_type: "image/png", data: "iVBORw0KGgo=" },
+          { type: "text", text: "ghijkl" },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.deepEqual(shown(filed?.content ?? []), ["abcdef", "https://a.test 6", "file", "ghijkl", "https://b.test undefined"]);
 });
 
 test("a source of a file or a place has its name and link, and one with no place in the text has no span; text that came whole is told whole", async () => {
