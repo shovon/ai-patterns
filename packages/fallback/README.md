@@ -116,6 +116,28 @@ Each is met as the vendor's own error. See [A history a vendor will not take](ht
 
 The first was run against both APIs on 2026-12-05. A turn GPT made, with its reasoning kept, was sent to Claude as it is, and Anthropic refused it: "Input tag 'reasoning' found using 'type' does not match any of the expected tags". With `cleaned` before the provider, the same history was taken, and Claude went on from it. The other way about was not seen: Claude did not think in the turn it made, so there was nothing of its own to send to OpenAI.
 
+### A shape with a bound in it
+
+A provider sends a `shape`'s schema as it was written, and the two vendors do not take the same one. OpenAI takes a `maximum`. Anthropic refuses it. So a request whose schema has a bound is taken by `gpt55` and refused by `opus`, until Claude's function fits it:
+
+```ts
+import { cleaned as forClaude, fitted } from "@ai-patterns/anthropic-provider";
+
+const opus = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    shape: request.shape && { ...request.shape, schema: fitted(request.shape.schema) },
+    messages: forClaude(request.messages),
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+```
+
+- **The request keeps the schema as you wrote it.** GPT is sent the bound, and `parse` is given the same schema whoever answered.
+- **A schema with closed objects and no bounds needs none of this.** Both vendors take it as it is.
+- **Left out, nothing fails, and Claude never answers.** Anthropic's refusal is a failure before a word, so `fallback` gives way to GPT every time. Only [watching](#watching-a-bound-provider) shows it.
+  - Run against both APIs on 2026-12-06, with a `maximum` in the schema. Fitted, Claude answered. As written, Anthropic refused it with a 400, GPT was asked, and GPT answered.
+- See [A schema Anthropic will not take](https://github.com/shovon/ai-patterns/blob/main/packages/anthropic-provider/README.md#a-schema-anthropic-will-not-take).
+
 ### If the two are not bound
 
 Two providers of two vendors can be put in a fallback as they are, and the settings said on the request:

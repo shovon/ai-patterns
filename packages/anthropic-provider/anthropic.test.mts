@@ -9,8 +9,11 @@ import { AnthropicFoundry } from "@anthropic-ai/foundry-sdk";
 import { AnthropicVertex } from "@anthropic-ai/vertex-sdk";
 import {
   anthropic,
+  boundsInWords,
   cleaned,
+  closed,
   fitsId,
+  fitted,
   freshId,
   named,
   notRun,
@@ -31,6 +34,7 @@ import {
   append,
   collect,
   file,
+  fitSchema,
   fitToolIds,
   isEnd,
   isSource,
@@ -1840,7 +1844,7 @@ test("what the provider cites is what supported() reads, for every source of its
 
 // ── Shapes ──────────────────────────────────────────────────────────────────
 
-// A schema Anthropic takes as it is: closed objects, and no bound it does not enforce.
+// A schema Anthropic takes as it is: closed objects, and no bound it refuses.
 const verdict = {
   schema: {
     type: "object",
@@ -1854,6 +1858,7 @@ const verdict = {
   },
 } as const;
 // The schema Anthropic was sent for a shape, and nothing else of the request.
+// It is sent as it was given: what is fitted is fitted by the test, before.
 const sentFor = async (schema: object) => {
   const sent: any[] = [];
   const claude = claudeWith(client(sent, says("{}")), options);
@@ -2041,63 +2046,97 @@ test("settings filled in by a function of the program's own make a provider that
   });
 });
 
-test("a shape's bounds that Anthropic does not enforce are left out and said in the description; the reader still checks them", async () => {
-  const rated = {
-    schema: {
-      type: "object",
-      properties: {
-        score: { type: "integer", minimum: 1, maximum: 5 },
-        title: {
-          type: "string",
-          description: "A headline.",
-          minLength: 3,
-          maxLength: 60,
-        },
-        tags: {
-          type: "array",
-          items: { type: "string", maxLength: 12 },
-          minItems: 2,
-          maxItems: 4,
-        },
-        some: { ...strings, minItems: 1 },
-        any: { ...strings, minItems: 0 },
+// A schema with bounds Anthropic refuses.
+const rated = {
+  schema: {
+    type: "object",
+    properties: {
+      score: { type: "integer", minimum: 1, maximum: 5 },
+      title: {
+        type: "string",
+        description: "A headline.",
+        minLength: 3,
+        maxLength: 60,
       },
-      required: ["score", "title", "tags", "some", "any"],
-      additionalProperties: false,
+      tags: {
+        type: "array",
+        items: { type: "string", maxLength: 12 },
+        minItems: 2,
+        maxItems: 4,
+      },
+      some: { ...strings, minItems: 1 },
+      any: { ...strings, minItems: 0 },
+    },
+    required: ["score", "title", "tags", "some", "any"],
+    additionalProperties: false,
+  },
+};
+
+test("a shape's schema is sent as it was written: its bounds are kept, its objects are left open, and none is refused", async () => {
+  const before = structuredClone(rated.schema);
+  assert.deepEqual(await sentFor(rated.schema), before);
+  assert.deepEqual(rated.schema, before);
+  // An object that is not closed goes as it is, at every depth.
+  const open = {
+    type: "object",
+    properties: {
+      where: { type: "object", properties: { lat: { type: "number" } } },
+      rows: { type: "array", items: { type: "object", properties: {} } },
+      extra: { type: "object", additionalProperties: true },
     },
   };
+  assert.deepEqual(await sentFor(open), structuredClone(open));
+  // So does one that Anthropic could only answer with {}, and one that is no object.
+  assert.deepEqual(await sentFor({ type: "object" }), { type: "object" });
+  assert.deepEqual(await sentFor({ type: "string" }), { type: "string" });
+  // `params` says the same, with nothing sent.
+  assert.deepEqual(
+    (
+      params({
+        messages: [user(textPart("go"))],
+        shape: rated,
+        settings: options,
+      }).output_config as any
+    ).format.schema,
+    before,
+  );
+});
+
+test("`fitted` leaves out the bounds Anthropic refuses and says each in the description, and leaves a length as it was written; the reader still checks them", async () => {
   const before = structuredClone(rated.schema);
-  assert.deepEqual(await sentFor(rated.schema), {
+  const told = {
     type: "object",
     properties: {
       score: {
         type: "integer",
         description: "Must be 1 or more. Must be 5 or less.",
       },
+      // A length is one Anthropic takes, so it goes as it was written.
       title: {
         type: "string",
-        description:
-          "A headline. Must be 3 or more characters long. Must be 60 or fewer characters long.",
+        description: "A headline.",
+        minLength: 3,
+        maxLength: 60,
       },
       tags: {
         type: "array",
-        items: {
-          type: "string",
-          description: "Must be 12 or fewer characters long.",
-        },
+        items: { type: "string", maxLength: 12 },
         description: "Must have 2 or more items. Must have 4 or fewer items.",
       },
-      // Requiring a list to be non-empty, or not, is the one bound Anthropic enforces.
+      // So is a list required to be non-empty, or said not to be.
       some: { ...strings, minItems: 1 },
       any: { ...strings, minItems: 0 },
     },
     required: ["score", "title", "tags", "some", "any"],
     additionalProperties: false,
-  });
+  };
+  assert.deepEqual(fitted(rated.schema), told);
+  // With `fitted` before it, the provider sends what it once sent by itself.
+  assert.deepEqual(await sentFor(fitted(rated.schema)), told);
+  // The schema it was given is as it was, and the same schema is fitted the same way every time.
   assert.deepEqual(rated.schema, before);
-  // The same schema is sent the same way every time.
-  assert.deepEqual(await sentFor(rated.schema), await sentFor(rated.schema));
-  // What Anthropic was not held to, parse() holds the answer to.
+  assert.deepEqual(fitted(rated.schema), fitted(rated.schema));
+  // What Anthropic is not held to, parse() holds the answer to: it is given the schema as written.
   const outOfBounds = {
     score: 9,
     title: "ok",
@@ -2111,72 +2150,127 @@ test("a shape's bounds that Anthropic does not enforce are left out and said in 
   );
 });
 
-test("a shape's objects are closed for Anthropic, at every depth, and a schema that already fits goes out as it is", async () => {
-  const lat = { lat: { type: "number" } };
-  const id = { id: { type: "string" } };
-  const n = { n: { type: "integer" } };
-  assert.deepEqual(
-    await sentFor({
-      type: "object",
-      properties: {
-        where: { type: "object", properties: lat, additionalProperties: true },
-        rows: { type: "array", items: { properties: id } },
-        either: {
-          anyOf: [{ type: "null" }, { type: "object", properties: n }],
-        },
-        nothing: { type: "object", additionalProperties: false },
-      },
-    }),
-    {
-      type: "object",
-      properties: {
-        where: { type: "object", properties: lat, additionalProperties: false },
-        rows: {
-          type: "array",
-          items: { properties: id, additionalProperties: false },
-        },
-        either: {
-          anyOf: [
-            { type: "null" },
-            { type: "object", properties: n, additionalProperties: false },
-          ],
-        },
-        // Closed with nothing listed asks for exactly {}, which Anthropic can give.
-        nothing: { type: "object", additionalProperties: false },
-      },
-      additionalProperties: false,
+const lat = { lat: { type: "number" } };
+const id = { id: { type: "string" } };
+const n = { n: { type: "integer" } };
+// A schema whose objects are not closed, and the same with every one closed.
+const loose = {
+  type: "object",
+  properties: {
+    where: { type: "object", properties: lat, additionalProperties: true },
+    rows: { type: "array", items: { properties: id } },
+    either: {
+      anyOf: [{ type: "null" }, { type: "object", properties: n }],
     },
-  );
-  assert.deepEqual(await sentFor(verdict.schema), verdict.schema);
-  assert.deepEqual(await sentFor({ type: "string" }), { type: "string" });
+    nothing: { type: "object", additionalProperties: false },
+  },
+};
+const shut = {
+  type: "object",
+  properties: {
+    where: { type: "object", properties: lat, additionalProperties: false },
+    rows: {
+      type: "array",
+      items: { properties: id, additionalProperties: false },
+    },
+    either: {
+      anyOf: [
+        { type: "null" },
+        { type: "object", properties: n, additionalProperties: false },
+      ],
+    },
+    // Closed with nothing listed asks for exactly {}, which Anthropic can give.
+    nothing: { type: "object", additionalProperties: false },
+  },
+  additionalProperties: false,
+};
+
+test("`fitted` closes every object, at every depth, and a schema that already fits is returned as it is", async () => {
+  const before = structuredClone(loose);
+  assert.deepEqual(fitted(loose), shut);
+  assert.deepEqual(await sentFor(fitted(loose)), shut);
+  assert.deepEqual(loose, before);
+  // One that needs nothing is the very same schema, and not a copy.
+  assert.equal(fitted(verdict.schema), verdict.schema);
+  assert.equal(fitted(shut), shut);
+  const text = { type: "string" };
+  assert.equal(fitted(text), text);
+  assert.deepEqual(await sentFor(fitted(verdict.schema)), verdict.schema);
 });
 
-test("a shape holding an open object with no listed properties is refused, saying where, and nothing is sent", async () => {
-  const sent: any[] = [];
-  const claude = claudeWith(client(sent, says("{}")), options);
-  const asking = (schema: object) =>
-    collect(claude({ messages: [user(textPart("go"))], shape: { schema } }));
-  await assert.rejects(
-    asking({ type: "object" }),
-    /^Error: anthropic: cannot ask for an object with no listed properties \(the whole answer\)$/,
+test("`fitted` twice is `fitted` once", () => {
+  for (const schema of [rated.schema, loose, shut, verdict.schema]) {
+    const once = fitted(schema);
+    assert.equal(fitted(once), once);
+  }
+});
+
+test("`fitted` refuses an open object with no listed properties, saying where; the provider sends one as it is", async () => {
+  assert.throws(
+    () => fitted({ type: "object" }),
+    /^Error: cannot close an object with no listed properties \(the whole answer\)$/,
   );
-  await assert.rejects(
-    asking({
-      type: "object",
-      properties: {
-        rows: { type: "array", items: { type: "object", properties: {} } },
-      },
-    }),
-    /no listed properties \(rows\[\]\)/,
+  const rows = {
+    type: "object",
+    properties: {
+      rows: { type: "array", items: { type: "object", properties: {} } },
+    },
+  };
+  assert.throws(() => fitted(rows), /no listed properties \(rows\[\]\)/);
+  const extra = {
+    type: "object",
+    properties: { extra: { type: "object", additionalProperties: true } },
+  };
+  assert.throws(() => fitted(extra), /no listed properties \(extra\)/);
+  // The provider refuses none of them: each is sent, and is Anthropic's to refuse.
+  for (const schema of [{ type: "object" }, rows, extra])
+    assert.deepEqual(await sentFor(schema), structuredClone(schema));
+});
+
+test("`boundsInWords` and `closed` are the two rules `fitted` is made of, and each does its own change alone", () => {
+  const person = {
+    type: "object",
+    properties: {
+      name: { type: "string", maxLength: 40 },
+      age: { type: "integer", maximum: 150 },
+      home: { type: "object", properties: { city: { type: "string" } } },
+    },
+  };
+  const said = { type: "integer", description: "Must be 150 or less." };
+  const { name, home } = person.properties;
+  // The bounds said in words, and the objects left as they were.
+  assert.deepEqual(fitSchema(person, boundsInWords), {
+    type: "object",
+    properties: { name, age: said, home },
+  });
+  // The objects closed, and the bounds left as they were.
+  assert.deepEqual(fitSchema(person, closed), {
+    type: "object",
+    properties: {
+      name,
+      age: person.properties.age,
+      home: { ...home, additionalProperties: false },
+    },
+    additionalProperties: false,
+  });
+  // The two together are `fitted`.
+  assert.deepEqual(
+    fitSchema(fitSchema(person, boundsInWords), closed),
+    fitted(person),
   );
-  await assert.rejects(
-    asking({
-      type: "object",
-      properties: { extra: { type: "object", additionalProperties: true } },
-    }),
-    /no listed properties \(extra\)/,
-  );
-  assert.equal(sent.length, 0);
+  // Each takes one schema, and gives the same one back when it needs nothing.
+  const plain = { type: "string" };
+  assert.equal(boundsInWords(plain), plain);
+  assert.equal(closed(plain), plain);
+  // A length is not one of the bounds: a schema with one alone needs nothing.
+  assert.equal(boundsInWords(name), name);
+  assert.equal(fitted(name), name);
+  assert.deepEqual(boundsInWords({ type: "integer", maximum: 5 }), {
+    type: "integer",
+    description: "Must be 5 or less.",
+  });
+  // Given no place, `closed` speaks of the whole answer.
+  assert.throws(() => closed({ type: "object" }), /\(the whole answer\)$/);
 });
 
 test("a shaped answer that was cut off ends as any other turn does: it is the reader that refuses it", async () => {

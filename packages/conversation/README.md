@@ -418,7 +418,7 @@ const ticket = parse(
 - `parse` is exact about `null`: where the schema does not accept one, it is wrong.
 - The schema uses the same keywords as a tool's, and needs `as const` to type the answer. Any other keyword that asserts something makes `parse` throw a schema error, whatever the answer.
 - A shape and tools go in one request. The model calls its tools first, and its final answer is the JSON.
-- A call can fail in three places. The stream throws if the request fails or the provider cannot ask for the schema, `text` throws if the turn did not finish, and `JSON.parse` or `parse` throws if the answer is not JSON or does not fit.
+- A call can fail in three places. The stream throws if the request fails, as it does when the vendor refuses the schema, `text` throws if the turn did not finish, and `JSON.parse` or `parse` throws if the answer is not JSON or does not fit.
 
 Vendors take different schemas. One written this way can be asked of any of them:
 
@@ -426,11 +426,34 @@ Vendors take different schemas. One written this way can be asked of any of them
 - Every object lists its properties and is closed with `additionalProperties: false`.
 - Every property is required. One that may be missing is itself or `null`, like `orderId` above.
 
-Nothing enforces that style. Each provider sends what its vendor takes and refuses the rest with an error that says where. The Anthropic provider:
+Nothing enforces that style. A provider sends a schema as you wrote it, as it sends a history, and what a vendor will not take, the vendor refuses. One schema in three forms, sent as written to each:
 
-- Leaves out `minimum`, `maximum`, `minLength`, `maxLength`, `maxItems` and a `minItems` above 1, which Anthropic does not enforce, and says each in the schema's description so the model is still told. `parse` still checks them.
-- Closes every object, as Anthropic requires. The model then writes only the properties you listed.
-- Refuses an open object with no listed properties, because Anthropic could only answer `{}` for it.
+| The schema | Anthropic | OpenAI, Responses | OpenAI, Chat Completions |
+|---|---|---|---|
+| Closed, with no bounds | Taken | Taken | Taken |
+| Closed, with bounds on numbers and lists | **Refused** | Taken | Taken |
+| Not closed | **Refused** | **Refused**, unless `strict: false` is said | Taken, unless `strict: true` is said |
+
+- **A bound is where the vendors differ.** Anthropic refuses `minimum`, `maximum`, `maxItems` and a `minItems` above 1. It takes `minLength` and `maxLength`. Under a `maxLength` of 5, one of its models was seen to write 139 characters, so `parse` is still what holds an answer to a length.
+- **You meet each as the vendor's own error,** which names what it will not take. Anthropic names the first thing it meets, and not all of them.
+- **Tried on 2026-12-06,** with `claude-haiku-5-5` and `gpt-5.4-mini`.
+
+To have a schema changed so that Anthropic takes it, say so. Its provider package exports one function for it, `fitted`, from a schema to a schema:
+
+```ts
+import { anthropic, fitted } from "@ai-patterns/anthropic-provider";
+
+const reply = claude({ messages, shape: { schema: fitted(person) }, settings });
+
+// The answer is still checked against the schema as you wrote it.
+const answer = parse(person, JSON.parse(await text(reply)));
+```
+
+- **It takes out each bound Anthropic refuses and says it in the schema's description,** so the model is told and not held to it: "Must be 150 or less." Those are words in your prompt that you did not write, which is why it is yours to ask for.
+- **It closes every object.**
+- **It changes nothing else.** A length, which Anthropic takes, goes as you wrote it.
+- **It gives back a copy, and leaves your schema as it was.** Keep the one you wrote: `parse` is given it, and that is what still holds the answer to its bounds.
+- **Where two vendors share a request,** the fitting goes in the function that binds Claude to its settings, beside its `cleaned`. [The Anthropic provider's README](https://github.com/shovon/ai-patterns/blob/main/packages/anthropic-provider/README.md#a-schema-anthropic-will-not-take) shows it, and says the rest of what `fitted` does.
 
 ## Read JSON as it is written
 
@@ -681,7 +704,7 @@ const readFileTool = {
 - The entry takes every setting Anthropic's API has for a tool you define, among them `strict`, `cache_control`, `eager_input_streaming`, `input_examples`, `defer_loading` and `allowed_callers`. It is sent as it is, so a setting Anthropic adds later needs nothing from the provider but a newer SDK for its type.
 - What the tool is comes from the tool: its name, description and schema cannot be set in the entry.
 - Every other provider ignores the entry and is told the same tool. `parse(readFileTool.schema, call.input)` reads a call's input as before.
-- A tool's schema is sent as you wrote it. It is not fitted the way a shape's is, so where a setting narrows what Anthropic takes, its API is what says so.
+- A tool's schema is sent as you wrote it, as a shape's is. Where a setting narrows what Anthropic takes, its API is what says so.
 
 ## Settings
 
@@ -837,10 +860,11 @@ For a real one:
 - Build what you send from the fields you know. Never forward a part whole.
 - A tool may carry your API's own settings for it, in its `settings` under your provider's name. They are addressed to you alone, so you may send them as they are. Take the tool's name, description and schema from the tool itself, after them, so nothing there can replace them. Ignore an entry under any other name.
 - `fitToolIds` rewrites tool-call ids your API cannot accept, and `answerToolCalls` gives a result to any call that has none. Both return a copy and leave the history as it was. They are for your helper, and for a caller who wants one change alone. Neither belongs in what makes your request. Export what you give them: your vendor's rule for an id, and the result that says a call was not run.
-- A request may carry a `shape`. Send its schema in the form your API takes: `fitSchema` takes every schema inside it, innermost first, through a function of yours, and returns a copy.
-  - You may loosen a schema, by leaving out a bound your API cannot enforce and saying it in the description, or tighten it, by closing an object your API needs closed.
-  - Never send a schema whose answers you would have to rewrite on the way back. Throw instead, saying where. Throw too if your API cannot ask for a shape at all.
-  - Give the same output for the same schema every time.
+- A request may carry a `shape`. Send its schema as it was written. Where your API refuses one, let its error be met, and export a helper that changes a schema so that your API takes it. Throw if your API cannot ask for a shape at all.
+  - `fitSchema` is for that helper: it takes every schema inside a schema, innermost first, through a function of yours, and returns a copy. It does not belong in what makes your request. Export the function you give it, too.
+  - The helper may loosen a schema, by taking out a bound your API refuses and saying it in the description, or tighten it, by closing an object your API needs closed.
+  - It never gives a schema whose answers would have to be rewritten on the way back. It throws instead, saying where.
+  - It gives the same output for the same schema every time, and fitted twice is fitted once.
 - Take your vendor's settings from the request's `settings`, as they are. There is no name around them: the request was given to you. Be made with nothing but what reaches your API, such as a client.
   - Never forward the field itself.
   - Send what is in the settings as it is, and after it what the request itself says, so nothing in them can replace the messages, the request's tools or a `shape`.
