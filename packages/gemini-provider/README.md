@@ -332,6 +332,7 @@ const flash = gemini(kept(ai));
   ```
 
 - **Google sends again every event after the one named, and each is held against the event given before.** One that is the same is left out. If one differs, the stream throws: "what Google sent again is not what it sent before". Google's pages do not promise that it sends the same events again. In every pick-up tried it did, and `joined` gives nothing it cannot vouch for.
+- **An event with its keys, or the things in one of its lists, in another order is the same event.** Google does not write a stream the same to the letter when it sends it again: a finished run's closing event listed the output's tokens by kind in another order than it had. The event given first is the one that stands.
 - **A run that is over may come cut otherwise.** A model's reply whose text streamed in seven pieces came in one when its stream was asked for from its start, once the run was over. Picked up then after an event that had an id, it was joined rightly: Google sent the rest of the text from that place. Picked up after an event with no id it has not been tried, and may be refused. An agent's finished run came as it had streamed, each time.
 - **It keeps the events given since the last one that had an id,** for as long as the one stream is read, and nothing after. An agent's whole answer had no id on it, so there that is the answer.
 - Google's status updates are left out. It does not send them again in the same places, and `read` makes nothing of them.

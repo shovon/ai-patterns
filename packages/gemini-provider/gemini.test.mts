@@ -1162,6 +1162,51 @@ test("joined: what Google sends again is held against what it sent before, and a
   assert.deepEqual(whole.map(plain), run.filter((event) => !isUpdate(event)).map(plain));
 });
 
+test("joined: an event sent again with a list in another order is the same event, and the one given first stands; a list with other things in it is not", async () => {
+  // As Google wrote them: a piece with citations, and a step's end with the
+  // usage by kind, which it listed in another order when it sent a finished
+  // run's stream again on 2026-12-06.
+  const cite = (url: string) => ({ type: "url_citation", start_index: 0, end_index: 4, url });
+  const cited = { event_type: "step.delta", index: 0, delta: { type: "text_annotation_delta", annotations: [cite("https://a.test"), cite("https://b.test"), cite("https://a.test")] } };
+  const by = (...kinds: string[]) => kinds.map((modality) => ({ modality, tokens: modality.length }));
+  const ended = { event_type: "step.stop", index: 0, usage: { total_tokens: 9, output_tokens_by_modality: by("text", "image"), input_tokens_by_modality: by("text", "image") } };
+  const sent = [
+    { event_type: "interaction.created", interaction: { object: "interaction", id: "v1_run", model: "gemini-3.8-flash" } },
+    { event_type: "step.start", index: 0, step: { type: "model_output" } },
+    { event_type: "step.delta", index: 0, delta: { type: "text", text: "Lima." }, event_id: "e1" },
+    cited,
+    ended,
+    finish({ id: "v1_run" }),
+  ];
+  // Picked up after the text: the two events after it are sent again.
+  const picked = (...rest: object[]) => joined(breaking(sent, 5), async () => events(...rest, sent[5]!));
+  const turned = [
+    { ...cited, delta: { ...cited.delta, annotations: [cite("https://a.test"), cite("https://a.test"), cite("https://b.test")] } },
+    { ...ended, usage: { ...ended.usage, output_tokens_by_modality: by("image", "text") } },
+  ];
+  // Every event once, and each as it was given first.
+  assert.deepEqual(await all(picked(...turned)), sent);
+  const [turn] = await collect(reading(picked(...turned)));
+  assert.deepEqual(
+    turn?.content.flatMap((part) => (part.type === "source" ? [part.url] : [])),
+    ["https://a.test", "https://b.test", "https://a.test"],
+  );
+  const differs = /^Error: joined: what Google sent again is not what it sent before/;
+  // A thing in the list that was not there, a thing fewer, and the same
+  // things with another of them twice.
+  for (const annotations of [
+    [cite("https://a.test"), cite("https://c.test"), cite("https://a.test")],
+    [cite("https://a.test"), cite("https://b.test")],
+    [cite("https://a.test"), cite("https://b.test"), cite("https://b.test")],
+  ])
+    await assert.rejects(all(picked({ ...cited, delta: { ...cited.delta, annotations } }, ended)), differs);
+  // A list inside a thing in a list is held the same way.
+  const nested = (...lists: string[][]) => ({ event_type: "step.delta", index: 0, delta: { type: "google_search_call", arguments: { queries: lists } } });
+  const deep = [sent[0]!, sent[1]!, sent[2]!, nested(["a", "b"], ["c"]), finish({ id: "v1_run" })];
+  assert.deepEqual(await all(joined(breaking(deep, 4), async () => events(nested(["c"], ["b", "a"]), deep[4]!))), deep);
+  await assert.rejects(all(joined(breaking(deep, 4), async () => events(nested(["c"], ["b", "b"]), deep[4]!))), differs);
+});
+
 test("joined: in a client of the caller's own, the provider reads a broken stream as one", async () => {
   const dropped = new Error("the connection dropped");
   const got: unknown[] = [];
