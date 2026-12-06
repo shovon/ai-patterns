@@ -37,7 +37,7 @@ Everything the library's README says of a provider holds for this one: streaming
 
 Google has two APIs that do this job. The provider speaks the Interactions API, which is the one Google advises for new work.
 
-- The call is the SDK's `ai.interactions.create`, for a model's reply that streams.
+- The call is the SDK's `ai.interactions.create`, for a reply that streams: a model's, or that of [one of Google's agents](#an-agent-of-googles).
 - A conversation there is a list of steps, each of one kind: what the user said, what the model said, a thought, a call, a result.
 - `generateContent` is the older API, with a request and a stream of another shape, and is not read here.
 - The SDK is `@google/genai`. An older one, `@google/generative-ai`, is still on npm and is not the one to use: Google has deprecated it.
@@ -60,10 +60,10 @@ const answer = await text(
 );
 ```
 
-- They are everything `interactions.create` takes for a model besides `input`, `system_instruction` and `stream`. Among them are `model`, `store`, `previous_interaction_id` and `response_format`, and `tools` for [the tools Google defines](#googles-own-tools). It is the SDK's own type, so a setting Google adds later needs nothing but a newer SDK.
+- They are everything `interactions.create` takes besides `input`, `system_instruction` and `stream`, for a model or for [one of Google's agents](#an-agent-of-googles). Among them are `model`, `store`, `previous_interaction_id` and `response_format`, and `tools` for [the tools Google defines](#googles-own-tools). It is the SDK's own type, so a setting Google adds later needs nothing but a newer SDK.
 - Most of what shapes a reply sits one level down, in `generation_config`: `max_output_tokens`, `thinking_level`, `thinking_summaries`, `tool_choice`, `temperature`.
 - They are sent as they are. The provider fills nothing in, and keeps nothing from one request to the next.
-- A request with no settings is refused before anything is sent: there is no model to send it to.
+- A request with no settings is refused before anything is sent: there is no model or agent to send it to.
 - **Settings written for another vendor are sent as they are.** Nothing on them says whose they are. So keep each vendor's with its provider, bound by a closure, above all where two vendors stand behind one function: see [a fallback across two vendors](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors).
 - What the request is comes from the request: its messages, its system prompt and a function you define cannot be set there. A `shape` on the request is used in place of a `response_format`.
 
@@ -218,9 +218,12 @@ A model that makes pictures, such as `gemini-3.1-flash-image`, gives each as a `
 Where an answer cites what a search found, each citation is a `source` part.
 
 - Google tells of the citations once the text is written. Each source is yielded then, after the text so far.
-- Its `span` reaches from where the passage begins to the end of the text yielded so far.
+- **A citation Google tells of before its text is kept until that text has come.** One of Google's agents told of every citation in its answer at once, part of the way through it. A source supports the text before it, so each is yielded once its passage has been. One whose text never comes is yielded when its step ends, with no `span`.
+- Its `span` reaches from where the passage begins to the end of the text yielded so far. So a source told of late takes in what was written after its passage.
 - Its `details`, under the name `gemini`, hold the annotation as Google gave it, with where the passage begins and ends.
 - **Google counts that place in bytes of UTF-8**, and `end_index` is the passage's last byte. An accented letter is two bytes and most emoji four, where a string's `length` counts them as one and two. The `span` is counted as a string's `length` counts.
+- **It counts on across a file the model made.** Where a picture stands between two texts of one step, a place in the second is counted from the start of the first. The `span` is counted in the text directly before the source, which is the second.
+- **An agent's citations read as if `end_index` were the byte after the passage.** If that is so, a passage that closes the text so far is taken for one not yet whole, and its source waits for the next text or the step's end. It is never yielded early.
 - A citation of a file has the file's name as its `title`, and one of a place the place's name.
 - **On Vertex AI a search's sources came with no `span`.** There Google wrote the text, then the search's own steps, and told of the citations only after them. A source supports the text directly before it, and by then that text was behind other parts. So each source there follows the search's parts, `supported` gives nothing for it, and where its passage sits is in its `details` alone.
 - No source is sent back: the text goes back to Google as plain words.
@@ -240,7 +243,9 @@ Where an answer cites what a search found, each citation is a `source` part.
 - A stream that stops before Google says how the interaction ended throws. No `end` is made up.
 - **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On Vertex AI that is how a request Google refuses for what it holds arrives. Through the Gemini API the same request is refused before the stream, as the SDK's own error.
 - **`usage.output` is Google's output and its thinking, added.** Google counts thinking apart, as `total_thought_tokens`, and the library counts reasoning within the output. `usage.reasoning` is the thinking alone.
-- `usage.input` is Google's `total_input_tokens`, which already counts the tokens read from a cache.
+- **`usage.input` is what the request held and what Google's own tools gave the model to read, added.** Google counts the second apart, as `total_tool_use_tokens`, and the library counts all the model read as input. `total_input_tokens` already counts the tokens read from a cache.
+- So `usage.input` and `usage.output` added are Google's `total_tokens`.
+- **It is a count and no bill.** Google's pages say that what URL context fetched and what a run of code gave are charged as input, and that what a search found is not: a search is charged by the request. Google's own counts are in the turn's `details`.
 - The turn's `details`, under the name `gemini`, hold the interaction as Google closed it: `turn.details?.gemini?.status`, `usage`, `service_tier` and the rest. It is the API's own object as it came, without its steps.
 - Google has not been seen to end a turn as a refusal, and the provider has no status it reads as one.
 
@@ -253,6 +258,99 @@ A request's `signal` is given to the SDK, and is also watched by the provider.
 - Where the SDK stops the request itself, its own error is what is thrown, an `APIUserAbortError`. Where it does not, the provider throws the signal's reason.
 - **The SDK has not stopped for the signal every time.** Through the Gemini API it did, each time it was tried. Through Vertex AI it read on to the end of the reply on 2026-12-05, none of two, and stopped at once on 2026-12-06, two of two. That is why the provider watches the signal too.
 - Whether Google goes on writing a reply nobody reads is not known.
+
+## An agent of Google's
+
+Google's API also runs agents of its own, such as Deep Research. One is asked the way a model is, with `agent` in the settings where a model's have `model`:
+
+```ts
+const research = gemini(ai)({
+  messages: [user(textPart("Who laid the first transatlantic telegraph cable, and why did it fail?"))],
+  settings: {
+    api_version: "v1beta",
+    agent: "deep-research-preview-04-2026",
+    background: true,
+    store: true,
+    agent_config: { type: "deep-research", thinking_summaries: "auto" },
+  },
+});
+```
+
+- It is the same call and the same stream. `agent_config` stands where a model's settings have `generation_config`.
+- **Google runs an agent only in the background.** Without `background: true` it refuses: "background=true is required for agent interactions." What that changes is under [A run in the background](#a-run-in-the-background).
+- **Deep Research's own settings are in `v1beta` alone.** In the SDK's own version Google refuses an `agent_config` of type `deep-research`. `api_version` is one of the settings, and the SDK reads it from there.
+- One run was read, on 2026-12-06. It took three minutes, and came as one thought and then the answer.
+  - The thought was told as `reasoning`, a piece of its summary at a time, and had no signature.
+  - The answer was text, sources, and a picture the agent drew without being asked, as a `file` part.
+- **Its sources point at markers.** The answer holds markers such as `[cite: 1, 2]`, and ends with its own numbered list of links. Each source points at a marker, and not at what its link bears out: see [Sources](#sources).
+- **While the agent works, Google sends pieces with nothing in them,** some 23 seconds apart. Nothing is made of one.
+- `usage.input` counts what the agent's searches found: see [How a turn ends](#how-a-turn-ends).
+
+## A run in the background
+
+With `background: true` the run is Google's, and goes on whether or not anyone reads it. A model's request may say it, and an agent's has to.
+
+- **A request's `signal` stops the reading and not the run.** The run is stopped by the SDK's `ai.interactions.cancel(id)`.
+- **The id comes on the turn's end**, which a caller who stops early never reaches. It is also on the stream's first event, `interaction.created`, where a client of your own around the SDK's can read it. `joined`, below, does.
+- **A stream that breaks can be picked up**, with the SDK's `ai.interactions.get(id, { stream: true, last_event_id })`. Only a run in the background can be. For one that is not, Google refuses: "Streaming retrieval of interactions is not supported for this model".
+- **A stream picked up after an event begins in the middle of a step.** Google puts an id on a piece of a step, never on a step's beginning or its end. What a step is, and a call's id and name, is said where the step begins and nowhere after. So `read` refuses such a stream: "a piece of step 0 came, and the step's beginning did not."
+
+What puts it right is to join the legs before `read` sees them. The provider asks a client for one call, so the joining is a client of your own:
+
+```ts
+import type { GeminiClient, GeminiStream } from "@ai-patterns/gemini-provider";
+
+const joined = async function* (
+  first: GeminiStream,
+  pickUp: (id: string, after: string | undefined) => PromiseLike<GeminiStream>,
+): GeminiStream {
+  let stream = first;
+  let id: string | undefined;
+  let last: string | undefined;
+  let since = 0; // events given since the last one that had an id
+  let skip = 0; // events Google sends again, given already
+  for (;;) {
+    try {
+      for await (const event of stream) {
+        // Google does not send these again in the same places.
+        if (event.event_type === "interaction.status_update") continue;
+        if (skip > 0) {
+          skip -= 1;
+          continue;
+        }
+        if (event.event_type === "interaction.created") id = event.interaction.id;
+        since = event.event_id ? 0 : since + 1;
+        last = event.event_id ?? last;
+        yield event;
+        if (event.event_type === "interaction.completed") return;
+      }
+    } catch (error) {
+      if (!id) throw error; // nothing is kept at Google to pick up
+    }
+    if (!id) throw new Error("the stream ended before it began");
+    skip = since;
+    stream = await pickUp(id, last);
+  }
+};
+
+const kept = (ai: GoogleGenAI): GeminiClient => ({
+  interactions: {
+    create: async (body, options) =>
+      joined(await ai.interactions.create(body, options), (id, after) =>
+        ai.interactions.get(id, { stream: true, last_event_id: after }, options),
+      ),
+  },
+});
+
+const flash = gemini(kept(ai));
+```
+
+- `read` then sees one stream with no break in it. A thought and a call come out whole, and nothing is given twice.
+- Google sends again every event after the one named. Those given already are counted and left out.
+- **It was tried on a model's reply in the background,** with the connection cut up to three times as the reply was written. The text and the thought's signature were what Google kept, each time.
+- It asks again for as long as the stream breaks. A limit on that is yours to put in.
+- **With nothing kept, ask for the stream from its start:** `ai.interactions.get(id, { stream: true })`. That is for another process, which has no events from before. `read` reads it as it would have read the first.
+- An agent's run asked in `v1beta` was given again by a client in the SDK's own version.
 
 ## Gemini on Vertex AI
 
@@ -300,7 +398,7 @@ const parts = read(await ai.interactions.create(params(request), { signal: reque
 - The second argument to the call is the SDK's own options for one request: headers, a timeout, retries.
 - To reach an event `read` makes nothing of, read the events on their way in, and yield each on.
 - To send a step the library has no part for, add it to what `params` made: `{ ...body, input: [...body.input, step] }`.
-- **An agent of Google's, such as Deep Research, is another request**, with `agent` in place of `model`. `params` makes a request for a model. Whether `read` reads what an agent sends has not been tried.
+- **`read` reads a stream from its start.** One picked up part way is refused: see [A run in the background](#a-run-in-the-background).
 - The Live API, batches, the file store and the caches are other calls, and are not made here.
 
 ## What has been tried
@@ -321,6 +419,8 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A model that does not exist, and a request with no settings. Both.
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
+- **An agent of Google's:** one run of Deep Research, `deep-research-preview-04-2026`, read to its end, with a key. The same stream asked for again from its start, and from an event in the middle of it.
+- **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through the joining client, with its connection cut as it was written.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
   - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
   - A call Claude or GPT made, answered and still under way, was refused by Google as it was. Cleaned, with the stand-in thought before the call, it was taken and answered.
@@ -333,7 +433,9 @@ Not tried:
 - An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider. It worked with the SDK alone on 2026-12-05.
 - URL context, file search, Maps, retrieval, the computer and an MCP server.
 - Audio and video, given or made.
-- An agent of Google's, such as Deep Research.
+- Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
+- An agent's stream that breaks while its run is under way. The joining was tried on a model's.
+- A model's request in `v1beta`. Every other request here was made in the SDK's own version.
 - A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
 - Gemini behind a fallback with another vendor's model.
 - A history passed to or from the Chat Completions provider against a live API.
