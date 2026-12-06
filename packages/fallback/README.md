@@ -69,24 +69,28 @@ const either = fallback(unlessRefused(first, second), second);
 
 ## Two vendors
 
-The two need not be alike. So one vendor's model can stand behind another's. Each provider is bound to its own settings first, with a closure, and the request then carries none:
+The two need not be alike. So one vendor's model can stand behind another's. Each provider is first put in a closure that binds it to its own settings and puts its own cleaning before it. The request then carries no settings, and each vendor is sent a history it will take:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
-import { openai, type OpenAIRequest } from "@ai-patterns/openai-provider";
+import { anthropic, cleaned as forClaude, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import { openai, cleaned as forGpt, type OpenAIRequest } from "@ai-patterns/openai-provider";
 import { fallback, unlessRefused } from "@ai-patterns/fallback";
 
 const claude = anthropic(new Anthropic());
 const gpt = openai(new OpenAI());
 
-// Each vendor's provider, bound to its settings.
+// Each vendor's provider, with its own cleaning before it and its own settings bound.
 const opus = (request: Omit<AnthropicRequest, "settings">) =>
-  claude({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 64000 } });
+  claude({
+    ...request,
+    messages: forClaude(request.messages),
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
 const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
-  gpt({ ...request, settings: { model: "gpt-5.5" } });
+  gpt({ ...request, messages: forGpt(request.messages), settings: { model: "gpt-5.5" } });
 
 // Claude, or GPT when Claude fails or declines.
 const either = fallback(unlessRefused(opus, gpt55), gpt55);
@@ -94,9 +98,23 @@ const either = fallback(unlessRefused(opus, gpt55), gpt55);
 const said = await text(either({ messages: [user(textPart("What is the capital of Peru?"))] }));
 ```
 
-- **A fallback hands both the request as it was given.** It knows nothing of settings. So what each vendor needs is bound to its provider before the two are put together.
-- **The stream gives the parts of whichever answered.** It is folded as any stream is, and what was folded goes back through the same fallback: each provider sends its own vendor what that vendor said, and leaves out what only the other understands.
-- **Nothing here names a vendor.** It holds of any two providers, whatever each one's request and parts are.
+- **A fallback hands both the request as it was given.** It knows nothing of settings, and changes nothing in a history. So what each vendor needs is put with its provider before the two are put together.
+- **The stream gives the parts of whichever answered.** It is folded as any stream is, and what was folded goes back through the same fallback. The history then holds both vendors' turns, and each vendor's `cleaned` leaves out what only the other understands.
+- **A vendor's cleaning goes inside the fallback, around its own provider.** Around the whole fallback, one vendor's cleaning would be applied to both.
+- **An edit that knows no vendor can go around the whole fallback,** such as cutting a long history down.
+- **Nothing in `fallback` names a vendor.** It holds of any two providers, whatever each one's request and parts are.
+
+### If a vendor's cleaning is left out
+
+A provider sends the history it is given. Behind a fallback of two vendors, that history comes to hold the other vendor's turns, and without `cleaned` they are sent as they are:
+
+- **The other vendor's `native` parts go along,** such as its kept reasoning. A vendor may refuse them. One that passes over what it does not know may say nothing.
+- **An id one vendor made may be refused by the other.**
+- **A call with no result is refused by both,** as it is with one vendor alone.
+
+Each is met as the vendor's own error. See [A history a vendor will not take](https://github.com/shovon/ai-patterns/blob/main/packages/conversation/README.md#a-history-a-vendor-will-not-take).
+
+The first was run against both APIs on 2026-12-05. A turn GPT made, with its reasoning kept, was sent to Claude as it is, and Anthropic refused it: "Input tag 'reasoning' found using 'type' does not match any of the expected tags". With `cleaned` before the provider, the same history was taken, and Claude went on from it. The other way about was not seen: Claude did not think in the turn it made, so there was nothing of its own to send to OpenAI.
 
 ### If the two are not bound
 
@@ -137,7 +155,7 @@ It is the same closure, with one more function inside it.
 
 ### Run against both APIs
 
-The fallback above was run against Anthropic's API and OpenAI's on 2026-12-05, with `claude-haiku-5-5` first and `gpt-5.4-mini` second, each bound to its settings as shown. Who was asked, and how each ended, was seen with a tracer around each vendor's provider, put there before it was bound. It was first run on 2026-12-04, in an earlier form, and did the same then.
+The fallback above was run against Anthropic's API and OpenAI's on 2026-12-05, with `claude-haiku-5-5` first and `gpt-5.4-mini` second, each bound to its settings with its own cleaning before it, as shown. Who was asked, and how each ended, was seen with a tracer around each vendor's provider, put there before it was bound. It was first run on 2026-12-04, in an earlier form, and did the same then.
 
 | | What happened |
 |---|---|

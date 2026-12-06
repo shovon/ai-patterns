@@ -17,9 +17,9 @@ const acme = named("acme").provider(client);
 await text(acme({ messages: [user(textPart("Hi."))], settings: { model: "acme-large" } }));
 ```
 
-- A provider is always made by `named`, under the name of whoever serves the API. There is none under a name of this package's own. `named` gives `provider`, `params` and `read`.
+- A provider is always made by `named`, under the name of whoever serves the API. There is none under a name of this package's own. `named` gives `provider`, `params`, `read` and `cleaned`.
 - Settings go on each request, as they are, and are sent as they are. The provider fills nothing in. So a turn's `end` holds usage only where the request asked for it, with `stream_options: { include_usage: true }`.
-- A call is told as it is written and then arrives whole. A call left with no result is answered on the way out. A call's id is sent as it is: what an id may be is each vendor's to say.
+- A call is told as it is written and then arrives whole. A history is sent as it is given: a call left with no result goes with none, and a call's id goes as it is. `named` gives `cleaned` too, for a caller who wants each such call given a result and an empty turn left out.
 - What a vendor's reply holds that the provider does not know is kept on the turn, in `details` under the name, as `unread`. It is read as nothing, and never sent back. It is kept wherever it sat in the stream: on a chunk, on the chunk's choice, or in what the choice adds.
 - Refused before anything is sent, each with an error that says why: a request with no settings, one that asks for several choices, a shape or a file that needs a name and has none, and a file in a tool's result or in a model turn.
 

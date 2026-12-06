@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import Anthropic from '@anthropic-ai/sdk';
-import { anthropic, type AnthropicSettings } from '@ai-patterns/anthropic-provider';
+import { anthropic, cleaned, type AnthropicSettings } from '@ai-patterns/anthropic-provider';
 import { openMigrated } from './sqlite.ts';
 import { settings } from './settings.ts';
 import { cloudflareSearch } from './features/web-search/cloudflare.ts';
@@ -91,7 +91,9 @@ app.on('ready', () => {
 
   const threads = createThreads({
     store: sqliteStore(db),
-    provider: (request) => claude({ ...request, settings: opus }),
+    // The provider sends the history it is given. A thread here may hold a turn that was stopped
+    // with its calls unanswered, which Anthropic refuses, so the history is cleaned before it goes.
+    provider: (request) => claude({ ...request, messages: cleaned(request.messages), settings: opus }),
     // What the model may call. It decides when; the tool's description is what it goes by.
     tools: search ? [webSearch(cloudflareSearch({ fetch, ...search, limit: 5 }))] : [],
     newId: randomUUID,

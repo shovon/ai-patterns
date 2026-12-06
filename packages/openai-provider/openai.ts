@@ -5,6 +5,7 @@ import {
   fitToolIds,
   textPart,
   toolResult,
+  type AnyMessage,
   type End,
   type FilePart,
   type ModelMessage,
@@ -19,6 +20,7 @@ import {
   type TextPart,
   type ToolCall,
   type ToolInputPart,
+  type ToolMessage,
   type ToolResult,
   type ToolSpec,
   type Usage,
@@ -427,10 +429,20 @@ const kinds = [
 const isKind = (type: unknown): type is OpenAICall["type"] =>
   (kinds as readonly unknown[]).includes(type);
 
-// OpenAI rejects a call's id that is empty or longer than 64 characters, and
-// takes any other. The rule is from the API's own validation errors.
-const fitsOpenAI = (id: string) => id.length > 0 && id.length <= 64;
-const freshId = (n: number) => `call_fitted_${n}`;
+// ── What `cleaned` is made of ───────────────────────────────────────────────
+//
+// The provider sends the history it is given. What follows is for a caller
+// who wants a history changed so that OpenAI will take it: `cleaned` does all
+// of it, and each piece is exported for one who wants a part.
+
+/**
+ * OpenAI's rule for a call's id: from 1 to 64 characters, and any characters.
+ * The rule is from the API's own validation errors. It is what `fitToolIds`
+ * is given as `fits`.
+ */
+export const fitsId = (id: string): boolean => id.length > 0 && id.length <= 64;
+/** An id OpenAI takes, for the nth id that does not fit. It is what `fitToolIds` is given as `fresh`. */
+export const freshId = (n: number): string => `call_fitted_${n}`;
 
 // Where the `points`th character of a text begins, counted as a string's
 // `length` counts. OpenAI counts whole characters, and a string counts some
@@ -444,9 +456,12 @@ const offset = (text: string, points: number): number => {
   return at;
 };
 
-// OpenAI rejects a history in which a call is never answered. A call left
-// without a result is given this one on the way out.
-const unrun = (call: ToolCall) =>
+/**
+ * The result for a call that was never given one: it says the call was not
+ * run, and is marked as a failure. OpenAI rejects a history in which a call is
+ * never answered. It is what `answerToolCalls` is given as `missing`.
+ */
+export const notRun = (call: ToolCall): ToolResult =>
   toolResult(
     call,
     [textPart("Not run: this call was never given a result.")],
@@ -532,6 +547,15 @@ export const named = <Name extends string>(
   provider: (
     client: OpenAIClient,
   ) => Takes<OpenAIRequest<Name>, OpenAIOut<Name>>;
+  /**
+   * A history changed so that the vendor will take it, for a caller who asks:
+   * another provider's native parts left out, every call with no result given
+   * one, and an id the vendor would refuse replaced. The provider does none
+   * of it.
+   */
+  cleaned: <M extends AnyMessage>(
+    messages: readonly M[],
+  ) => readonly (M | ToolMessage)[];
 } => {
   // An entry under this provider's name. A key that is computed is typed as
   // any string, so that it is this one name is said here, once.
@@ -657,10 +681,6 @@ export const named = <Name extends string>(
       }
     });
   };
-
-  // The name is the only evidence a stored native part offers about its value.
-  const isOwn = (part: NativePart): part is OpenAINative<Name> =>
-    part.provider === name;
 
   // What OpenAI said of a call when it made it, if the call is one of its own.
   const saidOf = (call: ToolCall): OpenAICallDetails | undefined => {
@@ -868,9 +888,12 @@ export const named = <Name extends string>(
           close();
           sent.push(called(part));
           break;
+        // Sent as it is, under any name: the provider takes nothing out of a
+        // history. What OpenAI makes of another vendor's item is OpenAI's to
+        // say. `cleaned` leaves such a part out, for a caller who asks.
         case "native":
           close();
-          if (isOwn(part)) sent.push(part.value as InputItem);
+          sent.push(part.value as InputItem);
           break;
         case "file": {
           close();
@@ -1147,23 +1170,54 @@ export const named = <Name extends string>(
     settings,
   }: OpenAIRequest<Name>): OpenAIBody => {
     const { tools: theirs, ...own } = settingsOf(settings);
-    // A result filled in on the way out holds no settings, so the history is
-    // still one of this provider's, under any name.
-    const complete = answerToolCalls(
-      messages,
-      unrun,
-    ) as readonly OpenAIMessage<Name>[];
-    const history = fitToolIds(complete, fitsOpenAI, freshId);
-    // Read once the ids are the ones sent, so a result still finds its call.
-    const callOf = calls(history);
+    const callOf = calls(messages);
     return {
       ...own,
       text: textConfig(own.text, shape),
       instructions: instructions(system),
-      input: history.flatMap((m) => message(m, callOf)),
+      // The history as it was given: nothing is added to it, nothing is taken
+      // from it, and no id in it is replaced. See `cleaned`.
+      input: messages.flatMap((m) => message(m, callOf)),
       tools: toolsSent(ownTools(theirs), tools),
       stream: true,
     };
+  };
+
+  /**
+   * A history changed so that OpenAI will take it. The provider does none of
+   * this itself: it sends what it is given. Put this before the provider
+   * where you want it:
+   *
+   *     gpt({ ...request, messages: cleaned(request.messages) })
+   *
+   * - Another provider's `native` parts are left out.
+   * - Every call with no result is given one that says it was not run.
+   * - An id OpenAI would refuse is replaced, in the call and in its result.
+   *
+   * A turn left with nothing in it is kept: it sends no items, which OpenAI
+   * takes. It gives back a copy and leaves the history as it was. A history
+   * that needs none of it is given back as it is, and cleaned twice is cleaned
+   * once.
+   */
+  const cleaned = <M extends AnyMessage>(
+    messages: readonly M[],
+  ): readonly (M | ToolMessage)[] => {
+    const kept = messages.map((m): M => {
+      const said: AnyMessage = m;
+      if (said.from !== "model") return m;
+      const content = said.content.filter(
+        (part) =>
+          part.type !== "native" || (part as NativePart).provider === name,
+      );
+      return content.length === said.content.length
+        ? m
+        : ({ ...m, content } as M);
+    });
+    const fitted = fitToolIds(answerToolCalls(kept, notRun), fitsId, freshId);
+    return fitted.length === messages.length &&
+      fitted.every((m, i) => m === messages[i])
+      ? messages
+      : fitted;
   };
 
   // The second half: the library's parts, read from the SDK's stream.
@@ -1335,7 +1389,7 @@ export const named = <Name extends string>(
       );
     };
 
-  return { params, read, provider };
+  return { params, read, provider, cleaned };
 };
 
 // ── Under OpenAI's own name ─────────────────────────────────────────────────
@@ -1377,3 +1431,21 @@ export const read = own.read;
  * the same under that vendor's name.
  */
 export const openai = own.provider;
+
+/**
+ * A history changed so that OpenAI will take it. The provider sends the
+ * history it is given, and changes nothing in it. This is the change, for a
+ * caller who wants it, put before the provider with a closure:
+ *
+ *     const tidy = (request: OpenAIRequest) =>
+ *       gpt({ ...request, messages: cleaned(request.messages) });
+ *
+ * - Another provider's `native` parts are left out.
+ * - Every call with no result is given one that says it was not run (`notRun`).
+ * - An id OpenAI would refuse is replaced, in the call and in its result
+ *   (`fitsId`, `freshId`).
+ *
+ * It gives back a copy and leaves the history as it was. A history that needs
+ * none of it is given back as it is, and cleaned twice is cleaned once.
+ */
+export const cleaned = own.cleaned;

@@ -9,7 +9,11 @@ import { AnthropicFoundry } from "@anthropic-ai/foundry-sdk";
 import { AnthropicVertex } from "@anthropic-ai/vertex-sdk";
 import {
   anthropic,
+  cleaned,
+  fitsId,
+  freshId,
   named,
+  notRun,
   params,
   read,
   type AnthropicBody,
@@ -23,9 +27,11 @@ import {
   type AnthropicTool,
 } from "./anthropic.ts";
 import {
+  answerToolCalls,
   append,
   collect,
   file,
+  fitToolIds,
   isEnd,
   isSource,
   isText,
@@ -169,6 +175,13 @@ const claudeWith =
   (client: Anthropic, settings: AnthropicSettings) =>
   (request: Omit<AnthropicRequest, "settings">) =>
     anthropic(client)({ ...request, settings });
+// The same, with `cleaned` before it: a history is changed so that Anthropic
+// will take it, by a function of the caller's own. The provider alone sends
+// the history it is given.
+const tidyWith =
+  (client: Anthropic, settings: AnthropicSettings) =>
+  (request: Omit<AnthropicRequest, "settings">) =>
+    claudeWith(client, settings)({ ...request, messages: cleaned(request.messages) });
 const weather: ToolSpec = {
   name: "get_weather",
   description: "Weather.",
@@ -318,7 +331,7 @@ test("an empty list of tools is the same as none: the request does not mention t
   assert.equal(sent[2].tools.length, 1);
 });
 
-test("a call left without a result is answered on the way out, and the history keeps what happened", async () => {
+test("a call left without a result is sent with none; `cleaned` gives it one, and the history keeps what happened", async () => {
   const sent: any[] = [];
   // One whole call, then a second cut off in the middle of its input.
   const cutShort = [
@@ -364,7 +377,15 @@ test("a call left without a result is answered on the way out, and the history k
 
   messages.push(user(textPart("never mind, just Toronto")));
   const before = structuredClone(messages);
-  await collect(claude({ messages, tools: [weather] }));
+  // The provider sends the history as it is: two calls, and no result for either.
+  assert.deepEqual(
+    params({ messages, tools: [weather], settings: options }).messages.map(
+      (m: any) => `${m.role}: ${blocks(m)}`,
+    ),
+    ["user: text", "assistant: thinking+text+tool_use+tool_use", "user: text"],
+  );
+  // With `cleaned` before it, each call is given a result that says it was not run.
+  await collect(claude({ messages: cleaned(messages), tools: [weather] }));
   const history = sent[1].messages;
   assert.deepEqual(
     history.map((m: any) => `${m.role}: ${blocks(m)}`),
@@ -441,10 +462,10 @@ const other = (
     yield { type: "end", reason: "stop" };
   };
 
-test("one history across two providers: each gets its own private parts back, and only its own", async () => {
+test("one history across two providers, with `cleaned` before Anthropic's: each gets its own private parts back, and only its own", async () => {
   const sent: any[] = [];
   const seen: Request<PortableMessage>[] = [];
-  const claude = claudeWith(
+  const claude = tidyWith(
     client(
       sent,
       thinksThenSays("A1"),
@@ -519,7 +540,7 @@ test("one history across two providers: each gets its own private parts back, an
   ]);
 });
 
-test("another provider's tool-call ids are made acceptable, and still pair with their results", async () => {
+test("another provider's tool-call ids are sent as they are; `cleaned` makes them acceptable, and they still pair with their results", async () => {
   const sent: any[] = [];
   const result = (id: string) =>
     ({
@@ -563,8 +584,13 @@ test("another provider's tool-call ids are made acceptable, and still pair with 
     },
   ];
   const before = structuredClone(messages);
+  // The provider replaces no id: the one Anthropic would refuse goes as it is.
+  assert.deepEqual(
+    (params({ messages, settings: options }).messages[1]!.content as any[]).map((b) => b.id),
+    ["call:9f3a.1", "call_abc123", "toolu_01D7FLrfh4GYq7yT1ULFeyMV"],
+  );
   await collect(
-    claudeWith(
+    tidyWith(
       client(sent, says("ok")),
       options,
     )({ messages, tools: [weather] }),
@@ -1302,7 +1328,7 @@ test("a file part with no usable content is rejected here, never sent empty", as
   assert.equal(sent.length, 0);
 });
 
-test("a turn holding only another provider's private parts is left out, not sent empty", async () => {
+test("another provider's private part is sent as it came; `cleaned` leaves it out, and the turn with it when nothing else is there", async () => {
   const sent: any[] = [];
   const messages: PortableMessage[] = [
     user(textPart("one")),
@@ -1313,7 +1339,12 @@ test("a turn holding only another provider's private parts is left out, not sent
     },
     user(textPart("two")),
   ];
-  await collect(claudeWith(client(sent, says("ok")), options)({ messages }));
+  // The provider sends a native part's value as it is, under any name. What Anthropic makes of it is Anthropic's.
+  assert.deepEqual(params({ messages, settings: options }).messages[1], {
+    role: "assistant",
+    content: [{}],
+  });
+  await collect(tidyWith(client(sent, says("ok")), options)({ messages }));
   assert.deepEqual(
     sent[0].messages.map((m: any) => m.role),
     ["user", "user"],
@@ -2682,7 +2713,103 @@ test("a toolset's name is on a call and its result together, or on neither", asy
   assert.deepEqual(Object.keys(turn.content[0]).sort(), ["id", "input", "name", "toolset_name", "type"]);
 });
 
-test("a result finds its call's toolset when the id was made acceptable, and when the result was filled in on the way out", async () => {
+// ── `cleaned`, and what it is made of ───────────────────────────────────────
+
+// A history that wants all four changes: a turn that is another provider's
+// private part alone, a turn that holds one beside Anthropic's own, an id
+// Anthropic would refuse, and a call that was never answered.
+const thinking = { type: "thinking", thinking: "hm", signature: "sig" };
+const untidy = (): PortableMessage[] => [
+  user(textPart("go")),
+  { from: "model", content: [{ type: "native", provider: "other", value: { reasoning: "theirs" } }], end: "stop" },
+  user(textPart("again")),
+  {
+    from: "model",
+    end: "stop",
+    content: [
+      { type: "native", provider: "anthropic", value: thinking },
+      { type: "native", provider: "other", value: { reasoning: "theirs" } },
+      textPart("Checking."),
+      { type: "tool_call", id: "call:9f3a.1", name: "get_weather", input: {} },
+    ],
+  },
+  user(textPart("never mind")),
+];
+
+test("`cleaned` does the four things the provider no longer does, and leaves the history as it was", () => {
+  const messages = untidy();
+  const once = cleaned(messages);
+  assert.deepEqual(messages, untidy());
+  assert.deepEqual(once, [
+    user(textPart("go")),
+    user(textPart("again")),
+    {
+      from: "model",
+      end: "stop",
+      content: [
+        { type: "native", provider: "anthropic", value: thinking },
+        textPart("Checking."),
+        { type: "tool_call", id: "toolu_fitted_0", name: "get_weather", input: {} },
+      ],
+    },
+    { from: "tool", content: [notRun({ type: "tool_call", id: "toolu_fitted_0", name: "get_weather", input: {} })] },
+    user(textPart("never mind")),
+  ]);
+  // What it gives is sent as it is: the provider has nothing left to change.
+  assert.deepEqual(
+    params({ messages: once, settings: options }).messages.map((m: any) => `${m.role}: ${blocks(m)}`),
+    ["user: text", "user: text", "assistant: thinking+text+tool_use", "user: tool_result", "user: text"],
+  );
+});
+
+test("cleaned twice is cleaned once, and a history that needs nothing is given back as it is", () => {
+  const once = cleaned(untidy());
+  assert.deepEqual(cleaned(once), once);
+  assert.equal(cleaned(once), once);
+  const tidy: PortableMessage[] = [user(textPart("hi")), { from: "model", content: [textPart("Hello.")], end: "stop" }];
+  assert.equal(cleaned(tidy), tidy);
+});
+
+test("each piece `cleaned` is made of does its one thing alone", () => {
+  const messages = untidy();
+  // A call with no result is given one, and nothing else is touched.
+  const answered = answerToolCalls(messages, notRun);
+  assert.deepEqual(answered.map((m) => m.from), ["user", "model", "user", "model", "tool", "user"]);
+  assert.deepEqual(answered[4]!.content, [notRun({ type: "tool_call", id: "call:9f3a.1", name: "get_weather", input: {} })]);
+  assert.equal(answered[1], messages[1]);
+  // An id Anthropic would refuse is replaced, and nothing else is touched.
+  assert.deepEqual([fitsId("call:9f3a.1"), fitsId("call_abc123"), fitsId("")], [false, true, false]);
+  const fitted = fitToolIds(messages, fitsId, freshId);
+  assert.deepEqual(fitted.map((m) => m.from), messages.map((m) => m.from));
+  assert.equal((fitted[3]!.content.at(-1) as ToolCall).id, "toolu_fitted_0");
+  assert.equal(fitted[1], messages[1]);
+});
+
+test("under another name, `cleaned` keeps that name's native parts and leaves out Anthropic's", () => {
+  const deep = named("deepseek");
+  const messages: PortableMessage[] = [
+    user(textPart("go")),
+    {
+      from: "model",
+      end: "stop",
+      content: [
+        { type: "native", provider: "anthropic", value: thinking },
+        { type: "native", provider: "deepseek", value: { ...thinking, signature: "theirs" } },
+        textPart("Hello."),
+      ],
+    },
+  ];
+  assert.deepEqual(deep.cleaned(messages)[1]!.content, [
+    { type: "native", provider: "deepseek", value: { ...thinking, signature: "theirs" } },
+    textPart("Hello."),
+  ]);
+  assert.deepEqual(cleaned(messages)[1]!.content, [
+    { type: "native", provider: "anthropic", value: thinking },
+    textPart("Hello."),
+  ]);
+});
+
+test("a result finds its call's toolset when `cleaned` made the id acceptable, and when it filled the result in", async () => {
   const sent: any[] = [];
   const messages: AnthropicMessage[] = [
     user(textPart("go")),
@@ -2701,7 +2828,7 @@ test("a result finds its call's toolset when the id was made acceptable, and whe
     },
   ];
   await collect(
-    anthropic(client(sent, says("ok")))({ messages, settings: withTools(browser) }),
+    anthropic(client(sent, says("ok")))({ messages: cleaned(messages), settings: withTools(browser) }),
   );
   const [, turn, results] = sent[0].messages;
   assert.deepEqual(
@@ -3130,9 +3257,9 @@ test("tool input is never sent: with it in a history or taken out, the request i
   assert.deepEqual(sent[0].messages.map(blocks), ["text", "text", "text"]);
 });
 
-test("a turn holding only reasoning is left out, not sent empty", async () => {
+test("a turn holding only reasoning is sent empty; `cleaned` leaves it out", async () => {
   const sent: any[] = [];
-  const provider = claudeWith(client(sent, says("ok")), options);
+  const provider = tidyWith(client(sent, says("ok")), options);
   const messages: PortableMessage[] = [
     user(textPart("a colour?")),
     {
@@ -3141,6 +3268,11 @@ test("a turn holding only reasoning is left out, not sent empty", async () => {
     },
     user(textPart("well?")),
   ];
+  // The provider takes no turn out: this one is sent with nothing in it, for Anthropic to refuse.
+  assert.deepEqual(params({ messages, settings: options }).messages[1], {
+    role: "assistant",
+    content: [],
+  });
   await collect(provider({ messages }));
   assert.deepEqual(
     sent[0].messages.map((m: any) => m.role),
@@ -3665,10 +3797,10 @@ const ownOnly = [
   "strict",
 ];
 
-test("one history across Anthropic and a vendor whose API is alike: each gets its own thinking back, and only its own", async () => {
+test("one history across Anthropic and a vendor whose API is alike, each with its own `cleaned` before it: each gets its own thinking back, and only its own", async () => {
   const toAnthropic: any[] = [];
   const toDeepseek: any[] = [];
-  const claude = claudeWith(
+  const claude = tidyWith(
     client(toAnthropic, thinksThenSays("A1"), thinksThenSays("A2")),
     options,
   );
@@ -3676,7 +3808,7 @@ test("one history across Anthropic and a vendor whose API is alike: each gets it
     client(toDeepseek, thinksThenSays("D1"), thinksThenSays("D2")),
   );
   const deep = (request: Omit<DeepseekRequest, "settings">) =>
-    theirs({ ...request, settings: theirOptions });
+    theirs({ ...request, messages: deepseek.cleaned(request.messages), settings: theirOptions });
 
   const messages: PortableMessage[] = [];
   // Both fit the one type any provider for a portable history fits.
@@ -3774,9 +3906,13 @@ test("under another name the provider is the same but for the name: in what it y
   );
 });
 
-test("a request made for one name, sent under another: nothing that was addressed to the first goes along", () => {
+test("a request made for one name, cleaned and sent under another: nothing that was addressed to the first goes along", () => {
   // Everything here is Anthropic's, but for the settings the vendor needs.
-  const crossed = deepseek.params({ ...everything, settings: theirOptions });
+  const crossed = deepseek.params({
+    ...everything,
+    messages: deepseek.cleaned(everything.messages),
+    settings: theirOptions,
+  });
   for (const own of ownOnly)
     assert.ok(!JSON.stringify(crossed).includes(own), own);
   // What any provider can read is all that is sent.
@@ -3826,10 +3962,13 @@ test("a request made for one name, sent under another: nothing that was addresse
     ],
   });
   // And the other way round it is the same.
-  const back = params({
-    ...renamed(everything, "anthropic", "deepseek"),
-    settings: theirOptions,
-  });
+  const theirs = renamed(everything, "anthropic", "deepseek");
+  const back = params({ ...theirs, messages: cleaned(theirs.messages), settings: theirOptions });
+  // Not cleaned, the one thing that goes along is the other's native part, as it came.
+  const raw = deepseek.params({ ...everything, settings: theirOptions });
+  assert.ok(JSON.stringify(raw).includes('"thinking":"hmm"'));
+  for (const own of ownOnly.filter((own) => own !== "thinking"))
+    assert.ok(!JSON.stringify(raw).includes(own), own);
   assert.deepEqual(back, crossed);
 });
 

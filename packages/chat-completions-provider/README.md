@@ -99,8 +99,8 @@ for (;;) {
 - **A call is told as it is written.** Its input arrives as `tool_input` parts, and then the call arrives whole and takes their place.
 - **A tool's settings for this API** go in the tool's `settings`, under the name, such as `strict`. They are sent only if they are said.
 - **A tool's result is text.** This API takes nothing else there: see [What is refused](#what-is-refused). And it has no place to say that a result is a failure, so the result's text is all the model is told.
-- **A call left with no result is answered on the way out,** with a result that says it was not run. The API refuses a history in which a call is never answered.
-- **A call's input that is no JSON is kept as the text it is.** That happens when a reply is cut short. The call is still there to be answered.
+- **A call left with no result is sent with none.** OpenAI's own API and Anthropic's endpoint of this form both refuse a history in which a call is never answered, and Ollama takes one. To have each given a result that says it was not run, put [`cleaned`](#a-history-a-vendor-will-not-take) before the provider.
+- **A call's input that is no JSON is kept as the text it is.** That happens when a reply is cut short. The call is still there in the turn. `pendingToolCalls` does not give it, since the turn did not end as `stop`, so it is one of those left with no result.
 - **A tool the API defines** goes in the settings, as `tools`, and is sent before the request's. In OpenAI's types that is a custom tool, which takes text where a function takes JSON. A call to one is a `tool_call` whose `input` is a string, with `{ type: "custom" }` in its `details` under the name, and it goes back as the kind it was.
 
 ### A call's id
@@ -195,12 +195,43 @@ Each of these is refused before anything is sent, with an error that says why.
 
 Three things in a stream make it throw: the stream ending before the reply does, a call that came with no id, and more of a call's input arriving after the next call has begun.
 
+## A history a vendor will not take
+
+The provider sends the history it is given. It adds nothing to it, and takes no turn out of it. Some of what a history may hold, a vendor of this form may refuse, and you meet that as the vendor's error:
+
+| A history that holds | Sent as it is |
+|---|---|
+| A call with no result | Refused by OpenAI's own API and by Anthropic's endpoint. Taken by Ollama |
+| A turn with neither words nor calls, such as one that is another provider's reasoning alone | Sent as a message from the assistant with nothing in it |
+| A call's id from another vendor | Sent as it is: see [A call's id](#a-calls-id) |
+
+To have the history changed, put `cleaned` before the provider. It comes from `named`, beside the provider:
+
+```ts
+const { provider, cleaned } = named("acme");
+const acme = provider(client);
+
+const tidy = (request: ChatCompletionsRequest<"acme">) =>
+  acme({ ...request, messages: cleaned(request.messages) });
+```
+
+`tidy` is a provider, and goes wherever `acme` went. What `cleaned` does:
+
+- **Leaves out a turn that would send nothing.**
+- **Gives every call with no result one that says it was not run.**
+
+And how:
+
+- It gives back a copy, and leaves the history as it was. A history that needs nothing is given back as it is, and cleaned twice is cleaned once.
+- **It replaces no id.** What an id may be differs from vendor to vendor of this form, so the package has no rule to go by. `fitToolIds` is there for a vendor that refuses some.
+- `notRun`, the result it gives a call that was never answered, is exported. With `answerToolCalls` from `@ai-patterns/conversation`, that one change alone is a line: `answerToolCalls(messages, notRun)`.
+
 ## One history, several providers
 
 A history made with this provider goes to any other, and any other's comes here.
 
 - **A turn made here is words and calls,** which every provider takes.
-- **A turn another provider made** is sent as its words and its calls. What only that provider understands, such as its reasoning, is left out: this API has no item of a vendor's own to take back.
+- **A turn another provider made** is sent as its words and its calls. What only that provider understands, such as its reasoning, is not sent: this API has no item of a vendor's own to take back. That follows from the form, and is no cleaning. A turn that held nothing else is then sent with nothing in it, unless `cleaned` is before the provider.
 
 ## Make the call yourself
 

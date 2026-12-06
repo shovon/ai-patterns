@@ -65,7 +65,7 @@ Sharing settings is ordinary TypeScript, as [the library's README shows](https:/
 ## Reasoning, and what OpenAI keeps
 
 - What the model says of its working is a `reasoning` part, for showing. To receive its text, ask for a summary: `reasoning: { summary: "auto" }`.
-- The reasoning item itself is a `native` part under OpenAI's name. It goes back to OpenAI as it came, and no other provider is sent it.
+- The reasoning item itself is a `native` part under OpenAI's name. It goes back to OpenAI as it came. Another provider's [`cleaned`](#a-history-openai-will-not-take) leaves it out of what that provider is sent.
 - OpenAI stores each response unless told not to, with `store: false`. The provider says neither: what a request does not say is OpenAI's default.
 - A history can be sent whole with `store: false`. In what was tried, a reasoning item came with its `encrypted_content` whether or not `include: ["reasoning.encrypted_content"]` asked for it, and went back without complaint.
 - To let OpenAI hold the conversation instead, pass `previous_response_id` or `conversation`, and send only the new messages. The id is the last turn's `id`. The library holds no state for this: both are settings.
@@ -88,8 +88,9 @@ const readFileTool = {
 - The entry takes every setting OpenAI's API has for a function, such as `strict` and `defer_loading`. It is sent as it is. What the tool is, its name, description and schema, comes from the tool.
 - With no `strict` said, the field is left out and OpenAI decides. It took a schema that its strict mode refuses, and called the tool.
 - With `strict: true`, OpenAI refuses a schema whose objects are not closed, or that has a property that may be left out. A tool's schema is sent as you wrote it.
-- A call's id may be anything from 1 to 64 characters. An id from another provider that is longer is replaced on the way out, in the call and in its result. The history keeps the original.
-- OpenAI refuses a history in which a call has no result. A call left without one is given a result on the way out that says it was not run.
+- A call's id may be anything from 1 to 64 characters. One from another provider that is longer is sent as it is, and OpenAI refuses it.
+- OpenAI refuses a history in which a call has no result. One left without is sent with none.
+- For both, put [`cleaned`](#a-history-openai-will-not-take) before the provider.
 - A call whose input the model never finished, or wrote wrongly, keeps that input as the text it is. `parse` then refuses it, and the model can be told.
 
 ### OpenAI's own tools
@@ -154,6 +155,43 @@ const reply = gpt({
 - **The program, and what it gave, are `native` parts.** They go back to OpenAI as they came, with the fingerprint OpenAI asks to have back.
 - **A program that waits on each call asks for one a turn.** In what was tried, a program that made three calls took four requests.
 - **Not every model takes it.** One that does not refuses the request, with an error that names the tool.
+
+## A history OpenAI will not take
+
+The provider sends the history it is given. It adds nothing to it, takes nothing from it, and replaces no id in it. Some of what a history may hold, OpenAI refuses, and you meet that as OpenAI's error:
+
+| A history that holds | Sent as it is |
+|---|---|
+| A call with no result, from a turn that was cut off or a call you did not run | Refused |
+| A call's id that is empty or longer than 64 characters, as another vendor's may be | Refused |
+| Another provider's `native` part | Sent as it came, as an item of OpenAI's input, for OpenAI to make what it will of |
+
+To have the history changed so that OpenAI takes it, put `cleaned` before the provider:
+
+```ts
+import { openai, cleaned, type OpenAIRequest } from "@ai-patterns/openai-provider";
+
+const gpt = openai(new OpenAI());
+
+const tidy = (request: OpenAIRequest) =>
+  gpt({ ...request, messages: cleaned(request.messages) });
+```
+
+`tidy` is a provider, and goes wherever `gpt` went. What `cleaned` does:
+
+- **Leaves out another provider's `native` parts.**
+- **Gives every call with no result one that says it was not run.**
+- **Replaces an id OpenAI would refuse,** in the call and in its result.
+
+And how:
+
+- It gives back a copy, and leaves the history as it was. A history that needs nothing is given back as it is, and cleaned twice is cleaned once.
+- A turn left with nothing in it is kept. It sends no items, which OpenAI takes.
+- It is made of pieces you can use alone, all exported: `notRun`, the result for a call that was never answered, and `fitsId` and `freshId`, OpenAI's rule for an id and an id that fits. With `answerToolCalls` and `fitToolIds` from `@ai-patterns/conversation`, one change and not the others is a line: `answerToolCalls(messages, notRun)`.
+- A provider made by `named` has its own, as `named("acme").cleaned`. It keeps the `native` parts under that name.
+- Behind a [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors), each vendor's cleaning goes before its own provider.
+
+What follows from the two forms, the library's and OpenAI's, is not cleaning, and the provider still does it: a call another provider made goes as a call to a function, which is the one kind OpenAI's form has for a call you run, and `reasoning` and `tool_input` parts are for showing and are never sent.
 
 ## Structured outputs
 
@@ -293,7 +331,7 @@ const reply = acme({ messages, settings: { model: "acme-large" } });
 
 - What the provider yields goes by that name: every `native` part, and each entry in a `details`. It reads the hints on a part, a tool or a shape under it, and an error it throws begins with it. A request's own `settings` are not under it.
 - `openai` is what `named("openai")` gives. The types take the name: `OpenAIRequest<"acme">`, `OpenAIMessage<"acme">`, `OpenAIOut<"acme">`.
-- One history can pass between the vendor's provider and OpenAI's. Each sends back its own reasoning and leaves out the other's, and a call the other made goes as a plain function's.
+- One history can pass between the vendor's provider and OpenAI's, with each one's [`cleaned`](#a-history-openai-will-not-take) before it: `named("acme").cleaned` keeps the reasoning under that name and leaves out OpenAI's. A call the other made goes as a plain function's.
 - This is for the Responses API. A vendor that serves only Chat Completions is not reached by it, and is by [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md).
 
 ### Ollama: a vendor that needs no key

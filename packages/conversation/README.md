@@ -255,7 +255,50 @@ console.log(answered.flatMap((turn) => (turn.from === "model" ? turn.content.fil
 
 A turn with no `end` at all did not end: it is still arriving, or its stream threw (see [When the stream throws](#when-the-stream-throws)).
 
-A history may hold tool calls that were never answered, from a turn that was cut off or a call you chose not to run. The provider gives each of them a result on the way out; the history keeps what happened.
+A history may hold tool calls that were never answered, from a turn that was cut off or a call you chose not to run. A provider sends such a history as it is, and some vendors refuse it. To have each call given a result that says it was not run, put the provider's `cleaned` before it: see [A history a vendor will not take](#a-history-a-vendor-will-not-take).
+
+## A history a vendor will not take
+
+A provider sends the history it is given. It adds nothing to it, takes nothing from it, and replaces no value in it. So what reaches a vendor is what you made, and some of what a history may hold, a vendor refuses:
+
+| A history that holds | Sent as it is |
+|---|---|
+| A call with no result, from a turn that was cut off or a call you chose not to run | Anthropic and OpenAI refuse it |
+| Another vendor's ids | A vendor refuses an id that does not fit its own rule |
+| Another vendor's turn, as it does behind a [fallback](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors) of two vendors | That vendor's `native` parts are sent, and the vendor may refuse them. One that passes over what it does not know may say nothing |
+| A turn with nothing to send, such as one that is reasoning alone | Anthropic refuses an empty turn |
+
+You meet each as the vendor's own error. To have the history changed so that the vendor takes it, say so. Each provider package exports one function for it, `cleaned`, from a history to a history:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new Anthropic());
+
+// The provider, with its cleaning before it. It is still a provider.
+const tidy = (request: AnthropicRequest) =>
+  claude({ ...request, messages: cleaned(request.messages) });
+```
+
+What `cleaned` does is each provider's to say, in its own README. Anthropic's does these four:
+
+- Leaves out another provider's `native` parts.
+- Leaves out a message that would then send nothing.
+- Gives every call with no result one that says it was not run.
+- Replaces an id the vendor would refuse, in the call and in its result.
+
+What holds of every one:
+
+- **It gives back a copy, and leaves your history as it was.** Keep your own history as you made it: what was cleaned is for sending.
+- **A history that needs nothing is given back as it is,** and cleaned twice is cleaned once.
+- **It is made of pieces you can use alone.** `answerToolCalls` and `fitToolIds` are exported here, and each provider package exports what it puts into them: the result that says a call was not run, as `notRun`, and its vendor's rule for an id, as `fitsId` and `freshId`. So one of the four and not the others is a line: `answerToolCalls(messages, notRun)`.
+- **It is the closure that binds a provider to its settings,** with one more line inside: see [Settings](#settings).
+- **A provider made by `named` has its own,** as `named("deepseek").cleaned`. It keeps the `native` parts under that name, and leaves out everyone else's.
+
+The same shape serves an edit of your own, such as cutting a long history down before it is sent: a function on a history, put before a provider.
+
+A helper may hold an opinion. A provider may not.
 
 ## Change the loop
 
@@ -775,7 +818,8 @@ For a real one:
 - A call may be of a kind your API tells apart, such as a call to a tool your vendor defines that the caller runs. Yield it as a `tool_call` all the same, and say its kind in its `details`, under your provider's name. A result holds its call's id and no more, so read a result's kind from its call in the history.
 - If your model makes a file, yield it whole, as a `file` part. Put what else your API said of it in its `details`, and send the two back together if your API takes them. Throw for a file in a model turn that your API cannot take.
 - Where your API needs something a part does not have, such as a name for a file or for a shape, read it from the part's `settings` under your provider's name. Make none up. Refuse a part that does not say it, before anything is sent, with an error that says what is needed and where it goes.
-- Anything only your API understands that is a part of its own travels as a `native` part carrying your provider's name. Send your own native parts back and leave out everyone else's, so one history can pass between providers.
+- Anything only your API understands that is a part of its own travels as a `native` part carrying your provider's name. Send a `native` part's value back as it is, under any name: a provider takes nothing out of a history.
+- **Send the history you are given.** Add nothing to it, take nothing from it, and replace no value in it. Where your vendor refuses something a history may hold, such as a call with no result or another vendor's `native` part, let the caller meet your vendor's error, and export a helper that changes a history so that it is taken, for the caller to put before you. The providers here call theirs `cleaned`. A helper may hold an opinion. A provider may not.
 - Close each turn with an `end` chunk. Besides the reason and usage, say the response's `id` and `model` if your API gives them, and put whatever else it says of the response in the end's `details`, under your provider's name. Keep it plain JSON, with nothing undefined in it, and leave the content out. `append` keeps all of it on the turn.
 - Say usage on an `end` only where your API said it. If your API tells it only when a setting asks, do not ask on the caller's behalf: show the setting.
 - If the form of API you speak is one that several vendors serve, give your provider no name of its own. Let it be made under the name of whoever serves the API, so that no vendor's hints and parts are taken for another's.
@@ -783,7 +827,7 @@ For a real one:
 - Where your API has no place for something, such as a file in a tool's result or a second answer to one request, refuse the request before anything is sent. Move nothing to somewhere it was not, and drop nothing without a word.
 - Build what you send from the fields you know. Never forward a part whole.
 - A tool may carry your API's own settings for it, in its `settings` under your provider's name. They are addressed to you alone, so you may send them as they are. Take the tool's name, description and schema from the tool itself, after them, so nothing there can replace them. Ignore an entry under any other name.
-- `fitToolIds` rewrites tool-call ids your API cannot accept, and `answerToolCalls` gives a result to any call that has none. Both return a copy and leave the history as it was.
+- `fitToolIds` rewrites tool-call ids your API cannot accept, and `answerToolCalls` gives a result to any call that has none. Both return a copy and leave the history as it was. They are for your helper, and for a caller who wants one change alone. Neither belongs in what makes your request. Export what you give them: your vendor's rule for an id, and the result that says a call was not run.
 - A request may carry a `shape`. Send its schema in the form your API takes: `fitSchema` takes every schema inside it, innermost first, through a function of yours, and returns a copy.
   - You may loosen a schema, by leaving out a bound your API cannot enforce and saying it in the description, or tighten it, by closing an object your API needs closed.
   - Never send a schema whose answers you would have to rewrite on the way back. Throw instead, saying where. Throw too if your API cannot ask for a shape at all.

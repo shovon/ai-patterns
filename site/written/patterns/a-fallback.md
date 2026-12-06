@@ -40,7 +40,7 @@ Anthropic can do this on its side, for its own models, and then nothing is held 
 
 ## Two vendors
 
-Neither function asks that the two be alike. What it gives back takes a request that both take, and gives the parts of either. So Claude can have GPT behind it. Each is bound to its own settings first, so that the request carries none: [Two vendors](/fallback/two-vendors) has it whole, and says what happens when they are not.
+Neither function asks that the two be alike. What it gives back takes a request that both take, and gives the parts of either. So Claude can have GPT behind it. Each is first put in a closure that binds it to its own settings and puts its own cleaning before it, so that the request carries no settings and each vendor is sent a history it will take: [Two vendors](/fallback/two-vendors) has it whole, and says what happens without either.
 
 ## Both at once
 
