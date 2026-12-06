@@ -1377,16 +1377,23 @@ export type GeminiBreak = {
 };
 
 // Whether two values are the same plain data, in whatever order their keys
-// came.
+// came, and in whatever order the things in a list came. Google does not
+// write a stream the same to the letter when it sends it again: it gave a
+// list of the usage's counts in another order.
 const alike = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
-  if (Array.isArray(a) || Array.isArray(b))
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((one, at) => alike(one, b[at]))
-    );
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    // Each thing in the one list is matched to a thing in the other that no
+    // thing before it was matched to.
+    const left = [...b];
+    return a.every((one) => {
+      const at = left.findIndex((other) => alike(one, other));
+      if (at >= 0) left.splice(at, 1);
+      return at >= 0;
+    });
+  }
   if (!isRecord(a) || !isRecord(b)) return false;
   const keys = Object.keys(a);
   return (
@@ -1428,7 +1435,9 @@ const bare = (event: GeminiEvent): Record<string, unknown> => {
  *   given had it never broken. Nothing is given twice.
  * - Google sends again every event after the one named. Each is held against
  *   the event given before, and left out. If one differs, the stream throws,
- *   and gives nothing it cannot vouch for.
+ *   and gives nothing it cannot vouch for. An event with its keys, or the
+ *   things in one of its lists, in another order is the same event, and the
+ *   one given first is the one that stands.
  * - Google's status updates are left out. It does not send them again in the
  *   same places, and `read` makes nothing of them.
  * - A stream with no interaction id is given as it is: Google has kept
