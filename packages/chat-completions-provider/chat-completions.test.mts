@@ -850,3 +850,42 @@ void ((client: OpenAI) => {
   // @ts-expect-error a tool the vendor defines goes in the settings, not a function of your own
   void provider({ messages: hi, settings: { model: "m", tools: [{ type: "function", function: { name: "x" } }] } });
 });
+
+// ── A name: one the compiler cannot see, and one every object inherits something under ──────────
+
+// A history in which another provider, `other`, has a hint and a `details` on every part, on the
+// turn, on a tool's result and on a tool. A provider under any other name passes over all of it.
+const theirsOn = { settings: { other: { cache_control: { type: "ephemeral" } } }, details: { other: { id: "x" } } };
+const withTheirs: PortableMessage[] = [
+  user({ ...textPart("Hi."), ...theirsOn }),
+  {
+    from: "model",
+    end: "stop",
+    content: [{ ...textPart("Hello."), ...theirsOn }, { type: "tool_call", id: "call_1", name: "weather", input: {}, ...theirsOn }],
+    ...theirsOn,
+  },
+  { from: "tool", content: [{ type: "tool_result", id: "call_1", content: [textPart("Sunny.")], ...theirsOn }] },
+];
+const theirTool = { name: "weather", description: "Weather.", schema: { type: "object" }, settings: { other: { strict: true } } };
+
+test("under a name that every object inherits something under, only an entry of the object's own is read", () => {
+  const sent = (name: string) =>
+    JSON.stringify(named(name).params({ messages: withTheirs, tools: [theirTool], settings } as never));
+  // Before, under `__proto__`, a part with another provider's hint was taken to be hinted, and a
+  // user message's text went as a list of parts where it should be a string.
+  for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"])
+    assert.equal(sent(name), sent("acme"), name);
+  assert.equal(JSON.parse(sent("__proto__")).messages[0].content, "Hi.");
+});
+
+// Must compile: with a name the compiler cannot see, such as one read from a setting, the types
+// let go, and ordinary code is taken: a plain message, a portable history, and the provider's own
+// reply sent back to it. With a literal name, hints and details are checked as before.
+export const anyName = async (client: OpenAI, name: string, history: PortableMessage[]) => {
+  const vendor = named(name).provider(client);
+  vendor({ messages: [user(textPart("Hi."))], settings });
+  vendor({ messages: history, settings });
+  const reply = await collect(vendor({ messages: history, settings }));
+  vendor({ messages: reply, settings });
+};
+

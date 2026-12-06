@@ -4422,3 +4422,56 @@ test("a vendor's field beside a part's own fields is not read: not a hint, not a
     { name: "get_weather", description: "Weather.", input_schema: { type: "object" } },
   ]);
 });
+
+// ── A name: one the compiler cannot see, and one every object inherits something under ──────────
+
+// A history in which another provider, `other`, has a hint and a `details` on every part, on the
+// turn, on a tool's result and on a tool. A provider under any other name passes over all of it.
+const theirsOn = { settings: { other: { cache_control: { type: "ephemeral" } } }, details: { other: { id: "x" } } };
+const withTheirs: PortableMessage[] = [
+  user({ ...textPart("Hi."), ...theirsOn }),
+  {
+    from: "model",
+    end: "stop",
+    content: [{ ...textPart("Hello."), ...theirsOn }, { type: "tool_call", id: "call_1", name: "get_weather", input: {}, ...theirsOn }],
+    ...theirsOn,
+  },
+  { from: "tool", content: [{ type: "tool_result", id: "call_1", content: [textPart("Sunny.")], ...theirsOn }] },
+];
+const theirTool = { name: "get_weather", description: "Weather.", schema: { type: "object" }, settings: { other: { strict: true } } };
+
+test("under a name that every object inherits something under, only an entry of the object's own is read", () => {
+  const sent = (name: string) =>
+    JSON.stringify(named(name).params({ messages: withTheirs, tools: [theirTool], settings: options } as never));
+  // `__proto__` gives back `Object.prototype` for any object, and `constructor` a function. Neither is an entry.
+  for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"])
+    assert.equal(sent(name), sent("acme"), name);
+  // An entry that is the object's own is still read, under such a name too.
+  const hinted = JSON.parse(
+    JSON.stringify({ from: "user", content: [{ type: "text", text: "Hi." }] }).replace(
+      '"text":"Hi."',
+      '"text":"Hi.","settings":{"__proto__":{"cache_control":{"type":"ephemeral"}}}',
+    ),
+  );
+  assert.deepEqual(
+    (named("__proto__").params({ messages: [hinted], settings: options } as never).messages[0]!.content as any[])[0].cache_control,
+    { type: "ephemeral" },
+  );
+});
+
+// Must compile: with a name the compiler cannot see, such as one read from a setting, the types
+// let go, and ordinary code is taken: a plain message, a portable history, and the provider's own
+// reply sent back to it. With a literal name, hints and details are checked, as `illegal` shows.
+export const anyName = async (sdk: Anthropic, name: string, portable: PortableMessage[]) => {
+  const vendor = named(name).provider(sdk);
+  vendor({ messages: [user(textPart("Hi."))], settings: options });
+  vendor({ messages: portable, settings: options });
+  const reply = await collect(vendor({ messages: portable, settings: options }));
+  vendor({ messages: reply, settings: options });
+  // A hint under some name goes along unchecked: the compiler does not know which is this provider's.
+  vendor({
+    messages: [{ from: "user", content: [{ type: "text", text: "Hi.", settings: { anyone: { any: "thing" } } }] }],
+    settings: options,
+  });
+};
+

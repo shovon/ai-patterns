@@ -830,6 +830,9 @@ For a real one:
 - Say usage on an `end` only where your API said it. If your API tells it only when a setting asks, do not ask on the caller's behalf: show the setting.
 - If the form of API you speak is one that several vendors serve, give your provider no name of its own. Let it be made under the name of whoever serves the API, so that no vendor's hints and parts are taken for another's.
   - A reply from such a vendor may hold a field you do not know. Read nothing from it, and lose none of it: keep it in the end's `details`, as it came.
+  - One name stands for one form. Your helper tells your own kept parts by the name on them, so a vendor reached through two forms wants two names. Say so where you show how a provider is made under a name.
+  - Where the name is one the compiler cannot see, such as one typed `string`, let your types go: any name, and anything under it. Typed as an entry under every name, a part that holds another provider's entry would no longer fit yours, and neither would a plain message.
+  - Read an entry only where it is the object's own. Every object inherits something under a name such as `__proto__`, and that is no entry.
 - Where your API has no place for something, such as a file in a tool's result or a second answer to one request, refuse the request before anything is sent. Move nothing to somewhere it was not, and drop nothing without a word.
 - Build what you send from the fields you know. Never forward a part whole.
 - A tool may carry your API's own settings for it, in its `settings` under your provider's name. They are addressed to you alone, so you may send them as they are. Take the tool's name, description and schema from the tool itself, after them, so nothing there can replace them. Ignore an entry under any other name.

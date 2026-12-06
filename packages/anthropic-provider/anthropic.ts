@@ -7,6 +7,7 @@ import {
   textPart,
   toolResult,
   type AnyMessage,
+  type ByProvider,
   type End,
   type FilePart,
   type ModelMessage,
@@ -62,10 +63,22 @@ export type AnthropicBody = Parameters<
 // unless another is given. Where a comment says "under the provider's name",
 // that is the name meant.
 
-/** One entry under a provider's name, as a `settings` or a `details` holds it. */
-type Under<Name extends string, Entry> = { [N in Name]: Entry };
+/**
+ * One entry under a provider's name, as a `settings` or a `details` holds it.
+ *
+ * Where the name is one the compiler can see, a literal such as "anthropic",
+ * that entry is typed. Where it is not, such as a name read from a setting and
+ * typed `string`, the type lets go: any name, and anything under it. Typed as
+ * an entry under every name, it would refuse a part that holds some other
+ * provider's, which is every part of a history that crosses two.
+ */
+type Under<Name extends string, Entry> = string extends Name
+  ? ByProvider
+  : { [N in Name]: Entry };
 /** The same, where the entry may be left out. */
-type MaybeUnder<Name extends string, Entry> = { [N in Name]?: Entry };
+type MaybeUnder<Name extends string, Entry> = string extends Name
+  ? ByProvider
+  : { [N in Name]?: Entry };
 
 // Anthropic's own blocks (thinking, server-tool results, ...) travel as native
 // parts under this provider's name, so no other provider mistakes them for its own.
@@ -565,9 +578,21 @@ export const named = <Name extends string>(
   // One translator per origin, because each origin allows different parts.
   // A part none of them recognises is an error here, never forwarded to the API.
 
+  // What a value carries under this provider's name, in its `settings` or its
+  // `details`. The name is the only evidence there is of whose an entry is, so
+  // what is under it is taken to be this provider's. Only an entry that is the
+  // object's own is read: every object inherits something under a name such
+  // as `__proto__`, and that is no entry.
+  const entry = <Entry>(by: ByProvider | undefined): Entry | undefined =>
+    by !== undefined && Object.hasOwn(by, name)
+      ? (by[name] as Entry | undefined)
+      : undefined;
+
   /** The one hint read on a part that is not a file. Nothing else in the entry is forwarded. */
   const cache = (part: AnthropicHints<Name>) =>
-    part.settings?.[name]?.cache_control;
+    entry<{ cache_control?: Anthropic.Beta.BetaCacheControlEphemeral }>(
+      part.settings,
+    )?.cache_control;
 
   /** A part of a tool result. No hint is read here. */
   const block = (part: TextPart | FilePart) => {
@@ -593,7 +618,7 @@ export const named = <Name extends string>(
           cache_control: cache(part),
         } as const;
       case "file":
-        return fileBlock(part, part.settings?.[name]);
+        return fileBlock(part, entry<DocumentSettings>(part.settings));
       default:
         throw unsendable(part);
     }
@@ -603,7 +628,7 @@ export const named = <Name extends string>(
   // history may come from storage, written by anything, so it is read with care:
   // a name that is no string is no name.
   const toolsetOf = (call: ToolCall): string | undefined => {
-    const said = call.details?.[name];
+    const said = entry<unknown>(call.details);
     return isRecord(said) && typeof said.toolset_name === "string"
       ? said.toolset_name
       : undefined;
@@ -702,7 +727,7 @@ export const named = <Name extends string>(
       ({ sent, text, sourced }, part) => {
         if (part.type === "source") {
           // The name is the only evidence a stored source offers about whose it is.
-          const citation = part.details?.[name];
+          const citation = entry<Anthropic.Beta.BetaTextCitation>(part.details);
           return {
             sent,
             text: citation ? cite(text, part.span, citation) : text,
@@ -734,7 +759,9 @@ export const named = <Name extends string>(
     part: ToolResult & AnthropicResultHints<Name>,
     toolset: string | undefined,
   ): Anthropic.Beta.BetaToolResultBlockParam => {
-    const state = part.settings?.[name]?.browser_state;
+    const state = entry<{
+      browser_state?: Omit<Anthropic.Beta.BetaBrowserStateBlockParam, "type">;
+    }>(part.settings)?.browser_state;
     return {
       type: "tool_result",
       tool_use_id: part.id,
@@ -894,7 +921,7 @@ export const named = <Name extends string>(
     const sent: Anthropic.Beta.BetaToolUnion[] = [
       ...theirs,
       ...yours.map((tool) => {
-        const settings: ToolSettings | undefined = tool.settings?.[name];
+        const settings = entry<ToolSettings>(tool.settings);
         return {
           ...settings,
           name: tool.name,

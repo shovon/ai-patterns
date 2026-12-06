@@ -333,6 +333,8 @@ const reply = acme({ messages, settings: { model: "acme-large" } });
 
 - What the provider yields goes by that name: every `native` part, and each entry in a `details`. It reads the hints on a part, a tool or a shape under it, and an error it throws begins with it. A request's own `settings` are not under it.
 - `openai` is what `named("openai")` gives. The types take the name: `OpenAIRequest<"acme">`, `OpenAIMessage<"acme">`, `OpenAIOut<"acme">`.
+- With a name the compiler cannot see, such as one read from a setting and typed `string`, the types let go: any name, and anything under it. Hints and details then go unchecked. Give the name as a literal to have them checked.
+- **One name stands for one form.** `cleaned` tells a provider's own kept parts by the name on them, and by nothing else. So a vendor that serves two forms, reached through two packages under one name, would have each take the other's kept parts for its own. In one history, give each form a name of its own.
 - One history can pass between the vendor's provider and OpenAI's, with each one's [`cleaned`](#a-history-openai-will-not-take) before it: `named("acme").cleaned` keeps the reasoning under that name and leaves out OpenAI's. A call the other made goes as a plain function's.
 - This is for the Responses API. A vendor that serves only Chat Completions is not reached by it, and is by [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md).
 
@@ -385,6 +387,8 @@ Where Ollama differs from OpenAI:
 **Nothing tells you that a reply was cut short.** The one sign is a `usage.output` that equals the limit you set. It is something to check for yourself, and not to wait for an `end` of `length`.
 
 Ollama serves two other forms as well: Anthropic's, which [`@ai-patterns/anthropic-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/anthropic-provider/README.md#ollama-a-vendor-that-needs-no-key) reaches, and Chat Completions, which [`@ai-patterns/chat-completions-provider`](https://github.com/shovon/ai-patterns/blob/main/packages/chat-completions-provider/README.md) reaches. Through both of those, a reply cut short ended as `length`.
+
+The Anthropic provider's README makes its provider as `named("ollama")` too. Each is right alone. In one history the two would take each other's kept thinking for their own, so there, give each form a name of its own: `ollama` for one, say, and `ollama-responses` for the other.
 
 Not tried through this door: a request cancelled as it streams, a picture by link, and Ollama's own servers.
 
