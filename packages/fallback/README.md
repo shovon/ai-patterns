@@ -69,40 +69,75 @@ const either = fallback(unlessRefused(first, second), second);
 
 ## Two vendors
 
-The two need not be alike. What a fallback gives back takes a request that both take, and gives the parts of either. So one vendor's model can stand behind another's:
+The two need not be alike. So one vendor's model can stand behind another's. Each provider is bound to its own settings first, with a closure, and the request then carries none:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
-import { openai } from "@ai-patterns/openai-provider";
+import { anthropic, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import { openai, type OpenAIRequest } from "@ai-patterns/openai-provider";
 import { fallback, unlessRefused } from "@ai-patterns/fallback";
 
 const claude = anthropic(new Anthropic());
 const gpt = openai(new OpenAI());
 
-// Claude, or GPT when Claude fails or declines.
-const either = fallback(unlessRefused(claude, gpt), gpt);
+// Each vendor's provider, bound to its settings.
+const opus = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 64000 } });
+const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
+  gpt({ ...request, settings: { model: "gpt-5.5" } });
 
-const said = await text(
-  either({
-    messages: [user(textPart("What is the capital of Peru?"))],
-    settings: {
-      anthropic: { model: "claude-opus-5-5", max_tokens: 64000 },
-      openai: { model: "gpt-5.5" },
-    },
-  }),
-);
+// Claude, or GPT when Claude fails or declines.
+const either = fallback(unlessRefused(opus, gpt55), gpt55);
+
+const said = await text(either({ messages: [user(textPart("What is the capital of Peru?"))] }));
 ```
 
-- **The request says each vendor's settings, under each vendor's name.** A provider reads the entry under its own name and ignores the other. Leave one vendor's out, and the request is refused by its type.
+- **A fallback hands both the request as it was given.** It knows nothing of settings. So what each vendor needs is bound to its provider before the two are put together.
 - **The stream gives the parts of whichever answered.** It is folded as any stream is, and what was folded goes back through the same fallback: each provider sends its own vendor what that vendor said, and leaves out what only the other understands.
 - **Nothing here names a vendor.** It holds of any two providers, whatever each one's request and parts are.
 
+### If the two are not bound
+
+Two providers of two vendors can be put in a fallback as they are, and the settings said on the request:
+
+```ts
+const unbound = fallback(claude, gpt);
+
+unbound({ messages, settings: { model: "claude-opus-5-5", max_tokens: 64000 } });
+```
+
+It compiles, since that value fits both vendors' types for settings. It is not what you want:
+
+- **Both are handed the one `settings`.** A request's settings carry no name, so the second vendor is sent everything written for the first: its model, and whatever else is there.
+- **Settings can hold a secret,** such as the `authorization_token` of an entry in Anthropic's `mcp_servers`. It goes to the second vendor too.
+- **What happens next is each vendor's to say, and may not show.** Both ways were run on 2026-12-05:
+  - With Claude's settings, and Claude failing: OpenAI was asked for `claude-haiku-5-5`, and refused with "Unknown parameter: 'max_tokens'". The caller is thrown that.
+  - With GPT's settings: Anthropic was asked for `gpt-5.4-mini`, and refused. The fallback then asked GPT, which answered. Nothing told the caller that Claude was never going to answer.
+
+`fallback` does not guard against this. The library is the plain layer, and a guard is yours to build on it. Binding each provider first is the whole of the cure.
+
+Two clients of one vendor are another matter. They may share their settings through the request, and nothing is wrong with that.
+
+### Watching a bound provider
+
+A function put around a bound provider is shown a request with no `settings`. To see what was asked, watch the vendor's provider before it is bound:
+
+```ts
+import { traced } from "@ai-patterns/observer";
+
+const watched = traced(claude, see);
+
+const opus = (request: Omit<AnthropicRequest, "settings">) =>
+  watched({ ...request, settings: { model: "claude-opus-5-5", max_tokens: 64000 } });
+```
+
+It is the same closure, with one more function inside it.
+
 ### Run against both APIs
 
-The fallback above was run against Anthropic's API and OpenAI's on 2026-12-04, with `claude-haiku-5-5` first and `gpt-5.4-mini` second. Who was asked, and how each ended, was seen with a tracer around each.
+The fallback above was run against Anthropic's API and OpenAI's on 2026-12-05, with `claude-haiku-5-5` first and `gpt-5.4-mini` second, each bound to its settings as shown. Who was asked, and how each ended, was seen with a tracer around each vendor's provider, put there before it was bound. It was first run on 2026-12-04, in an earlier form, and did the same then.
 
 | | What happened |
 |---|---|
@@ -147,5 +182,5 @@ These are tested, for providers that answer, fail at once, and fail after they h
 ## Limits
 
 - **A fallback does not know why the first failed.** A request that is refused for what it holds, such as one that is too long, is sent to `second` as it was, and may fail there too.
-- **The request has to be one both take.** For [two vendors](#two-vendors) that is one that says both vendors' settings. That pairing has been [run against both APIs](#run-against-both-apis), with Anthropic's provider and OpenAI's. One path of it has not: Claude first, and declining.
+- **The request has to be one both take.** For [two vendors](#two-vendors), each is bound to its settings first, so that the request both take carries none. That pairing has been [run against both APIs](#run-against-both-apis), with Anthropic's provider and OpenAI's. One path of it has not: Claude first, and declining.
 - **Nothing is retried.** `first` is asked once. Asking it again after a wait is a function of your own.

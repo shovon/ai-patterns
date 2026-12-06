@@ -17,7 +17,7 @@ import { named } from "@ai-patterns/chat-completions-provider";
 const client = new OpenAI({ baseURL: "https://api.acme.example/v1", apiKey: process.env.ACME_API_KEY });
 
 const acme = named("acme").provider(client);
-const settings = { acme: { model: "acme-large" } };
+const settings = { model: "acme-large" };
 
 const said = await text(
   acme({ messages: [user(textPart("What is the capital of Peru?"))], settings }),
@@ -25,7 +25,7 @@ const said = await text(
 ```
 
 - **The SDK is yours to install.** It is OpenAI's, and it is what speaks this form. Where the vendor's API is, is the client's to say.
-- **It is made with a client and nothing else.** The vendor's settings go on each request, in `settings`, under the vendor's name.
+- **It is made with a client and nothing else.** The vendor's settings go on each request, in `settings`, as they are.
 - **It fills nothing in, and keeps nothing** from one request to the next.
 - **It makes nothing up.** Where the API needs what the library's parts do not have, you say it in `settings`. A request without it is refused before anything is sent, with an error that says where it goes: see [What is refused](#what-is-refused).
 
@@ -40,7 +40,7 @@ OpenAI has two APIs that do this job. This is the older one: a list of messages 
 
 ## The name
 
-A provider goes by one name. It is the one entry it reads in a `settings`, and the one it writes in a `details`.
+A provider goes by one name. It is the one entry it reads in the `settings` of a file, a tool or a shape, and the one it writes in a `details`. A request's own `settings` are not under it.
 
 `named("...")` gives the three things a provider is, under a name of your choosing:
 
@@ -54,22 +54,21 @@ const { provider, params, read } = named("acme");
 
 ## Settings
 
-The vendor's settings go on each request, in `settings`, under the vendor's name. They are sent as they are.
+The vendor's settings go on each request, in `settings`, and are sent as they are. There is no name around them: a request is given to one provider.
 
 ```ts
 const settings = {
-  acme: {
-    model: "acme-large",
-    max_completion_tokens: 2000,
-    // Ask for usage: see below.
-    stream_options: { include_usage: true },
-  },
+  model: "acme-large",
+  max_completion_tokens: 2000,
+  // Ask for usage: see below.
+  stream_options: { include_usage: true },
 };
 ```
 
-- The entry is everything `chat.completions.create` takes besides `messages` and `stream`, and `tools` for [the tools the API defines](#tools). It is the SDK's own type.
-- A request with no entry under the name is refused before anything is sent: there is no model to send it to.
-- A `shape` on the request is used in place of a `response_format` in the entry.
+- They are everything `chat.completions.create` takes besides `messages` and `stream`, and `tools` for [the tools the API defines](#tools). It is the SDK's own type.
+- A request with no settings is refused before anything is sent: there is no model to send it to.
+- **Settings written for another vendor are sent as they are.** Nothing on them says whose they are, and every vendor of this form shares one type for them. So keep each vendor's with its provider, bound by a closure: `(request) => acme({ ...request, settings })`.
+- A `shape` on the request is used in place of a `response_format` in the settings.
 - **A vendor may take a setting OpenAI's types do not have.** It is sent as it is. The type has to be told of it where the settings are written, with a cast.
 
 ### Usage comes only if asked
@@ -185,7 +184,7 @@ Each of these is refused before anything is sent, with an error that says why.
 
 | | Why |
 |---|---|
-| A request with no settings under the name | There is no model to send it to |
+| A request with no settings | There is no model to send it to |
 | A request that asks for several choices, with `n` | A reply is one turn. The rest would be dropped without a word |
 | A shape with no name | The API takes none without, and none is made up |
 | A file that is no image, sent as bytes, with no name | The same |

@@ -14,14 +14,14 @@ import { named } from "@ai-patterns/chat-completions-provider";
 const client = new OpenAI({ baseURL: "https://api.acme.example/v1", apiKey });
 const acme = named("acme").provider(client);
 
-await text(acme({ messages: [user(textPart("Hi."))], settings: { acme: { model: "acme-large" } } }));
+await text(acme({ messages: [user(textPart("Hi."))], settings: { model: "acme-large" } }));
 ```
 
 - A provider is always made by `named`, under the name of whoever serves the API. There is none under a name of this package's own. `named` gives `provider`, `params` and `read`.
-- Settings go on each request, under that name, and are sent as they are. The provider fills nothing in. So a turn's `end` holds usage only where the request asked for it, with `stream_options: { include_usage: true }`.
+- Settings go on each request, as they are, and are sent as they are. The provider fills nothing in. So a turn's `end` holds usage only where the request asked for it, with `stream_options: { include_usage: true }`.
 - A call is told as it is written and then arrives whole. A call left with no result is answered on the way out. A call's id is sent as it is: what an id may be is each vendor's to say.
 - What a vendor's reply holds that the provider does not know is kept on the turn, in `details` under the name, as `unread`. It is read as nothing, and never sent back. It is kept wherever it sat in the stream: on a chunk, on the chunk's choice, or in what the choice adds.
-- Refused before anything is sent, each with an error that says why: a request with no settings under the name, one that asks for several choices, a shape or a file that needs a name and has none, and a file in a tool's result or in a model turn.
+- Refused before anything is sent, each with an error that says why: a request with no settings, one that asks for several choices, a shape or a file that needs a name and has none, and a file in a tool's result or in a model turn.
 
 Tried against OpenAI's own API, Anthropic's endpoint of this form, and Ollama. The README says what was run, and where the three differed.
 

@@ -205,14 +205,14 @@ const options = { model: "gpt-5.4-mini" };
 const gptWith =
   (client: OpenAIClient, settings: OpenAISettings = options) =>
   (request: Omit<OpenAIRequest, "settings">) =>
-    openai(client)({ ...request, settings: { openai: settings } });
+    openai(client)({ ...request, settings });
 // What `params` makes of some messages, as the JSON that is sent.
 const asked = (
   request: Omit<OpenAIRequest, "settings">,
   settings: OpenAISettings = options,
 ) =>
   JSON.parse(
-    JSON.stringify(params({ ...request, settings: { openai: settings } })),
+    JSON.stringify(params({ ...request, settings })),
   );
 const weather: ToolSpec = {
   name: "get_weather",
@@ -476,7 +476,7 @@ test("one history across the two real providers: each gets its own private parts
   const viaClaude: Provider<PortableMessage, any> = (request) =>
     claude({
       ...request,
-      settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 1024 } },
+      settings: { model: "claude-opus-5-5", max_tokens: 1024 },
     });
   await hit(gpt, "one");
   await hit(viaClaude, "two");
@@ -1042,14 +1042,19 @@ test("a request's settings for OpenAI are sent as they are, and cannot replace w
   assert.equal("instructions" in asked({ messages: hi }, { ...options, instructions: "No." } as never), false);
 });
 
-test("a request with no settings for OpenAI is refused here, and nothing is sent", async () => {
+test("a request with no settings is refused here, and nothing is sent", async () => {
   const sent: any[] = [];
-  const request = { messages: hi, settings: { anthropic: { model: "claude" } } };
-  await assert.rejects(
-    collect(openai(client(sent))(request as never)),
-    /openai: a request needs this provider's settings, in settings\.openai/,
-  );
+  for (const settings of [undefined, null, "gpt-5.4-mini", [options]])
+    await assert.rejects(
+      collect(openai(client(sent))({ messages: hi, settings } as never)),
+      /openai: a request needs this provider's settings, in settings: /,
+    );
   assert.equal(sent.length, 0);
+  // Settings that are there are sent as they are, whatever they hold. Ones written for another
+  // vendor carry no name to tell them by: what to make of them is OpenAI's to say.
+  const theirs = { model: "claude-opus-5-5", max_tokens: 1024 };
+  const body = asked({ messages: hi }, theirs as never);
+  assert.deepEqual([body.model, body.max_tokens], ["claude-opus-5-5", 1024]);
 });
 
 test("OpenAI's own tools go in its settings and are sent as they are, before the request's; a function there is refused", () => {
@@ -1070,7 +1075,7 @@ test("OpenAI's own tools go in its settings and are sent as they are, before the
         { messages: hi },
         { ...options, tools: [{ type: "function", name: "mine" }] } as never,
       ),
-    /openai: settings\.openai\.tools holds only tools OpenAI defines; a function of your own "mine" goes in the request's tools/,
+    /openai: settings\.tools holds only tools OpenAI defines; a function of your own "mine" goes in the request's tools/,
   );
 });
 
@@ -1334,7 +1339,7 @@ test("a summary in several parts is told as paragraphs", async () => {
 const asksWeather: OpenAIRequest = {
   messages: [user(textPart("weather?"))],
   tools: [weather],
-  settings: { openai: options },
+  settings: options,
 };
 
 test("the provider is its two halves put together: it asks what `params` makes, and yields what `read` reads", async () => {
@@ -1402,7 +1407,7 @@ test("under another name the provider is the same but for the name: in what it y
   const messages: OpenAIMessage<"acme">[] = [user(textPart("weather?"))];
   messages.push(
     ...(await collect(
-      provider(client(sent, thinksThenCalls))({ messages, settings: { acme: options } }),
+      provider(client(sent, thinksThenCalls))({ messages, settings: options }),
     )),
   );
   const turn = messages[1]!;
@@ -1426,10 +1431,10 @@ test("under another name the provider is the same but for the name: in what it y
       output: "Not run: this call was never given a result.",
     },
   ]);
-  // Settings addressed to OpenAI are not read, and an error says whose it is.
+  // An error says whose it is.
   assert.throws(
-    () => asks({ messages, settings: { openai: options } } as never),
-    /acme: a request needs this provider's settings, in settings\.acme/,
+    () => asks({ messages } as never),
+    /acme: a request needs this provider's settings, in settings: /,
   );
 });
 
@@ -1437,7 +1442,7 @@ test("under another name the provider is the same but for the name: in what it y
 // takes, shape and all. Whether its shape says a name for OpenAI is found out
 // when it is sent. And must not: an entry for OpenAI that leaves the name out.
 export const portable = (client: OpenAI, request: Request<PortableMessage>) => {
-  const settings = { openai: options };
+  const settings = options;
   const native: NativePart | undefined = undefined;
   return [
     openai(client)({ ...request, settings }),

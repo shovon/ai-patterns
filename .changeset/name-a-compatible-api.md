@@ -4,7 +4,7 @@
 
 New: `named`, for another vendor's API that works like Anthropic's. `named("deepseek")` gives `params`, `read` and `provider`, under that vendor's name. `anthropic`, `params` and `read` are what `named("anthropic")` gives.
 
-Before, a client pointed at such a vendor worked, but everything went by the name `anthropic`. The vendor's thinking was stored as Anthropic's, and sent to Anthropic later with a signature Anthropic did not make. Settings addressed to Anthropic were sent to the vendor. Under its own name, the vendor's provider reads only `settings.deepseek`, and each provider sends back only its own native parts and sources.
+Before, a client pointed at such a vendor worked, but everything went by the name `anthropic`. The vendor's thinking was stored as Anthropic's, and sent to Anthropic later with a signature Anthropic did not make. Under its own name, each provider sends back only its own native parts and sources.
 
 The types that hold the name now take it: `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, `AnthropicOut<"deepseek">` and the rest. With no name given, each is Anthropic's, as before.
 

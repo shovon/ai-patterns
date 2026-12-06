@@ -6,7 +6,8 @@ import type { Infer } from "./schema.ts";
 
 /**
  * What only one provider understands, each under that provider's name. A value
- * of this library holds it in one of two fields, and nowhere else:
+ * that more than one provider may read holds it in one of two fields, and
+ * nowhere else:
  * - `settings` is addressed to a provider: that vendor's own settings for the
  *   value, such as a caching hint on a part or a tool's strictness.
  * - `details` is what a provider said of the value: whatever else it knows of
@@ -14,6 +15,9 @@ import type { Infer } from "./schema.ts";
  *
  * A provider reads the entry under its own name and ignores every other. So
  * no type here takes a vendor's field beside its own fields.
+ *
+ * A request is not such a value: it is given to one provider, so its
+ * `settings` are that provider's own, with no name around them.
  */
 export type ByProvider = { readonly [provider: string]: unknown };
 // Every part, every message, what closes a turn, a tool and a shape may carry
@@ -264,12 +268,13 @@ export type Request<
    */
   shape?: ShapeSpec;
   /**
-   * Settings addressed to one provider, under its name: that vendor's own
-   * settings for this call, such as which model answers. A provider reads the
-   * entry under its own name and ignores every other. Nothing else on a request
-   * is a vendor's: this is the one field that holds what the library does not name.
+   * The settings of the provider this request is given to, as they are: that
+   * vendor's own settings for this call, such as which model answers. The
+   * library says nothing of what is in them. Each provider's own request type
+   * does. Nothing else on a request is a vendor's: this is the one field that
+   * holds what the library does not name.
    */
-  settings?: ByProvider;
+  settings?: unknown;
   /** Cancels the call. The stream then throws. Tools are yours to run, so give them the same signal to cancel them too. */
   signal?: AbortSignal;
 };
@@ -318,13 +323,17 @@ export type Request<
 // the `details` of the End that closes the turn. What it knows of a source is
 // in the source's `details`.
 //
-// A request holds a provider's settings in `settings`, under that provider's
-// name: which model answers, and whatever else its API takes. A provider is
-// made with none of its own. It reads its own entry and no other, sends it as
-// it is, and never forwards the field. What the library gives a meaning, such
-// as a shape, comes from the request itself, so nothing in an entry can
-// replace it. A provider that cannot be called without settings refuses a
-// request that has none.
+// A request holds the settings of the provider it is given to, in `settings`,
+// as they are: which model answers, and whatever else its API takes. There is
+// no name around them, since a request is given to one provider. A provider
+// is made with none of its own. It sends what it is given, and never forwards
+// the field. What the library gives a meaning, such as a shape, comes from the
+// request itself, so nothing in the settings can replace it. A provider that
+// cannot be called without settings refuses a request that has none.
+//
+// Settings that every request shares are bound with a closure: a function
+// that takes a request without them and gives the provider one with them. Two
+// providers behind one function, as in a fallback, are each bound first.
 //
 // A tool call's id is whatever the provider that made the call chose, and it
 // must be unique within a history. Providers disagree about what an id may

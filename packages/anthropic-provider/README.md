@@ -34,8 +34,8 @@ const claude = anthropic(new AnthropicBedrock());
 ```
 
 - The cloud's SDK is yours to install, beside `@anthropic-ai/sdk`. How a client signs in is that SDK's business.
-- Everything else is as it is with Anthropic's client. The settings are addressed to `anthropic`, and what comes back goes by that name: the model and its blocks are Anthropic's on every cloud.
-- A model goes by the name its cloud gives it, in `settings.anthropic.model`.
+- Everything else is as it is with Anthropic's client. The settings are Anthropic's, and what comes back goes by the name `anthropic`: the model and its blocks are Anthropic's on every cloud.
+- A model goes by the name its cloud gives it, in the settings' `model`.
 - A cloud may not answer every beta or tool that Anthropic's API does. The provider sends what the request says, and the cloud reports what it does not take.
 - The type is exported as `AnthropicClient`, for a provider of your own. Anything with that one call is one, such as a client of yours that wraps the SDK's.
 
@@ -59,12 +59,12 @@ const deepseek = provider(
 const answer = await text(
   deepseek({
     messages: [user(textPart("Write a haiku about rain."))],
-    settings: { deepseek: { model: "deepseek-v4-pro", max_tokens: 8000 } },
+    settings: { model: "deepseek-v4-pro", max_tokens: 8000 },
   }),
 );
 ```
 
-- The name is the vendor's, and yours to choose. The provider reads its settings under it, as `settings.deepseek`. What it yields goes by it: every `native` part, and the entry in a `details`. An error it throws begins with it.
+- The name is the vendor's, and yours to choose. What the provider yields goes by it: every `native` part, and the entry in a `details`. It reads the hints on a part, a tool or a result under it, and an error it throws begins with it. A request's own `settings` are not under it: they are the vendor's, as they are.
 - `anthropic` is what `named("anthropic")` gives. Everything this README and the library's say of Anthropic's provider holds under another name, with that name where `anthropic` stands.
 - `params` and `read` are the two halves under that name, for [making the call yourself](#make-the-call-yourself).
 - The types take the name: `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, `AnthropicOut<"deepseek">`. With no name given, a type is Anthropic's.
@@ -82,16 +82,16 @@ const claude = anthropic(new Anthropic());
 
 // A history either may add to: each one's hints and details, by name.
 const messages: AnthropicMessage<"anthropic" | "deepseek">[] = [user(textPart("Why is the sky blue?"))];
-messages.push(...(await collect(deepseek({ messages, settings: { deepseek: { model: "deepseek-v4-pro", max_tokens: 8000 } } }))));
+messages.push(...(await collect(deepseek({ messages, settings: { model: "deepseek-v4-pro", max_tokens: 8000 } }))));
 messages.push(user(textPart("And at sunset?")));
-messages.push(...(await collect(claude({ messages, settings: { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } } }))));
+messages.push(...(await collect(claude({ messages, settings: { model: "claude-opus-5-5", max_tokens: 64000 } }))));
 ```
 
 - The vendor's thinking is a `native` part under the vendor's name. Anthropic's provider leaves it out, and sends the turn's words.
 - With `anthropic(client)` pointed at the vendor, that thinking would be stored as Anthropic's. Sent to Anthropic later, it would go along, with a signature Anthropic did not make.
 - It holds the other way too: the vendor is never sent Anthropic's thinking, nor what Anthropic's own tools did.
 - The same goes for sources, a call's toolset, and every hint: each provider reads the entry under its own name and no other.
-- Settings addressed to Anthropic are never sent to the vendor. A request with none under the vendor's name is refused before anything is sent.
+- **None of this holds of a request's settings.** They carry no name. Claude's and the vendor's are one type, so one given in place of the other compiles, and is sent. Keep each with its provider, bound by a closure, above all where the two stand behind one function: see [a fallback across two vendors](https://github.com/shovon/ai-patterns/blob/main/packages/fallback/README.md#two-vendors).
 
 ### What the vendor takes
 
@@ -123,7 +123,7 @@ const ollama = named("ollama").provider(
 const answer = await text(
   ollama({
     messages: [user(textPart("Write a haiku about rain."))],
-    settings: { ollama: { model: "qwen3:4b", max_tokens: 2000 } },
+    settings: { model: "qwen3:4b", max_tokens: 2000 },
   }),
 );
 ```
@@ -227,7 +227,7 @@ const withDocs = {
 
 const messages: AnthropicMessage[] = [user(textPart("What do the docs say about rain?"))];
 for (;;) {
-  messages.push(...(await collect(claude({ messages, settings: { anthropic: withDocs } }))));
+  messages.push(...(await collect(claude({ messages, settings: withDocs }))));
   const last = messages.at(-1);
   if (last?.from === "model" && last.end === "pause") continue;
   break;
@@ -256,9 +256,9 @@ const compact = ["compact-2026-09-04"];
 const summarising = { ...opus, betas: compact, compaction: { type: "summarize" } } satisfies AnthropicSettings;
 
 // The summary takes the place of the messages it stands for.
-const summary = await collect(claude({ messages, settings: { anthropic: summarising } }));
+const summary = await collect(claude({ messages, settings: summarising }));
 const next: AnthropicMessage[] = [...summary, user(textPart("Where were we?"))];
-next.push(...(await collect(claude({ messages: next, settings: { anthropic: { ...opus, betas: compact } } }))));
+next.push(...(await collect(claude({ messages: next, settings: { ...opus, betas: compact } }))));
 ```
 
 - The reply is one turn that holds the summary, as a `native` part. It is no answer, so the turn ends as `unknown` and `text` throws on it. `turn.details?.anthropic?.stop_reason` says `"compaction"`.
@@ -305,7 +305,7 @@ const act = async (call: ToolCall): Promise<ToolResult> =>
 
 const messages: AnthropicMessage[] = [user(textPart("What is on the screen?"))];
 for (;;) {
-  messages.push(...(await collect(claude({ messages, settings: { anthropic: withScreen } }))));
+  messages.push(...(await collect(claude({ messages, settings: withScreen }))));
   const calls = pendingToolCalls(messages);
   if (calls.length === 0) break;
   messages.push({ from: "tool", content: await Promise.all(calls.map(act)) });
@@ -420,7 +420,7 @@ const withOptions = (client: AnthropicClient, options: Anthropic.RequestOptions)
   };
 
 const client = new Anthropic();
-const settings = { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } };
+const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
 
 // The options every request shares: a provider made with them.
 const claude = withOptions(client, { timeout: 30_000, maxRetries: 0 });
@@ -460,7 +460,7 @@ const takingOptions = (client: AnthropicClient): Takes<RequestWithOptions, Anthr
   };
 
 const claude = takingOptions(new Anthropic());
-const settings = { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } };
+const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
 
 const title = await text(
   claude({
@@ -516,7 +516,7 @@ import { collect, textPart, user } from "@ai-patterns/conversation";
 
 type KeepingHeaders = AnthropicMessage & { details?: { anthropic?: { headers?: Record<string, string> } } };
 
-const settings = { anthropic: { model: "claude-opus-5-5", max_tokens: 64000 } };
+const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
 const messages: KeepingHeaders[] = [user(textPart("Hello."))];
 messages.push(...(await collect(claude({ messages, settings }))));
 

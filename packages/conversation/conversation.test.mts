@@ -1648,7 +1648,7 @@ test("a step written against text alone accepts any richer provider", async () =
   assert.equal(await summarise(rich)("long text"), "short");
 });
 
-test("a request carries settings for a provider under its name: through a wrapper, and as plain JSON", async () => {
+test("a request carries its provider's settings as they are: through a wrapper, and as plain JSON", async () => {
   const provider = scripted([textPart("ok"), stop]);
   // A wrapper for any provider: it changes one field and passes the rest on.
   const brief =
@@ -1659,7 +1659,8 @@ test("a request carries settings for a provider under its name: through a wrappe
       inner({ ...request, system: [textPart("Be brief.")] });
   const request: Request<AnyMessage> = {
     messages: [user(textPart("hi"))],
-    settings: { one: { effort: "low" }, two: { seed: 7 } },
+    // Whatever the provider it is given to takes. The library says nothing of what is in it.
+    settings: { effort: "low", seed: 7 },
   };
   await collect(brief(provider)(request));
   assert.deepEqual(provider.seen[0]!.system, [textPart("Be brief.")]);
@@ -2537,7 +2538,9 @@ export const settings = (
 ) => {
   // It still fits the port, and is handed the field unseen.
   const fits: Provider<AnyMessage, TextPart> = before;
-  fits({ messages: [], settings: { anyone: { any: "thing" } } });
+  // A request's settings are whatever the provider it is given to takes: the library says nothing
+  // of what is in them, and there is no name around them.
+  fits({ messages: [], settings: { any: "thing" } });
   any({
     messages: [],
     // @ts-expect-error a vendor's settings go in `settings`, never beside the request's own fields

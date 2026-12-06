@@ -41,8 +41,10 @@ export type ChatCompletionsChunk = OpenAI.Chat.ChatCompletionChunk;
 
 // ── The name ────────────────────────────────────────────────────────────────
 //
-// A provider goes by one name. It is the one entry it reads in a `settings`
-// and writes in a `details`.
+// A provider goes by one name. It is the one entry it reads in the `settings`
+// of a part, a tool or a shape, and the one it writes in a `details`. A
+// request's own `settings` are not under it: they are this provider's, as
+// they are.
 //
 // Many vendors serve this form of API, and none of them is this package's
 // own. So there is no provider here under a name of its own: one is always
@@ -240,8 +242,11 @@ export type ChatCompletionsShapeHints<Name extends string> = {
  * A request as this provider takes one. Its system prompt, its messages and
  * its tools may carry hints, and its shape says its name for this API.
  *
- * It holds the API's settings, in `settings` under the provider's name, and
- * they are sent as they are. The provider is made with none of its own.
+ * It holds the API's settings, in `settings`, as they are, and they are sent
+ * as they are. There is no name around them: a request is given to one
+ * provider. The provider is made with none of its own.
+ *
+ * The type still takes the name, for the hints and details in its messages.
  */
 export type ChatCompletionsRequest<Name extends string> = Omit<
   Request<
@@ -252,7 +257,7 @@ export type ChatCompletionsRequest<Name extends string> = Omit<
   "shape"
 > & {
   shape?: ShapeSpec & ChatCompletionsShapeHints<Name>;
-  settings: Under<Name, ChatCompletionsSettings>;
+  settings: ChatCompletionsSettings;
 };
 
 /**
@@ -372,9 +377,10 @@ const known = {
  * API does, under the name of whoever serves it: `params`, `read` and what
  * makes a provider from a client.
  *
- * The name is the one entry the provider reads in a `settings` and writes in
- * a `details`. So one history can pass between this vendor's provider and any
- * other: each reads what is under its own name, and leaves the rest.
+ * The name is the one entry the provider reads in the `settings` of a part,
+ * a tool or a shape, and writes in a `details`. So one history can pass
+ * between this vendor's provider and any other: each reads what is under its
+ * own name, and leaves the rest. A request's own `settings` are not under it.
  *
  * Nothing here knows the vendor. Where its API is, is the client's to say, as
  * its `baseURL`. The types are the SDK's under every name: what another
@@ -637,19 +643,16 @@ export const named = <Name extends string>(
    * would be answered with several, and all but the first would be passed
    * over without a word, so it is refused.
    */
-  const settingsOf = (
-    settings: { readonly [provider: string]: unknown } | undefined,
-  ): ChatCompletionsSettings => {
-    const own = entry(settings);
-    if (!own)
+  const settingsOf = (settings: unknown): ChatCompletionsSettings => {
+    if (!isRecord(settings))
       throw new Error(
-        `${name}: a request needs this provider's settings, in settings.${name}: a model at least`,
+        `${name}: a request needs this provider's settings, in settings: a model at least`,
       );
-    if (typeof own.n === "number" && own.n > 1)
+    if (typeof settings.n === "number" && settings.n > 1)
       throw new Error(
-        `${name}: a reply is one turn, so settings.${name}.n cannot ask for ${own.n} choices`,
+        `${name}: a reply is one turn, so settings.n cannot ask for ${settings.n} choices`,
       );
-    return own as ChatCompletionsSettings;
+    return settings as ChatCompletionsSettings;
   };
 
   /**
@@ -661,7 +664,7 @@ export const named = <Name extends string>(
   const ownTools = (given: unknown): ChatCompletionsOwnTool[] => {
     if (given === undefined) return [];
     if (!Array.isArray(given))
-      throw new Error(`${name}: settings.${name}.tools has to be a list`);
+      throw new Error(`${name}: settings.tools has to be a list`);
     return given.map((tool: unknown) => {
       if (
         isRecord(tool) &&
@@ -672,7 +675,7 @@ export const named = <Name extends string>(
       const fn = isRecord(tool) && isRecord(tool.function) ? tool.function : {};
       const called = typeof fn.name === "string" ? ` "${fn.name}"` : "";
       throw new Error(
-        `${name}: settings.${name}.tools holds only tools the API defines; a function of your own${called} goes in the request's tools`,
+        `${name}: settings.tools holds only tools the API defines; a function of your own${called} goes in the request's tools`,
       );
     });
   };
