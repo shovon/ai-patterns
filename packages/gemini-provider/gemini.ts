@@ -32,11 +32,15 @@ import type {
 
 /**
  * What Google's SDK is asked: the params `ai.interactions.create` takes for a
- * model's reply that streams. It is the SDK's own type, so a field Google adds
- * later arrives with a newer SDK.
+ * reply that streams, from a model or from one of Google's agents. It is the
+ * SDK's own type, so a field Google adds later arrives with a newer SDK.
+ *
+ * The two are one call. An agent's has `agent` where a model's has `model`,
+ * and `agent_config` where a model's has `generation_config`.
  */
 export type GeminiBody =
-  Interactions.InteractionCreateParams.CreateModelInteractionParamsStreaming;
+  | Interactions.InteractionCreateParams.CreateModelInteractionParamsStreaming
+  | Interactions.InteractionCreateParams.CreateAgentInteractionParamsStreaming;
 
 /** One event of the SDK's stream, as Google sent it. */
 export type GeminiEvent = Interactions.InteractionSSEEvent;
@@ -114,8 +118,11 @@ export type GeminiNative<Name extends string = "gemini"> = NativePart<
  * A source as Google cites one: the shared fields, and in its `details`, under
  * the provider's name, the annotation as its API gave it, with the link, file
  * or place it points at and where in the text its passage sits. Google counts
- * that place in bytes of UTF-8, from the start of the text, and its
+ * that place in bytes of UTF-8, from the start of its step's text, and its
  * `end_index` is the passage's last byte.
+ *
+ * A citation Google tells of before its text is yielded once that text has
+ * been, so that the source follows what it supports.
  */
 export type GeminiSource<Name extends string = "gemini"> = SourcePart & {
   details: Under<Name, Annotation>;
@@ -230,11 +237,16 @@ export type GeminiOwnTool = Exclude<Interactions.Tool, Interactions.Function>;
  * which holds `max_output_tokens`, `thinking_level` and `tool_choice`. It is
  * the SDK's own type, so a setting Google adds later arrives with a newer SDK.
  *
+ * They are a model's settings or an agent's. One of Google's agents, such as
+ * Deep Research, is asked with `agent` in place of `model`, and with
+ * `agent_config` in place of `generation_config`. Google runs an agent only
+ * with `background: true`.
+ *
  * `tools` there holds the tools Google defines, and only those. They are sent
  * as they are, before the request's own tools. A function you define is the
  * request's own: it goes in the request's `tools`.
  */
-export type GeminiSettings = Omit<
+export type GeminiSettings = Without<
   GeminiBody,
   "input" | "system_instruction" | "tools" | "stream"
 > & { tools?: readonly GeminiOwnTool[] };
@@ -340,6 +352,13 @@ const offset = (text: string, index: number): number => {
   return at;
 };
 
+// How many bytes of UTF-8 a text takes.
+const size = (text: string): number => {
+  let count = 0;
+  for (const point of text) count += bytes(point);
+  return count;
+};
+
 // Text parts mean the same as their texts joined, with nothing between them.
 const joined = (content: readonly (TextPart | FilePart)[]) =>
   content.map((part) => (part.type === "text" ? part.text : "")).join("");
@@ -368,11 +387,19 @@ const reason = (status: string | undefined): Reason =>
 const plain = <T extends object>(value: T): T =>
   JSON.parse(JSON.stringify(value));
 
-// Google counts cached tokens within the input, and thinking apart from the
-// output. The library counts reasoning within the output, so the two are
-// added.
+// Google counts four things apart, and its total is the four added up: what
+// the request held, what a tool of Google's gave the model to read, what the
+// model wrote, and its thinking. Cached tokens are within the first.
+//
+// The library counts all the model read as input, and all it wrote as output.
+// So what the tools gave is added to the input, and the thinking to the
+// output: `input` and `output` added are Google's `total_tokens`. Google's
+// own counts stay in the End's `details`.
+//
+// It is a count and no bill. Google's pages say it charges what URL context
+// and a run of code gave as input, and what a search found by the search.
 const spent = (usage: Interactions.Usage): Usage => ({
-  input: usage.total_input_tokens ?? 0,
+  input: (usage.total_input_tokens ?? 0) + (usage.total_tool_use_tokens ?? 0),
   output: (usage.total_output_tokens ?? 0) + (usage.total_thought_tokens ?? 0),
   ...(usage.total_cached_tokens !== undefined && {
     cacheRead: usage.total_cached_tokens,
@@ -669,12 +696,13 @@ export const named = <Name extends string>(
   /**
    * This provider's settings for a request: the request's `settings`, as they
    * are. A request may come from code that knows nothing of Google, so one
-   * with no settings is refused here: there is no model to send it to.
+   * with no settings is refused here: there is no model or agent to send it
+   * to.
    */
   const settingsOf = (settings: unknown): GeminiSettings => {
     if (!isRecord(settings))
       throw new Error(
-        `${name}: a request needs this provider's settings, in settings: a model at least`,
+        `${name}: a request needs this provider's settings, in settings: a model or an agent at least`,
       );
     return settings as GeminiSettings;
   };
@@ -757,17 +785,25 @@ export const named = <Name extends string>(
   // An annotation as a source: what every provider can say of one, and
   // Google's own annotation in its `details`, under this provider's name.
   //
-  // `before` is the annotation's text as far as it has been yielded. Google
-  // says where in that text a passage begins and ends, and tells of the
-  // passage once it is written. A source counts back from the end of the text
-  // before it. So its span reaches from where the passage begins to the end
-  // of what has been yielded, which is the passage and whatever came after
-  // it. Where the passage ends is in the details. An annotation that names no
-  // place in the text has no span.
-  const cited = (annotation: Annotation, before: string): GeminiSource<Name> => {
+  // `before` is the text directly before the source, as far as it has been
+  // yielded, and `skipped` is how many bytes of its step's text came before
+  // that text: a file the model made stands between them, and Google counts
+  // on across it. Google says where in the step's text a passage begins and
+  // ends. A source counts back from the end of the text before it. So its
+  // span reaches from where the passage begins to the end of what has been
+  // yielded, which is the passage and whatever came after it. Where the
+  // passage ends is in the details. An annotation that names no place in the
+  // text has no span, and neither has one whose passage begins behind a file.
+  const cited = (
+    annotation: Annotation,
+    before: string,
+    skipped: number,
+  ): GeminiSource<Name> => {
     const from = "start_index" in annotation ? annotation.start_index : undefined;
     const span =
-      typeof from === "number" ? before.length - offset(before, from) : 0;
+      typeof from === "number" && from >= skipped
+        ? before.length - offset(before, from - skipped)
+        : 0;
     const titled =
       "title" in annotation
         ? annotation.title
@@ -923,9 +959,34 @@ export const named = <Name extends string>(
     >();
     // A step of Google's own, being joined from its pieces.
     const joining = new Map<number, Record<string, unknown>>();
+    // The steps whose beginning this stream has told. What a step is, and
+    // for a call its id and name, is said where it begins and nowhere after.
+    const began = new Set<number>();
+    // A piece of a step, or its end, is read against that beginning. Google
+    // lets a stream be picked up after a piece, in the middle of a step, and
+    // such a stream tells no beginning for the step it is in. Nothing true
+    // can be made of the rest of that step: a call would have no id, and a
+    // thought would be short of what came before. So it is refused, and what
+    // puts it right is said: the caller joins it to the events before it, or
+    // asks for the stream from its start.
+    const known = (index: number, what: string) => {
+      if (!began.has(index))
+        throw new Error(
+          `${name}: ${what} of step ${index} came, and the step's beginning did not. A stream picked up part way has to be joined to the events before it, or asked for from its start`,
+        );
+    };
     // The text a step is saying, as far as it has been yielded. A file ends
     // it, and the text after is a text of its own.
     const texts = new Map<number, string>();
+    // How many bytes of a step's text were yielded before that text: what
+    // stands behind a file. Google counts a citation's place in all of the
+    // step's text, on across a file.
+    const behind = new Map<number, number>();
+    // The citations Google told of before their text. An agent of Google's
+    // tells of every citation in its answer at once, part of the way through
+    // it. A source supports the text before it, so such a citation waits here
+    // until its passage has been yielded.
+    const held = new Map<number, Annotation[]>();
     // `told.latest` is the step whose text is the last thing yielded, sources
     // aside: `read` forgets it when any other part is yielded. A source
     // supports the text directly before it, so a passage can be pointed at
@@ -936,6 +997,45 @@ export const named = <Name extends string>(
     // that is still the last thing yielded, and otherwise none.
     const before = (index: number): string =>
       told.latest === index ? (texts.get(index) ?? "") : "";
+    // Whether a citation's passage is not all yielded yet. Its end is counted
+    // as the passage's last byte, which is what Google's models were seen to
+    // give. If an end is ever the byte after, a passage that closes a piece
+    // of text waits for the next piece, or for the step's end: late, and
+    // never early.
+    const ahead = (index: number, annotation: Annotation): boolean => {
+      const end =
+        "end_index" in annotation && typeof annotation.end_index === "number"
+          ? annotation.end_index
+          : "start_index" in annotation
+            ? annotation.start_index
+            : undefined;
+      return (
+        typeof end === "number" &&
+        end >= (behind.get(index) ?? 0) + size(texts.get(index) ?? "")
+      );
+    };
+    // A citation as a source, or kept until its text has come.
+    function* citing(
+      index: number,
+      annotation: Annotation,
+    ): Iterable<GeminiOut<Name>> {
+      if (ahead(index, annotation))
+        held.set(index, [...(held.get(index) ?? []), annotation]);
+      else yield cited(annotation, before(index), behind.get(index) ?? 0);
+    }
+    // The kept citations of a step whose text has now come, in the order
+    // Google told of them. With `all`, every one of them: the step is over,
+    // and a citation whose text never came is told with no span.
+    function* due(index: number, all = false): Iterable<GeminiOut<Name>> {
+      const waiting = held.get(index);
+      if (!waiting) return;
+      const still = all ? [] : waiting.filter((one) => ahead(index, one));
+      if (still.length > 0) held.set(index, still);
+      else held.delete(index);
+      for (const annotation of waiting)
+        if (!still.includes(annotation))
+          yield cited(annotation, before(index), behind.get(index) ?? 0);
+    }
 
     // One piece of what the model said, as the part it is.
     function* said(
@@ -947,16 +1047,21 @@ export const named = <Name extends string>(
           texts.set(index, (texts.get(index) ?? "") + piece.text);
           told.latest = index;
           yield { type: "text", text: piece.text };
+          yield* due(index);
         }
         if (Array.isArray(piece.annotations))
           for (const annotation of piece.annotations as Annotation[])
-            yield cited(annotation, before(index));
+            yield* citing(index, annotation);
         return;
       }
       // A file the model made is a file, with the rest of what Google said of
       // it in its details.
       if (isKind(piece.type)) {
         const { data, uri, mime_type, ...rest } = piece;
+        behind.set(
+          index,
+          (behind.get(index) ?? 0) + size(texts.get(index) ?? ""),
+        );
         texts.delete(index);
         const at =
           typeof data === "string"
@@ -978,6 +1083,7 @@ export const named = <Name extends string>(
       switch (event.event_type) {
         case "step.start": {
           const { step } = event;
+          began.add(event.index);
           if (step.type === "function_call") {
             // A call to a function is told as it is written: that it has
             // begun, then each piece of its input. The call itself is told
@@ -1008,6 +1114,9 @@ export const named = <Name extends string>(
           break;
         }
         case "step.delta": {
+          known(event.index, "a piece");
+          // Google sends a piece with nothing in it while one of its agents
+          // works. Nothing is made of one.
           const delta = event.delta as { type?: string } & Record<string, unknown>;
           const call = calling.get(event.index);
           const step = joining.get(event.index);
@@ -1035,14 +1144,16 @@ export const named = <Name extends string>(
             } else join(step, delta);
           } else if (delta.type === "text_annotation_delta") {
             // A source is told when Google tells of it, after the text
-            // yielded so far.
+            // yielded so far, or when its text has come, if that is later.
             const { annotations } = delta as Interactions.StepDelta.TextAnnotationDelta;
             for (const annotation of annotations ?? [])
-              yield cited(annotation, before(event.index));
+              yield* citing(event.index, annotation);
           } else yield* said(event.index, delta);
           break;
         }
         case "step.stop": {
+          known(event.index, "the end");
+          yield* due(event.index, true);
           const call = calling.get(event.index);
           const step = joining.get(event.index);
           calling.delete(event.index);
@@ -1071,6 +1182,8 @@ export const named = <Name extends string>(
             throw new Error(`${name}: the interaction failed`, {
               cause: event.interaction,
             });
+          // A citation still kept belongs to a step that never ended.
+          for (const index of [...held.keys()]) yield* due(index, true);
           yield ending(event.interaction);
           return;
         // Google sends a request it refuses this way where the stream has
@@ -1164,6 +1277,11 @@ export const params = own.params;
  *
  * It takes the stream's events and nothing else. So a caller who makes the
  * call, and reads the events on the way, reaches what is not passed on here.
+ *
+ * It reads a stream from its start. Google lets the stream of a run in the
+ * background be picked up after an event, which is always in the middle of a
+ * step, and such a stream is refused: join it to the events before it, and
+ * give `read` the two as one.
  */
 export const read = own.read;
 

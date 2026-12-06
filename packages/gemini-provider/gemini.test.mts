@@ -815,13 +815,31 @@ test("a request's settings for Google are sent as they are, and cannot replace w
   });
 });
 
+test("one of Google's agents is asked as a model is: its settings are sent as they are, with `agent` where a model's have `model`", () => {
+  // As Deep Research was asked on 2026-12-06. Google runs an agent only in
+  // the background, and has this agent's own settings in v1beta alone.
+  const research: GeminiSettings = {
+    api_version: "v1beta",
+    agent: "deep-research-preview-04-2026",
+    store: true,
+    background: true,
+    agent_config: { type: "deep-research", thinking_summaries: "auto" },
+  };
+  assert.deepEqual(asked({ system: [textPart("Be brief.")], messages: hi }, research), {
+    ...research,
+    input: [{ type: "user_input", content: [{ type: "text", text: "hi" }] }],
+    system_instruction: "Be brief.",
+    stream: true,
+  });
+});
+
 test("a request with no settings is refused here, and nothing is sent", async () => {
   const sent: any[] = [];
   const flash = gemini(client(sent, says("hi")));
   for (const settings of [undefined, null, "gemini-3.8-flash", ["gemini-3.8-flash"]])
     await assert.rejects(
       collect(flash({ messages: hi, settings } as never)),
-      /^Error: gemini: a request needs this provider's settings, in settings: a model at least$/,
+      /^Error: gemini: a request needs this provider's settings, in settings: a model or an agent at least$/,
     );
   assert.equal(sent.length, 0);
 });
@@ -879,6 +897,29 @@ test("usage: cached tokens are counted within the input, and thinking is added t
   assert.equal(none?.from === "model" && "usage" in none, false);
 });
 
+test("usage: what Google's tools gave the model to read is added to the input, so input and output added are Google's total", async () => {
+  // As Google counted three replies on 2026-12-06: a run of Deep Research,
+  // and a reply that ran code, with a key and on Vertex AI.
+  const counts = [
+    { total_tokens: 120586, total_input_tokens: 81363, total_cached_tokens: 10607, total_output_tokens: 5830, total_tool_use_tokens: 24059, total_thought_tokens: 9334 },
+    { total_tokens: 256, total_input_tokens: 61, total_cached_tokens: 0, total_output_tokens: 29, total_tool_use_tokens: 89, total_thought_tokens: 77 },
+    { total_tokens: 166, total_input_tokens: 17, total_output_tokens: 46, total_tool_use_tokens: 57, total_thought_tokens: 46 },
+  ];
+  const turns = [];
+  for (const counted of counts) {
+    const [turn] = await collect(
+      flashWith(client([], says("Lima", { usage: counted })))({ messages: hi }),
+    );
+    assert.ok(turn?.from === "model" && turn.usage);
+    assert.equal(turn.usage.input + turn.usage.output, counted.total_tokens);
+    turns.push(turn);
+  }
+  // The research read 81,363 tokens it was given and 24,059 its searches found.
+  assert.deepEqual(turns[0]?.usage, { input: 105422, output: 15164, cacheRead: 10607, reasoning: 9334 });
+  // Google's own counts are kept as they came.
+  assert.deepEqual((turns[0]?.details as { gemini: { usage: object } }).gemini.usage, counts[0]);
+});
+
 test("how a turn ends: each status is given its reason, and one this version does not know is 'unknown'", async () => {
   const ended = async (status: string) => {
     const [turn] = await collect(reading(events(...speaks(0, "1\n"), finish({ status }))));
@@ -934,6 +975,34 @@ test("an interaction that failed, an error in the stream, a step that failed and
     },
   };
   await assert.rejects(collect(flashWith(failing)({ messages: hi })), /Model 'x' not found\./);
+});
+
+test("a stream picked up part way is refused, whatever of a step comes first; joined to the events before it, it is read whole", async () => {
+  const refused = (what: string, index: number) =>
+    new RegExp(`^Error: gemini: ${what} of step ${index} came, and the step's beginning did not\\. A stream picked up part way has to be joined to the events before it, or asked for from its start$`);
+  // As Google sent a call's stream on 2026-12-06, picked up after the piece
+  // that held the call's input: the call's end, and the interaction's.
+  const [start, piece, stop] = calls(1, "call_1", "get_weather", '{"city":"Lima"}');
+  const rest = [stop!, finish({ status: "requires_action" })];
+  await assert.rejects(collect(reading(events(...rest))), refused("the end", 1));
+  // Picked up in the middle of a thought, of a call and of an answer.
+  for (const delta of [
+    { type: "thought_summary", content: { type: "text", text: "hmm" } },
+    { type: "thought_signature", signature: "sealed" },
+    { type: "arguments_delta", arguments: '"Lima"}' },
+    { type: "text", text: "Lima." },
+    { type: "text_annotation_delta", annotations: [] },
+    {},
+  ])
+    await assert.rejects(
+      collect(reading(events({ event_type: "step.delta", index: 0, delta }, finish()))),
+      refused("a piece", 0),
+    );
+  // The events before it and the rest, as one stream: the call is whole.
+  const [turn] = await collect(reading(events(...begun, ...thinks(0), start!, piece!, ...rest)));
+  assert.deepEqual(pendingToolCalls([turn!]), [
+    { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Lima" } },
+  ]);
 });
 
 test("abort: a signal given before the request sends nothing; one given as the reply streams makes the stream throw, though the SDK reads on", async () => {
@@ -1095,6 +1164,119 @@ test("a source told of once other parts have come after its text has no span: it
     ),
   );
   assert.deepEqual(close?.content.at(-1), { type: "source", span: 5, title: "a.test", url: "https://a.test", details: { gemini: citation } });
+});
+
+test("a citation told of before its text waits until that text has come; an agent's reply, as Google sent one", async () => {
+  // As Deep Research answered on 2026-12-06, made short: a thought with
+  // pieces that hold nothing, then the first of the answer, every citation at
+  // once, a picture, and the rest of the answer. Each citation points at a
+  // marker in the text, by its bytes in all of the step's text, on across the
+  // picture.
+  const first = "Field laid it in 1858 [cite: 1]. It failed — fast [cite: 2].\n\n";
+  const second = "Whitehouse's voltage burnt it out [cite: 3].\n";
+  const utf8 = (said: string) => new TextEncoder().encode(said).length;
+  const whole = first + second;
+  const at = (marker: string, url: string) => {
+    const start = utf8(whole.slice(0, whole.indexOf(marker)));
+    return { type: "url_citation", start_index: start, end_index: start + utf8(marker), url, title: "" };
+  };
+  const citations = [
+    at("[cite: 1]", "https://a.test"),
+    at("[cite: 2]", "https://b.test"),
+    at("[cite: 3]", "https://c.test"),
+    // One that points past all the text there ever is.
+    { type: "url_citation", start_index: 900, end_index: 909, url: "https://d.test", title: "" },
+  ];
+  const [turn] = await collect(
+    reading(
+      events(
+        ...begun,
+        ...step(
+          0,
+          { type: "thought" },
+          { type: "thought_summary", content: { type: "text", text: "Planning." } },
+          {},
+          {},
+        ),
+        ...step(
+          1,
+          { type: "model_output" },
+          { type: "text", text: first },
+          { type: "text_annotation_delta", annotations: citations },
+          { type: "image", mime_type: "image/png", data: "iVBORw0KGgo=" },
+          {},
+          { type: "text", text: second },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.ok(turn?.from === "model");
+  assert.deepEqual(
+    turn.content.map((part) =>
+      part.type === "source" ? `${part.url} ${part.span}` : part.type === "text" ? part.text : part.type,
+    ),
+    [
+      "reasoning",
+      "native",
+      first,
+      // Told of after their text: each reaches from its marker to the end of
+      // the text so far.
+      `https://a.test ${first.length - first.indexOf("[cite: 1]")}`,
+      `https://b.test ${first.length - first.indexOf("[cite: 2]")}`,
+      "file",
+      second,
+      // Told of before its text, and kept until that text came.
+      `https://c.test ${second.length - second.indexOf("[cite: 3]")}`,
+      // Its text never came: told at the step's end, with no span.
+      "https://d.test undefined",
+    ],
+  );
+  // The thought holds its one piece of summary, and nothing of the empty pieces.
+  assert.deepEqual(turn.content[1], {
+    type: "native",
+    provider: "gemini",
+    value: { type: "thought", summary: [{ type: "text", text: "Planning." }] },
+  });
+  // What each is said to support is in its own text, from its marker on.
+  const sources = turn.content.flatMap((part, index) => (part.type === "source" ? [index] : []));
+  assert.equal(supported(turn.content, sources[1]!), "[cite: 2].\n\n");
+  assert.equal(supported(turn.content, sources[2]!), "[cite: 3].\n");
+  // Google's own numbers are kept as they came.
+  assert.deepEqual((turn.content[sources[2]!] as { details: object }).details, { gemini: citations[2] });
+});
+
+test("a citation whose passage closes the text so far, with its end counted as the byte after, is told at the step's end with its span", async () => {
+  const citation = { type: "url_citation", start_index: 5, end_index: 8, url: "https://a.test", title: "a.test" };
+  const [turn] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text", text: "Lima [1]" },
+          { type: "text_annotation_delta", annotations: [citation] },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.deepEqual(turn?.content, [
+    { type: "text", text: "Lima [1]" },
+    { type: "source", span: 3, title: "a.test", url: "https://a.test", details: { gemini: citation } },
+  ]);
+  // A step that never ends still tells of it, before the turn's end.
+  const [open] = await collect(
+    reading(
+      events(
+        { event_type: "step.start", index: 0, step: { type: "model_output" } },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Lima [1]" } },
+        { event_type: "step.delta", index: 0, delta: { type: "text_annotation_delta", annotations: [citation] } },
+        finish(),
+      ),
+    ),
+  );
+  assert.deepEqual(open?.content, turn?.content);
 });
 
 test("a source of a file or a place has its name and link, and one with no place in the text has no span; text that came whole is told whole", async () => {
@@ -1307,7 +1489,7 @@ test("Google's client is taken as it is, for the Gemini API and for Vertex AI, a
   const mine: GeminiClient = {
     interactions: {
       create: async (body) => {
-        asked_.push(body.model);
+        asked_.push("model" in body ? body.model : undefined);
         return events(...speaks(0, "Lima"), finish());
       },
     },

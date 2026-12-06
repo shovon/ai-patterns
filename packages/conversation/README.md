@@ -831,6 +831,7 @@ For a real one:
 - A request may carry a `signal`. Hand it to whatever makes your call, so that a cancelled request makes your stream throw.
   - What makes your call may not stop for it every time. Then watch the signal yourself: once it is given, throw its reason before you yield again, and read no further.
 - When a request fails, throw. Yield an `end` only when your API says how the turn ended, and never to tidy up one that broke off.
+- Your API may let a stream be picked up part way. If what you need of something is said only where it begins, such as a call's id, refuse a stream that begins after that, and say what puts it right. Give nothing short of what it was.
 - Text, reasoning and tool input may be yielded in pieces. Every other part the library names is yielded whole.
 - A kind of part of your own may be yielded in pieces too. Export the rule that joins them beside your provider (see [A part of your own, in pieces](#a-part-of-your-own-in-pieces)).
 - To tell of a tool call as it is written, yield `tool_input` parts for it, one after another with nothing between them, and then the call itself directly after. The call is still yielded whole, and the pieces are yours to leave out.
@@ -842,6 +843,7 @@ For a real one:
   - Sending one back, put it on the text it supports as `supported` reads it, which may be more than one text part. Read that text from the turn, not from what you send: a part you leave out still ends it, and so does another provider's source.
   - Never join text parts to do it. What a part carries for you, such as a hint, stays on that part.
   - Your API may tell of a source only once more text has been written. Yield it then, with a `span` that reaches back to where its passage begins, and keep the passage's exact place in its `details`.
+  - Your API may tell of a source before its text is written. Keep it, and yield it once that text has been yielded.
   - Your API may count a passage's place in units of its own, such as bytes. Count the `span` as a string's `length` counts, and keep your API's own numbers in the `details`, as they came.
 - A file may carry your API's own settings for it, in its `settings` under your provider's name. Read them on a file in a message, not on one inside a tool result.
 - What else only your API understands sits in one of two fields, under your provider's name, and nowhere else. `settings` is for what is addressed to you, and `details` is for what you say. Put no field of your own beside the library's.
@@ -856,6 +858,7 @@ For a real one:
 - Close each turn with an `end` chunk. Besides the reason and usage, say the response's `id` and `model` if your API gives them, and put whatever else it says of the response in the end's `details`, under your provider's name. Keep it plain JSON, with nothing undefined in it, and leave the content out. `append` keeps all of it on the turn.
 - Say usage on an `end` only where your API said it. If your API tells it only when a setting asks, do not ask on the caller's behalf: show the setting.
   - `output` counts reasoning. Where your API counts it apart, add the two, and say the reasoning alone as `reasoning`.
+  - `input` counts all the model read. Where your API counts apart what its own tools gave the model, add the two.
 - If the form of API you speak is one that several vendors serve, give your provider no name of its own. Let it be made under the name of whoever serves the API, so that no vendor's hints and parts are taken for another's.
   - A reply from such a vendor may hold a field you do not know. Read nothing from it, and lose none of it: keep it in the end's `details`, as it came.
   - One name stands for one form. Your helper tells your own kept parts by the name on them, so a vendor reached through two forms wants two names. Say so where you show how a provider is made under a name.
