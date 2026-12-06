@@ -14,10 +14,12 @@ import { named as chatNamed } from "@ai-patterns/chat-completions-provider";
 import {
   cleaned,
   gemini,
+  joined,
   named,
   params,
   read,
   standIn,
+  type GeminiBreak,
   type GeminiClient,
   type GeminiEvent,
   type GeminiMessage,
@@ -1003,6 +1005,191 @@ test("a stream picked up part way is refused, whatever of a step comes first; jo
   assert.deepEqual(pendingToolCalls([turn!]), [
     { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Lima" } },
   ]);
+});
+
+// ── A stream picked up, joined ───────────────────────────────────────────────
+
+// A run Google keeps, as it sent one in the background on 2026-12-06: an id on
+// the interaction, and an event id on some pieces of a step and on nothing
+// else.
+const run: object[] = [
+  { event_type: "interaction.created", interaction: { object: "interaction", id: "v1_run", model: "gemini-3.8-flash" } },
+  { event_type: "interaction.status_update", status: "in_progress" },
+  { event_type: "step.start", index: 0, step: { type: "thought" } },
+  { event_type: "step.delta", index: 0, delta: { type: "thought_summary", content: { type: "text", text: "Which city" } } },
+  { event_type: "step.delta", index: 0, delta: { type: "thought_summary", content: { type: "text", text: "? Lima." } }, event_id: "e1" },
+  { event_type: "step.delta", index: 0, delta: { type: "thought_signature", signature: "sealed" }, event_id: "e2" },
+  { event_type: "step.stop", index: 0 },
+  { event_type: "step.start", index: 1, step: { type: "model_output" } },
+  { event_type: "step.delta", index: 1, delta: { type: "text", text: "Chec" } },
+  { event_type: "step.delta", index: 1, delta: { type: "text", text: "king." } },
+  { event_type: "step.stop", index: 1 },
+  { event_type: "step.start", index: 2, step: { type: "function_call", id: "call_1", name: "get_weather", arguments: {} } },
+  { event_type: "step.delta", index: 2, delta: { type: "arguments_delta", arguments: '{"city":' } },
+  { event_type: "step.delta", index: 2, delta: { type: "arguments_delta", arguments: '"Lima"}' }, event_id: "e3" },
+  { event_type: "step.stop", index: 2 },
+  { event_type: "interaction.status_update", status: "requires_action" },
+  finish({ id: "v1_run", status: "requires_action" }),
+];
+const plain = (event: object) => {
+  const { event_id, ...rest } = event as { event_id?: string };
+  void event_id;
+  return rest;
+};
+const isUpdate = (event: object) => (event as GeminiEvent).event_type === "interaction.status_update";
+// What Google sends when the run's stream is picked up after an event: every
+// event after it, with a status update where the first stream had none. Once
+// the run is over it puts no event ids on them.
+const again = (after: string | undefined, ids: boolean): object[] => [
+  { event_type: "interaction.status_update", status: "in_progress" },
+  ...run
+    .slice(after === undefined ? 0 : run.findIndex((event) => (event as { event_id?: string }).event_id === after) + 1)
+    .filter((event) => !isUpdate(event))
+    .map((event) => (ids ? event : plain(event))),
+];
+// A stream that breaks after some events: it throws, or ends without a word.
+const breaking = async function* (given: object[], after: number, thrown?: Error) {
+  for (const event of given.slice(0, after)) yield event as GeminiEvent;
+  if (thrown) throw thrown;
+};
+const all = async <T,>(stream: AsyncIterable<T>): Promise<T[]> => {
+  const list: T[] = [];
+  for await (const one of stream) list.push(one);
+  return list;
+};
+
+test("joined: a stream that breaks and the streams it is picked up with are one stream, wherever each breaks and however; read, it is what the whole stream gives", async () => {
+  const whole = run.filter((event) => !isUpdate(event)).map(plain);
+  const [turn] = await collect(reading(events(...run)));
+  assert.deepEqual(pendingToolCalls([turn!]), [
+    { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Lima" } },
+  ]);
+  const dropped = new Error("the connection dropped");
+  let legs = 0;
+  for (const ids of [false, true])
+    for (const thrown of [dropped, undefined])
+      // The first stream breaks after each of its events, and the one picked
+      // up breaks once more, after one event more than were sent again, or
+      // three more. The last is read to its end.
+      for (let first = 1; first < run.length; first++)
+        for (const more of [1, 3]) {
+          let picked = 0;
+          const stream = joined(breaking(run, first, thrown), async ({ id, after }) => {
+            assert.equal(id, "v1_run");
+            legs++;
+            picked++;
+            const rest = again(after, ids);
+            const sentAgain = run.slice(0, first).filter((event) => !isUpdate(event)).length - (whole.length - (rest.length - 1));
+            return picked === 1 ? breaking(rest, 1 + sentAgain + more, thrown) : events(...rest);
+          });
+          const given = await all(stream);
+          // Every event once, in order, and no status update.
+          assert.deepEqual(given.map(plain), whole);
+          assert.deepEqual(await collect(reading(events(...given))), [turn]);
+        }
+  assert.ok(legs > 100);
+  // A stream that never breaks is given as it is, its status updates aside.
+  let asked = 0;
+  const unbroken = await all(joined(events(...run), async () => (asked++, events())));
+  assert.deepEqual(unbroken, run.filter((event) => !isUpdate(event)));
+  assert.equal(asked, 0);
+});
+
+test("joined: the function that picks up is told where the stream broke and what it threw, and what it throws ends the stream", async () => {
+  const dropped = new Error("the connection dropped");
+  const told: GeminiBreak[] = [];
+  const picking = (broke: GeminiBreak) => {
+    told.push(broke);
+    return Promise.resolve(events(...again(broke.after, false)));
+  };
+  // Before any event had an id, after one that had, and without a word.
+  await all(joined(breaking(run, 3, dropped), picking));
+  await all(joined(breaking(run, 9, dropped), picking));
+  await all(joined(breaking(run, 9), picking));
+  assert.deepEqual(told, [
+    { id: "v1_run", error: dropped },
+    { id: "v1_run", after: "e2", error: dropped },
+    { id: "v1_run", after: "e2" },
+  ]);
+  assert.equal("error" in told[2]!, false);
+  // What it will not pick up from, it throws, and that is what the caller
+  // meets: here a second break.
+  let tries = 0;
+  const once = (broke: GeminiBreak) => {
+    if (++tries > 1) throw broke.error;
+    return Promise.resolve(breaking(again(broke.after, false), 2, new Error("dropped again")));
+  };
+  await assert.rejects(all(joined(breaking(run, 9, dropped), once)), /^Error: dropped again$/);
+  assert.equal(tries, 2);
+  // An interaction Google did not keep has no id, so nothing can be picked
+  // up: what the stream throws is thrown, and one that ends is left to
+  // `read`, which says so.
+  const unkept = [...begun, ...speaks(0, "Li", "ma.")];
+  let asked = 0;
+  const never = async () => (asked++, events());
+  await assert.rejects(all(joined(breaking(unkept, 4, dropped), never)), (error) => error === dropped);
+  await assert.rejects(
+    collect(reading(joined(breaking(unkept, 4), never))),
+    /^Error: gemini: the stream ended before the interaction did$/,
+  );
+  assert.equal(asked, 0);
+});
+
+test("joined: what Google sends again is held against what it sent before, and a stream that differs is refused", async () => {
+  const differs = /^Error: joined: what Google sent again is not what it sent before, so the stream picked up cannot be joined to the events before it\. Ask for the stream from its start, and read that$/;
+  // Broken after "Chec". Picked up, Google sends that text cut otherwise.
+  const recut = again("e2", false).map((event) =>
+    (event as { delta?: { text?: string } }).delta?.text === "Chec"
+      ? { event_type: "step.delta", index: 1, delta: { type: "text", text: "Che" } }
+      : event,
+  );
+  let asked = 0;
+  const given: object[] = [];
+  await assert.rejects(async () => {
+    for await (const event of joined(breaking(run, 9, new Error("dropped")), async () => (asked++, events(...recut))))
+      given.push(event);
+  }, differs);
+  // It gave what the first stream gave and nothing after, and asked once.
+  assert.deepEqual(given, run.slice(0, 9).filter((event) => !isUpdate(event)));
+  assert.equal(asked, 1);
+  // One event fewer sent again, or the end where an event was owed.
+  for (const short of [again("e2", false).filter((_, at) => at !== 2), [finish({ id: "v1_run" })]])
+    await assert.rejects(all(joined(breaking(run, 10), async () => events(...short))), differs);
+  // The same event with its keys in another order, or with an id it did not
+  // have before, is the same event.
+  const reordered = again("e2", true).map((event) => Object.fromEntries(Object.entries(event).reverse()));
+  const whole = await all(joined(breaking(run, 13), async () => events(...reordered)));
+  assert.deepEqual(whole.map(plain), run.filter((event) => !isUpdate(event)).map(plain));
+});
+
+test("joined: in a client of the caller's own, the provider reads a broken stream as one", async () => {
+  const dropped = new Error("the connection dropped");
+  const got: unknown[] = [];
+  // Google's client, as far as it is used: the stream breaks after the call
+  // has begun, and is picked up with `get`.
+  const ai = {
+    interactions: {
+      create: async () => breaking(run, 13, dropped),
+      get: async (id: string, query: { stream: true; last_event_id?: string }) => {
+        got.push([id, query]);
+        return events(...again(query.last_event_id, false));
+      },
+    },
+  };
+  const kept: GeminiClient = {
+    interactions: {
+      create: async () =>
+        joined(await ai.interactions.create(), ({ id, after }) =>
+          ai.interactions.get(id, { stream: true, last_event_id: after }),
+        ),
+    },
+  };
+  const [turn] = await collect(gemini(kept)({ messages: hi, settings: { model: "gemini-3.8-flash", background: true, store: true } }));
+  assert.deepEqual(got, [["v1_run", { stream: true, last_event_id: "e2" }]]);
+  assert.deepEqual(pendingToolCalls([turn!]), [
+    { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Lima" } },
+  ]);
+  assert.deepEqual([turn], await collect(reading(events(...run))));
 });
 
 test("abort: a signal given before the request sends nothing; one given as the reply streams makes the stream throw, though the SDK reads on", async () => {

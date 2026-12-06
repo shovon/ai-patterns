@@ -360,7 +360,7 @@ const size = (text: string): number => {
 };
 
 // Text parts mean the same as their texts joined, with nothing between them.
-const joined = (content: readonly (TextPart | FilePart)[]) =>
+const words = (content: readonly (TextPart | FilePart)[]) =>
   content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
 // What each status an interaction closes with means for the turn. A status
@@ -548,7 +548,7 @@ export const named = <Name extends string>(
   const gave = (
     content: readonly (TextPart | FilePart)[],
   ): Interactions.FunctionResultStep["result"] => {
-    if (content.every((part) => part.type === "text")) return joined(content);
+    if (content.every((part) => part.type === "text")) return words(content);
     return content.map((part) => {
       switch (part.type) {
         case "text":
@@ -1313,3 +1313,133 @@ export const gemini = own.provider;
  * none of it is given back as it is, and cleaned twice is cleaned once.
  */
 export const cleaned = own.cleaned;
+
+/**
+ * Where a stream broke, as `joined` hands it to the function that picks the
+ * stream up: the interaction's id, the id of the last event that had one, and
+ * what the stream threw. A stream that ended without a word has no `error`,
+ * and one that broke before any event had an id has no `after`.
+ */
+export type GeminiBreak = {
+  readonly id: string;
+  readonly after?: string;
+  readonly error?: unknown;
+};
+
+// Whether two values are the same plain data, in whatever order their keys
+// came.
+const alike = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((one, at) => alike(one, b[at]))
+    );
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => key in b && alike(a[key], b[key]))
+  );
+};
+
+// An event without its id. Google puts an id on other events when it sends a
+// stream again than it did the first time.
+const bare = (event: GeminiEvent): Record<string, unknown> => {
+  const { event_id, ...rest } = event as GeminiEvent & { event_id?: string };
+  void event_id;
+  return rest;
+};
+
+/**
+ * A stream of Google's events and the streams it is picked up with, as one
+ * stream with no break in it. `read` refuses a stream picked up part way,
+ * since it begins in the middle of a step. This is what puts that right, for
+ * a caller who wants it, in a client of their own:
+ *
+ *     const kept: GeminiClient = {
+ *       interactions: {
+ *         create: async (body, options) =>
+ *           joined(await ai.interactions.create(body, options), ({ id, after }) =>
+ *             ai.interactions.get(id, { stream: true, last_event_id: after }, options),
+ *           ),
+ *       },
+ *     };
+ *
+ * A stream breaks when it throws, or ends before `interaction.completed`.
+ * `pickUp` is then asked for the rest, and told where the stream broke. What
+ * it will not pick up from, it throws: that ends the joined stream with what
+ * it threw. It is asked for as long as the stream breaks, so a limit on that
+ * is its own to keep.
+ *
+ * - Read with `read`, the joined stream gives what the stream would have
+ *   given had it never broken. Nothing is given twice.
+ * - Google sends again every event after the one named. Each is held against
+ *   the event given before, and left out. If one differs, the stream throws,
+ *   and gives nothing it cannot vouch for.
+ * - Google's status updates are left out. It does not send them again in the
+ *   same places, and `read` makes nothing of them.
+ * - A stream with no interaction id is given as it is: Google has kept
+ *   nothing to pick up, so what it throws is thrown.
+ *
+ * It keeps the events given since the last one that had an id, for as long
+ * as the one stream is read, and nothing after.
+ */
+export const joined = async function* (
+  first: GeminiStream,
+  pickUp: (broke: GeminiBreak) => PromiseLike<GeminiStream>,
+): GeminiStream {
+  let stream = first;
+  let id: string | undefined;
+  let last: string | undefined;
+  // The events given since the last one that had an id. Picked up after that
+  // id, Google sends them again.
+  let given: GeminiEvent[] = [];
+  // How many of them Google is still to send again.
+  let owed = 0;
+  for (;;) {
+    let broke: { error?: unknown } = {};
+    let other = false;
+    try {
+      for await (const event of stream) {
+        if (event.event_type === "interaction.status_update") continue;
+        if (owed > 0) {
+          const before = given[given.length - owed];
+          if (!before || !alike(bare(event), bare(before))) {
+            other = true;
+            break;
+          }
+          owed -= 1;
+          // Sent again, an event may have an id it did not have before.
+          if (event.event_id) {
+            last = event.event_id;
+            given = given.slice(given.length - owed);
+          }
+          continue;
+        }
+        if (event.event_type === "interaction.created" && event.interaction.id)
+          id = event.interaction.id;
+        if (event.event_id) {
+          last = event.event_id;
+          given = [];
+        } else given.push(event);
+        yield event;
+        if (event.event_type === "interaction.completed") return;
+      }
+    } catch (error) {
+      broke = { error };
+    }
+    if (other)
+      throw new Error(
+        "joined: what Google sent again is not what it sent before, so the stream picked up cannot be joined to the events before it. Ask for the stream from its start, and read that",
+      );
+    if (!id) {
+      if ("error" in broke) throw broke.error;
+      return;
+    }
+    owed = given.length;
+    stream = await pickUp({ id, ...(last !== undefined && { after: last }), ...broke });
+  }
+};
