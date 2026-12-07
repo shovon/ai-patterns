@@ -220,7 +220,7 @@ Where an answer cites what a search found, each citation is a `source` part.
 - Google tells of the citations once the text is written. Each source is yielded then, after the text so far.
 - Its `span` reaches from where the passage begins to the end of the text yielded so far. So a source told of after its text takes in what was written after its passage.
 - **A citation Google tells of before its text is yielded where its passage ends, and the text is cut there.** One of Google's agents told of every citation in its answer at once, part of the way through it. Each of those sources follows its passage and nothing more, so its `span` is the passage. The text parts joined are the text Google sent. In one run 85 of 271 citations were told that way, and the text after them came cut at each of their passages, with the sources between.
-- **No source is put inside the passage of a citation that is still to come.** A source supports the text directly before it, back to the first part that is not text, so one put there would cut that passage short. A citation whose passage ends there waits for the other passage's end, and its `span` takes in what was written between. No reply seen had passages that overlap.
+- **No source is put inside the passage of a citation that is still to come.** A source supports the text directly before it, back to the first part that is not text, so one put there would cut that passage short. A citation whose passage ends there waits for the other passage's end, and its `span` takes in what was written between. No reply seen had passages still to come that overlap.
 - A citation whose text never comes is yielded when its step ends, with no `span`.
 - Its `details`, under the name `gemini`, hold the annotation as Google gave it, with where the passage begins and ends.
 - **Google counts that place in bytes of UTF-8**, and `end_index` is the byte after the passage. A passage Google's search cites stops before its sentence's closing mark. An accented letter is two bytes and most emoji four, where a string's `length` counts them as one and two. The `span` is counted as a string's `length` counts.
@@ -228,6 +228,37 @@ Where an answer cites what a search found, each citation is a `source` part.
 - A citation of a file has the file's name as its `title`, and one of a place the place's name.
 - **On Vertex AI a search's sources came with no `span`.** There Google wrote the text, then the search's own steps, and told of the citations only after them. A source supports the text directly before it, and by then that text was behind other parts. So each source there follows the search's parts, `supported` gives nothing for it, and where its passage sits is in its `details` alone.
 - No source is sent back: the text goes back to Google as plain words.
+
+### A citation told again and again
+
+- **A model can cite with no tool asked for.** It was seen once, in a long table of squares, it seems because the text was like something published. Those citations had a link and no title. Google gives nothing to tell them from a search's.
+- **Google tells such a citation again as its passage grows.** In that reply one page was cited 4 times and another 27, each time from the same beginning to a later end, after nearly every piece of text.
+- **Each telling is a source.** Google keeps all 31 in the finished interaction, and the provider gives all 31.
+- **A source told after another, whose passage begins before that one, supports only the text since it.** The earlier source stands inside its passage, and `supported` reads back to the first part that is not text. Its `span` still reaches to where the passage begins, and its `details` hold the place as Google said it.
+- **In that reply it was so for 30 of the 31 sources.** It was so for no source of a search or of an agent.
+
+A few lines of your own keep the last telling of each:
+
+```ts
+import { isSource, type Part } from "@ai-patterns/conversation";
+
+// What Google said of a citation that tells it from another: its link, and
+// where its passage begins.
+const place = (part: Part) => {
+  const said = part.details?.gemini as { url?: string; start_index?: number } | undefined;
+  return `${said?.url} ${said?.start_index}`;
+};
+
+// A turn's parts with the last telling of each citation, and none before it.
+const lastOfEach = (content: readonly Part[]) =>
+  content.filter(
+    (part, at) =>
+      !isSource(part) ||
+      !content.slice(at + 1).some((later) => isSource(later) && place(later) === place(part)),
+  );
+```
+
+Each source left then supports its passage, and what was written after it up to the telling. Where two passages overlap, the later source still stops at the earlier one. In that reply the two did.
 
 ## How a turn ends
 
@@ -457,6 +488,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A picture as its bytes, with a `resolution` said. A tool result that holds a picture, and one marked as an error. Both.
 - Google Search, with its citations, and that history sent back with the search's steps joined from their pieces. Both. On Vertex AI the sources had no `span`.
 - Two more searches, with a key, whose passages end at no full stop: a citation's `end_index` is the byte after its passage.
+- A citation with no tool asked for, told again as its passage grew: 31 tellings of two passages in one reply, and the same 31 in the interaction as Google keeps it.
 - Code execution, and that history sent back. Both.
 - A picture drawn by `gemini-3.1-flash-image`, and its turn sent back to it.
 - One Gemini model's turn given to another, with its thoughts and without, between four models.

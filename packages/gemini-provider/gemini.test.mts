@@ -34,6 +34,7 @@ import {
   collect,
   file,
   isSource,
+  isText,
   pendingToolCalls,
   supported,
   text,
@@ -43,6 +44,7 @@ import {
   user,
   type End,
   type NativePart,
+  type Part,
   type PortableMessage,
   type ToolCall,
   type ToolSpec,
@@ -1864,6 +1866,76 @@ test("no source is put inside a waiting citation's passage: one that ends there 
     ),
   );
   assert.deepEqual(shown(filed?.content ?? []), ["abcdef", "https://a.test 6", "file", "ghijkl", "https://b.test undefined"]);
+});
+
+test("a citation told again as its passage grows is a source each time; a later one supports only the text since the one before, and lines of the caller's own keep the last of each", async () => {
+  const cite = (start_index: number, end_index: number, url: string) => ({ type: "url_citation", start_index, end_index, url });
+  const shown = (content: readonly Part[]) =>
+    content.map((part) => {
+      const one = part as { type: string; text?: string; url?: string; span?: number };
+      return one.type === "source" ? `${one.url} ${one.span}` : one.type === "text" ? one.text : one.type;
+    });
+  // As Google sent it once, with no tool asked for: after each piece of
+  // text the same citation again, from the same beginning to a later end.
+  // Then another, whose passage begins inside the first's.
+  const [turn] = await collect(
+    reading(
+      events(
+        ...step(
+          0,
+          { type: "model_output" },
+          { type: "text", text: "0123456789" },
+          { type: "text_annotation_delta", annotations: [cite(2, 8, "https://a.test")] },
+          { type: "text", text: "abcde" },
+          { type: "text_annotation_delta", annotations: [cite(2, 14, "https://a.test")] },
+          { type: "text", text: "fghij" },
+          { type: "text_annotation_delta", annotations: [cite(12, 19, "https://b.test")] },
+          { type: "text", text: " rest" },
+        ),
+        finish(),
+      ),
+    ),
+  );
+  assert.ok(turn?.from === "model");
+  // Every telling is a source, as Google keeps every one.
+  assert.deepEqual(shown(turn.content), [
+    "0123456789",
+    "https://a.test 8",
+    "abcde",
+    "https://a.test 13",
+    "fghij",
+    "https://b.test 8",
+    " rest",
+  ]);
+  // The first supports its passage, and what came after it up to the telling.
+  assert.equal(supported(turn.content, 1), "23456789");
+  // The second reaches back to the same beginning, and the first stands in
+  // its way: it supports the text since. The place Google said is kept.
+  assert.equal(supported(turn.content, 3), "abcde");
+  assert.deepEqual(turn.content[3]?.details, { gemini: cite(2, 14, "https://a.test") });
+  assert.equal(supported(turn.content, 5), "fghij");
+
+  // The README's lines: the last telling of each citation, and none before.
+  const place = (part: Part) => {
+    const said = part.details?.gemini as { url?: string; start_index?: number } | undefined;
+    return `${said?.url} ${said?.start_index}`;
+  };
+  const lastOfEach = (content: readonly Part[]) =>
+    content.filter(
+      (part, at) =>
+        !isSource(part) ||
+        !content.slice(at + 1).some((later) => isSource(later) && place(later) === place(part)),
+    );
+  const kept = lastOfEach(turn.content);
+  assert.deepEqual(shown(kept), ["0123456789", "abcde", "https://a.test 13", "fghij", "https://b.test 8", " rest"]);
+  // The one left supports its whole passage, and the byte after it.
+  assert.equal(supported(kept, 2), "23456789abcde");
+  // Two passages that overlap: the later source still stops at the earlier.
+  assert.equal(supported(kept, 4), "fghij");
+  // The text is what Google sent, with or without them.
+  const words = (content: readonly Part[]) => content.flatMap((part) => (isText(part) ? [part.text] : [])).join("");
+  assert.equal(words(turn.content), "0123456789abcdefghij rest");
+  assert.equal(words(kept), "0123456789abcdefghij rest");
 });
 
 test("a source of a file or a place has its name and link, and one with no place in the text has no span; text that came whole is told whole", async () => {
