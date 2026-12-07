@@ -18,6 +18,7 @@ import {
   named,
   params,
   read,
+  resumed,
   standIn,
   type GeminiBreak,
   type GeminiClient,
@@ -1434,6 +1435,138 @@ test("joined: a reply written across several requests is given on whole, and a s
     (error) => error === dropped,
   );
   assert.deepEqual(told, [{ id: "v1_second", error: dropped }]);
+});
+
+test("resumed: a request that ends on a paused turn is changed so that Google carries it on; any other is given back as it is", async () => {
+  const { one, two } = across();
+  const long = { model: "gemini-4-hydrogen", generation_config: { max_output_tokens: 130_000 } } satisfies GeminiSettings;
+  const asked = [user(textPart("Write the table."))];
+  // A stream that ends after the first request: one paused turn.
+  const [paused] = await collect(reading(events(...one)));
+  assert.ok(paused?.from === "model" && paused.end === "pause");
+
+  // Where Google kept the interaction: the token and the turn's id in the
+  // settings, and no message. As it was sent on 2026-12-07, and taken.
+  const request = { messages: [...asked, paused], settings: long };
+  const kept = resumed(request);
+  assert.deepEqual(kept.messages, []);
+  assert.deepEqual(kept.settings, { ...long, continuation_token: "token-1", previous_interaction_id: "v1_first" });
+  const body = params(kept);
+  assert.deepEqual(body.input, []);
+  assert.equal(body.continuation_token, "token-1");
+  assert.equal(body.previous_interaction_id, "v1_first");
+  // The request it was given is as it was, and resumed twice is resumed once.
+  assert.deepEqual(request, { messages: [...asked, paused], settings: long });
+  assert.equal(resumed(kept), kept);
+  // An id the caller's settings held gives way to the paused turn's.
+  assert.equal(
+    resumed({ messages: [...asked, paused], settings: { ...long, previous_interaction_id: "v1_earlier" } }).settings.previous_interaction_id,
+    "v1_first",
+  );
+  // What else the request holds goes with it.
+  const tools = [weather];
+  const system = [textPart("Be exact.")];
+  const whole = resumed({ system, messages: [...asked, paused], tools, settings: long });
+  assert.equal(whole.system, system);
+  assert.equal(whole.tools, tools);
+
+  // Where Google did not keep it: the token, and the messages before the
+  // paused turns, which are what the first request was given. From the
+  // SDK's own notes, and not tried.
+  const unkept = { ...long, store: false } satisfies GeminiSettings;
+  const stateless = resumed({ messages: [...asked, paused], settings: unkept });
+  assert.deepEqual(stateless.messages, asked);
+  assert.deepEqual(stateless.settings, { ...unkept, continuation_token: "token-1" });
+  // A turn with no id was not kept, whatever the settings say.
+  const [unnamed] = await collect(reading(events(...one.slice(0, -1), finish({ status: "requires_continuation", continuation_token: "token-1" }))));
+  assert.ok(unnamed?.from === "model" && unnamed.id === undefined);
+  assert.deepEqual(resumed({ messages: [...asked, unnamed], settings: long }).messages, asked);
+  // Two paused turns at the end are one reply: the last one's token, and
+  // the messages before both.
+  const [again] = await collect(reading(events(...two.slice(0, -1), finish({ id: "v1_second", status: "requires_continuation", continuation_token: "token-2" }))));
+  assert.ok(again?.from === "model" && again.end === "pause");
+  const twice = resumed({ messages: [...asked, paused, again], settings: unkept });
+  assert.deepEqual(twice.messages, asked);
+  assert.deepEqual(twice.settings, { ...unkept, continuation_token: "token-2" });
+  assert.deepEqual(resumed({ messages: [...asked, paused, again], settings: long }).settings, {
+    ...long,
+    continuation_token: "token-2",
+    previous_interaction_id: "v1_second",
+  });
+
+  // Any other request is given back as it is.
+  const [first, last] = await collect(reading(events(...one, ...two)));
+  assert.ok(first && last);
+  for (const messages of [
+    asked,
+    // A reply that was carried on: its last turn is not paused.
+    [...asked, first, last],
+    [...asked, first, last, user(textPart("And then?"))],
+    // A paused turn that holds no token, and another provider's.
+    [...asked, { from: "model" as const, content: [textPart("so far")], end: "pause" as const }],
+    [...asked, { from: "model" as const, content: [textPart("so far")], end: "pause" as const, details: { anthropic: { stop_reason: "pause_turn" } } }],
+  ]) {
+    const given = { messages, settings: long };
+    assert.equal(resumed(given), given);
+  }
+  // Under another name, a turn is the provider's own by that name.
+  const other = named("other");
+  const [theirs] = await collect(other.read(events(...one)) as AsyncIterable<GeminiOut<"other"> | End>);
+  assert.ok(theirs?.from === "model");
+  assert.deepEqual(other.resumed({ messages: [...asked, theirs], settings: long }).messages, []);
+  const mine = { messages: [...asked, theirs], settings: long };
+  assert.equal(resumed(mine as never), mine);
+});
+
+test("resumed, put before the provider: a loop that sends a paused turn back as it is has the reply carried on", async () => {
+  const { one, two } = across();
+  const long = { model: "gemini-4-hydrogen", generation_config: { max_output_tokens: 130_000 } } satisfies GeminiSettings;
+  // A client that makes one request for each call, as the SDK does where it
+  // is told not to carry on by itself.
+  const sent: Record<string, unknown>[] = [];
+  const replies = [one, two];
+  const flash = gemini({
+    interactions: {
+      create: async (body) => {
+        sent.push(body as Record<string, unknown>);
+        return events(...(replies.shift() ?? []));
+      },
+    },
+  });
+  // The README's lines.
+  const whole = (request: GeminiRequest) => flash(resumed(request));
+  const messages: GeminiMessage[] = [user(textPart("Write the table."))];
+  for (;;) {
+    messages.push(...(await collect(whole({ messages, settings: long }))));
+    const last = messages.at(-1);
+    if (last?.from === "model" && last.end === "pause") continue;
+    break;
+  }
+  // Two requests: the first as it was asked, the second with the token and
+  // the id, and no input.
+  assert.equal(sent.length, 2);
+  assert.equal((sent[0]?.input as unknown[]).length, 1);
+  assert.equal(sent[0]?.continuation_token, undefined);
+  assert.deepEqual(sent[1]?.input, []);
+  assert.equal(sent[1]?.continuation_token, "token-1");
+  assert.equal(sent[1]?.previous_interaction_id, "v1_first");
+  // The history holds the paused turn and the one that carried it on, and
+  // the answer is read across them.
+  assert.deepEqual(messages.map((message) => (message.from === "model" ? message.end : message.from)), ["user", "pause", "stop"]);
+  assert.equal(
+    messages.flatMap((message) => (message.from === "model" ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])) : [])).join(""),
+    "4314 squared is 18610596\n4315 squared is 18619225\n4316 squared is 18627856\n",
+  );
+
+  // Without it, the loop's second request sends the paused turn back, and no
+  // token: that is not carried on at Google.
+  const plain: Record<string, unknown>[] = [];
+  const bare = gemini({ interactions: { create: async (body) => (plain.push(body as Record<string, unknown>), events(...across().one)) } });
+  const [paused] = await collect(bare({ messages: [user(textPart("Write the table."))], settings: long }));
+  assert.ok(paused);
+  await collect(bare({ messages: [user(textPart("Write the table.")), paused], settings: long }));
+  assert.equal((plain[1]?.input as unknown[]).length, 3);
+  assert.equal(plain[1]?.continuation_token, undefined);
 });
 
 test("abort: a signal given before the request sends nothing; one given as the reply streams makes the stream throw, though the SDK reads on", async () => {
