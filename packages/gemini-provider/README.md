@@ -299,9 +299,55 @@ const turns = await collect(flash({ messages, settings: long }));
 - **`joined` gives such a stream on whole.** A request that closes as `requires_continuation` does not end it.
 - **It was seen once, on 2026-12-07:** a reply of 130,000 tokens on `gemini-4-hydrogen`, in two requests. The first wrote 102,116 characters and stopped at "4315 squared is". The second began " 18619225" eighteen seconds on, and its text came in 13 pieces some 14 seconds apart, where the first's had come in 2,637.
 - **The turns go back to Google as they are.** Those two were sent as a history with a next question after them, and no question between them. Google took it, and the model answered from both: asked for the line the first request had broken off, it gave "4315 squared is 18619225". No token goes along, since nothing in a `details` is sent.
-- **A turn that ends as `pause` with none after it is not carried on by sending the history back.** That is so where the SDK was told not to make the next request, or where that request failed. Google carries on from a token, which is in the turn's `details`, at `turn.details?.gemini?.continuation_token`. Its page says to give it back as `continuation_token`, which goes in `settings`. That has not been tried here.
+- **A turn that ends as `pause` with none after it is not carried on by sending the history back.** Google carries on from a token: see [A paused turn with none after it](#a-paused-turn-with-none-after-it).
 - **The token is large:** 201,344 characters after the first request, and 347,316 after the second. A `details` holds what Google sent, so the token is in a history you store, unless you take it out.
-- **In the background Google makes the further requests itself,** its page says, and the SDK makes none. That has not been tried here either.
+- **In the background Google makes the further requests itself,** its page says, and the SDK makes none. That has not been tried here.
+
+### A paused turn with none after it
+
+A stream ends on a paused turn where the SDK was told not to make the next request, which a client of your own can do:
+
+```ts
+const flash = gemini({
+  interactions: {
+    create: (body, options) => ai.interactions.create({ ...body, automatic_continuation: false }, options),
+  },
+});
+```
+
+The core says of a paused turn to send the history back. At Google that does not carry it on. Google carries on from the token in the turn's `details`, and wants the paused turn left out of what is sent. `resumed` changes a request to that:
+
+```ts
+import { resumed } from "@ai-patterns/gemini-provider";
+
+const turns = await collect(flash({ messages, settings: long }));
+// One turn, which ends as "pause".
+const more = await collect(flash(resumed({ messages: [...messages, ...turns], settings: long })));
+// The turn that carries it on. The history is then [...messages, ...turns, ...more].
+```
+
+What `resumed` does, where the request's messages end on a paused turn of Google's that holds a token:
+
+- **The token goes in `settings`,** as `continuation_token`.
+- **Where Google kept the interaction, the turn's id goes there too,** as `previous_interaction_id`, and no message is sent. Google holds what the reply was written to. That is so unless the request says `store: false`.
+- **Where it did not, the messages before the paused turns are sent:** what the first request was given.
+- **The request is otherwise as it was:** its `system`, its tools and the rest of its `settings` go again.
+- **Any other request is given back as it is,** and so is one resumed already. The provider does none of this itself.
+
+So it can stand before the provider for every request:
+
+```ts
+const whole = (request: GeminiRequest) => flash(resumed(request));
+```
+
+`whole` is a provider, and goes wherever `flash` went. A loop that sends a paused turn back as it is, as the agent's loop does, then has the reply carried on. Without it such a loop sends Google a history that ends on the model's own turn, with no token. What Google makes of that has not been tried.
+
+- **It was tried once, on 2026-12-07,** on the paused turn of the reply above, which Google had kept. The request was made by hand then, and is the one `resumed` makes of that turn. Google took it, and the text carried on from where the paused turn broke off: " 18619225", character for character what the SDK's own second request had written.
+- **`max_output_tokens` is counted across the requests.** That request said 70,000 where the first had said 130,000, and Google wrote 4,464 tokens more: 70,000 less the first request's 65,536. So a resumed request can say a limit of its own, in its `settings`.
+- **A token is not spent by use.** The SDK had carried on from that one already, and Google took it again.
+- **Where Google did not keep the interaction, it has not been tried.** What `resumed` sends there is what the SDK's own notes say to send.
+- **Where a request of the SDK's own fails after the first, the stream throws the SDK's error,** which holds a token of its own. That has not been tried.
+- A provider made by `named` has its own, as `named("other").resumed`.
 
 ## Cancelling
 
@@ -453,7 +499,7 @@ const vendor = named("some-vendor");
 const model = vendor.provider(client);
 ```
 
-- `named(name)` gives `params`, `read`, `provider` and `cleaned`. `named("gemini")` gives what this package exports.
+- `named(name)` gives `params`, `read`, `provider`, `cleaned` and `resumed`. `named("gemini")` gives what this package exports.
 - The name is on every `native` part the provider yields, and it is the one entry the provider reads in a `settings` and writes in a `details`.
 - One name stands for one form of API.
 
@@ -496,7 +542,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
 - **An agent of Google's:** five runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. One of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke. And one of 73 minutes, with 337 searches and 271 sources, read through `joined` by three readers, one of them across two cuts that Google made.
-- **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider.
+- **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider. Its paused turn was carried on once, with the request `resumed` makes of it.
 - **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
   - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
@@ -506,7 +552,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 Not tried:
 
 - A turn that ends as `budget_exceeded`, `failed` or `cancelled`. Each is read from its name.
-- Of a reply longer than one request: a paused turn carried on with its token, and one in the background.
+- Of a reply longer than one request: a paused turn carried on where Google did not keep the interaction, a paused turn sent back as it is, and one in the background.
 - A refusal, and a reply stopped by a safety setting.
 - An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider. It worked with the SDK alone on 2026-12-05.
 - URL context, file search, Maps, retrieval, the computer and an MCP server.

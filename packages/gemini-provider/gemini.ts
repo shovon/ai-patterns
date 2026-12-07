@@ -458,8 +458,8 @@ const join = (
 /**
  * The provider for an API that takes and gives what Google's Interactions API
  * does, under the name of whoever serves it: `params`, `read`, what makes a
- * provider from a client, and `cleaned`. `named("gemini")` gives this
- * package's own.
+ * provider from a client, `cleaned` and `resumed`. `named("gemini")` gives
+ * this package's own.
  *
  * The name is all that differs. It is on every native part the provider
  * yields, and it is the one entry the provider reads in a `settings` and
@@ -488,6 +488,12 @@ export const named = <Name extends string>(
    * before a call that has none. The provider does none of it.
    */
   cleaned: <M extends AnyMessage>(messages: readonly M[]) => readonly M[];
+  /**
+   * A request changed so that the vendor carries on a turn it paused, for a
+   * caller who asks: the paused turn's token put in the settings, and the
+   * messages it carries on from left out. The provider does none of it.
+   */
+  resumed: <R extends GeminiRequest<Name>>(request: R) => R;
 } => {
   // An entry under this provider's name. A key that is computed is typed as
   // any string, so that it is this one name is said here, once.
@@ -948,6 +954,59 @@ export const named = <Name extends string>(
     return kept.every((m, i) => m === messages[i]) ? messages : kept;
   };
 
+  /**
+   * A request changed so that Google carries on a turn it paused. The
+   * provider does none of this itself: it sends what it is given. Put this
+   * before the provider where you want it:
+   *
+   *     flash(resumed(request))
+   *
+   * Google writes a long reply across several requests, and closes each but
+   * the last as a turn that ends `pause`. It carries on from a token, which
+   * is in that turn's `details`, and not from the turn sent back. So where
+   * the request's messages end on a paused turn of this provider's that
+   * holds a token:
+   *
+   * - The token is put in the settings, as `continuation_token`.
+   * - Where Google kept the interaction, the turn's id is put there too, as
+   *   `previous_interaction_id`, and no message is sent: Google holds what
+   *   the reply was written to.
+   * - Where it did not, `store: false`, the messages before the paused turns
+   *   are sent: what the first request was given.
+   *
+   * What comes back follows the paused turn in the history, which this does
+   * not change. Any other request is given back as it is, and so is one
+   * resumed already.
+   */
+  const resumed = <R extends GeminiRequest<Name>>(request: R): R => {
+    const messages: readonly AnyMessage[] = request.messages;
+    const paused = (message: AnyMessage | undefined) =>
+      message?.from === "model" && message.end === "pause";
+    const last = messages.at(-1);
+    if (!paused(last)) return request;
+    const said = entry(last?.details);
+    const token = said?.continuation_token;
+    if (typeof token !== "string" || token === "") return request;
+    // Google gives an id only where it kept the interaction, and a request
+    // that says `store: false` is not kept.
+    const id = said?.id;
+    const settings: Record<string, unknown> = settingsOf(request.settings);
+    const kept = typeof id === "string" && id !== "" && settings.store !== false;
+    // The reply under way is every paused turn at the end. What it was
+    // written to is what stands before them.
+    let first = messages.length - 1;
+    while (paused(messages[first - 1])) first--;
+    return {
+      ...request,
+      messages: kept ? [] : request.messages.slice(0, first),
+      settings: {
+        ...settings,
+        continuation_token: token,
+        ...(kept && { previous_interaction_id: id }),
+      },
+    };
+  };
+
   // The second half: the library's parts, read from the SDK's stream.
   const read = async function* (
     stream: GeminiStream,
@@ -1326,7 +1385,7 @@ export const named = <Name extends string>(
       );
     };
 
-  return { params, read, provider, cleaned };
+  return { params, read, provider, cleaned, resumed };
 };
 
 // ── Under Google's own name ─────────────────────────────────────────────────
@@ -1388,6 +1447,29 @@ export const gemini = own.provider;
  * none of it is given back as it is, and cleaned twice is cleaned once.
  */
 export const cleaned = own.cleaned;
+
+/**
+ * A request changed so that Google carries on a turn it paused. The provider
+ * sends the request it is given, and a paused turn sent back as it is does
+ * not carry on at Google. This is the change, for a caller who wants it, put
+ * before the provider with a closure:
+ *
+ *     const whole = (request: GeminiRequest) => flash(resumed(request));
+ *
+ * Where the request's messages end on a paused turn of Google's that holds a
+ * token:
+ *
+ * - The token is put in the settings, as `continuation_token`.
+ * - Where Google kept the interaction, the turn's id is put there too, as
+ *   `previous_interaction_id`, and no message is sent.
+ * - Where it did not, `store: false`, the messages before the paused turns
+ *   are sent: what the first request was given.
+ *
+ * What comes back follows the paused turn in the history. It gives back a
+ * copy and leaves the request as it was. Any other request is given back as
+ * it is, and so is one resumed already.
+ */
+export const resumed = own.resumed;
 
 /**
  * Where a stream broke, as `joined` hands it to the function that picks the
