@@ -1442,6 +1442,8 @@ const bare = (event: GeminiEvent): Record<string, unknown> => {
  *   same places, and `read` makes nothing of them.
  * - A stream with no interaction id is given as it is: Google has kept
  *   nothing to pick up, so what it throws is thrown.
+ * - An `error` event is given on, and the joined stream ends with it. It is
+ *   no break, so `pickUp` is not asked, and `read` throws for the event.
  *
  * It keeps the events given since the last one that had an id, for as long
  * as the one stream is read, and nothing after.
@@ -1464,6 +1466,12 @@ export const joined = async function* (
     try {
       for await (const event of stream) {
         if (event.event_type === "interaction.status_update") continue;
+        // Google's word that the stream failed. It is no break, and Google
+        // does not send it again, so nothing is picked up after it.
+        if (event.event_type === "error") {
+          yield event;
+          return;
+        }
         if (owed > 0) {
           const before = given[given.length - owed];
           if (!before || !alike(bare(event), bare(before))) {

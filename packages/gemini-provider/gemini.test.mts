@@ -26,6 +26,7 @@ import {
   type GeminiOut,
   type GeminiRequest,
   type GeminiSettings,
+  type GeminiStream,
   type GeminiTool,
 } from "./gemini.ts";
 import {
@@ -1235,6 +1236,67 @@ test("joined: in a client of the caller's own, the provider reads a broken strea
     { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Lima" } },
   ]);
   assert.deepEqual([turn], await collect(reading(events(...run))));
+});
+
+test("joined: an `error` event is given on and ends the stream, and is no break; thrown by lines of the caller's own, it is one, and the stream is picked up", async () => {
+  // Whether Google ever cuts a stream this way is not known. On Vertex AI a
+  // request it refuses comes so.
+  const cut = { event_type: "error", error: { code: "deadline_exceeded", message: "The stream timed out." } };
+  // The stream gives the answer's first text, and then the event.
+  const first = [...run.slice(0, 9), cut];
+  const told: GeminiBreak[] = [];
+  const picking = (around: (stream: GeminiStream) => GeminiStream) => (broke: GeminiBreak) => {
+    told.push(broke);
+    return Promise.resolve(around(events(...again(broke.after, false))));
+  };
+  // As it is: `read` throws for the event, and nothing is picked up.
+  await assert.rejects(
+    collect(reading(joined(events(...first), picking((stream) => stream)))),
+    (error: Error) => {
+      assert.equal(error.message, "gemini: The stream timed out.");
+      assert.deepEqual(error.cause, cut);
+      return true;
+    },
+  );
+  assert.equal(told.length, 0);
+  // Read without `read`: the event is the last one given, and the stream
+  // ends there with nothing asked for.
+  assert.deepEqual(
+    await all(joined(events(...first), picking((stream) => stream))),
+    first.filter((event) => !isUpdate(event)),
+  );
+  assert.equal(told.length, 0);
+  // The same where it comes in a stream picked up, among the events Google
+  // sends again: it is held against none of them.
+  let asked = 0;
+  assert.deepEqual(
+    await all(joined(breaking(run, 9), async ({ after }) => (asked++, events(...again(after, false).slice(0, 3), cut)))),
+    first.filter((event) => !isUpdate(event)),
+  );
+  assert.equal(asked, 1);
+  // The README's lines, around each stream: the event is thrown, so the
+  // stream breaks there, and the function is told what was thrown.
+  const strict = async function* (stream: GeminiStream): GeminiStream {
+    for await (const event of stream) {
+      if (event.event_type === "error")
+        throw new Error(event.error?.message ?? "the stream gave an error", { cause: event });
+      yield event;
+    }
+  };
+  const turns = await collect(reading(joined(strict(events(...first)), picking(strict))));
+  assert.deepEqual(turns, await collect(reading(events(...run))));
+  assert.equal(told.length, 1);
+  const { error, ...where } = told[0]!;
+  assert.deepEqual(where, { id: "v1_run", after: "e2" });
+  assert.equal((error as Error).message, "The stream timed out.");
+  assert.deepEqual((error as Error).cause, cut);
+  // Where Google kept nothing there is no id to pick up with: what the lines
+  // threw is what the caller meets.
+  await assert.rejects(
+    collect(reading(joined(strict(events(...begun, cut)), picking(strict)))),
+    /^Error: The stream timed out\.$/,
+  );
+  assert.equal(told.length, 1);
 });
 
 test("abort: a signal given before the request sends nothing; one given as the reply streams makes the stream throw, though the SDK reads on", async () => {

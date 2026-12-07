@@ -345,6 +345,25 @@ const flash = gemini(kept(ai));
 - **It keeps the events given since the last one that had an id,** for as long as the one stream is read, and nothing after. An agent's whole answer had no id on it, so there that is the answer.
 - Google's status updates are left out. It does not send them again in the same places, and `read` makes nothing of them.
 - An interaction Google did not keep has no id, so nothing can be picked up. Its stream is given as it is, and what it throws is thrown.
+- **An `error` event is no break.** `joined` gives it on and ends there, `read` throws for it, and your function is not asked. On Vertex AI that is how a request Google refuses arrives, and picking one up would mend nothing. Whether Google ever cuts a stream that way has not been seen: the cut at 600 seconds came as a stream that ends.
+- **Should you meet such a cut, a few lines of your own have the event taken for a break.** Put around each stream, they throw for it. The stream then breaks there, and your function is told what was thrown, as `error`:
+
+  ```ts
+  const strict = async function* (stream: GeminiStream): GeminiStream {
+    for await (const event of stream) {
+      if (event.event_type === "error")
+        throw new Error(event.error?.message ?? "the stream gave an error", { cause: event });
+      yield event;
+    }
+  };
+
+  create: async (body, options) =>
+    joined(strict(await ai.interactions.create(body, options)), async ({ id, after }) =>
+      strict(await ai.interactions.get(id, { stream: true, last_event_id: after }, options)),
+    ),
+  ```
+
+  A request Google refuses is then a break too, wherever Google kept the interaction, so your function has to tell the two apart by what `error` holds, or keep a limit. These lines have met no stream of Google's: a test holds them against a made-up one.
 - **It was tried on a model's reply in the background,** with the connection cut up to three times as the reply was written, before any event had an id and after. The text and the thought's signature were what Google kept, each time.
 - **It was tried on an agent's run as it ran,** with the connection cut at four places over two runs of Deep Research: before any event had an id, in the thinking after an event with no id, in a silence, and after the answer's first text. The text was what Google kept. The thought, the sources and a picture were what the run's stream gives when asked for from its start.
 - **It was read across the cut Google makes itself,** twice in one run of Deep Research. The stream ended 600 seconds after it was opened, `joined` picked it up, and the next stream carried on. The text was what Google kept, 63,854 characters, and its 271 sources and its picture were what the run's stream gives when asked for from its start.
@@ -437,7 +456,7 @@ Not tried:
 - URL context, file search, Maps, retrieval, the computer and an MCP server.
 - Audio and video, given or made.
 - Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
-- A stream cut with an `error` event. The cut Google makes at 600 seconds came as a stream that ends, which `joined` picks up, as it does one that throws. An `error` event it gives on, and `read` throws on one.
+- A stream cut with an `error` event. The cut Google makes at 600 seconds came as a stream that ends, which `joined` picks up, as it does one that throws. An `error` event it gives on, ending there, and `read` throws on one. The lines that have one taken for a break, under "A run in the background", have met none.
 - Whether the stream `create` gives is ever cut. One was open 3,534 seconds and was not.
 - A model's request in `v1beta`. Every other request here was made in the SDK's own version.
 - A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
