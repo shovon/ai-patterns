@@ -293,7 +293,7 @@ With `background: true` the run is Google's, and goes on whether or not anyone r
 
 - **A request's `signal` stops the reading and not the run.** The run is stopped by the SDK's `ai.interactions.cancel(id)`.
 - **The id comes on the turn's end**, which a caller who stops early never reaches. It is also on the stream's first event, `interaction.created`, where a client of your own around the SDK's can read it. `joined`, below, reads it there.
-- **A long run's stream is cut.** Google's page on Deep Research says "The streaming connection can drop or expire", and names a "600-second timeout". It says most runs end within 20 minutes. So a run longer than ten is read by picking its stream up.
+- **A long run's stream is cut.** Google's page on Deep Research says "The streaming connection can drop or expire", and names a "600-second timeout". It says most runs end within 20 minutes. So a run longer than ten is read by picking its stream up. The longest stream read here was open 587 seconds, and was not cut.
 - **A stream that breaks can be picked up**, with the SDK's `ai.interactions.get(id, { stream: true, last_event_id })`. Only a run in the background can be. For one that is not, Google refuses: "Streaming retrieval of interactions is not supported for this model".
 - **A stream picked up after an event begins in the middle of a step.** Google puts an id on a piece of a step, never on a step's beginning or its end. What a step is, and a call's id and name, is said where the step begins and nowhere after. So `read` refuses such a stream: "a piece of step 0 came, and the step's beginning did not."
 
@@ -342,6 +342,7 @@ const flash = gemini(kept(ai));
 - **It was tried on an agent's run as it ran,** with the connection cut at four places over two runs of Deep Research: before any event had an id, in the thinking after an event with no id, in a silence, and after the answer's first text. The text was what Google kept. The thought, the sources and a picture were what the run's stream gives when asked for from its start.
 - **A stream picked up while the agent is silent stays open** until the agent's next event, which was 18 and 24 seconds on. So `joined` does not ask over and over through a silence.
 - **No event of an agent's answer had an id.** Cut after the answer's first text, the stream was picked up after the last id in the thinking, and Google sent the thought's end, the answer's beginning and that text again.
+- **An agent can send nothing for a long while.** In a run of ten minutes it was silent for up to 108 seconds at a time, and its whole answer came as one event at the end: 58,272 characters, and then 330 citations in one piece. A reader that gives up on a silent stream has to wait longer than that.
 - **With nothing kept, ask for the stream from its start:** `ai.interactions.get(id, { stream: true })`. That is for another process, which has no events from before. `read` reads it as it would have read the first.
 - An agent's run asked in `v1beta` was given again by a client in the SDK's own version.
 
@@ -413,7 +414,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A model that does not exist, and a request with no settings. Both.
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
-- **An agent of Google's:** three runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. The other two read through `joined`, with the connection cut as they ran.
+- **An agent of Google's:** four runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. And one of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke.
 - **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
   - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
@@ -428,7 +429,7 @@ Not tried:
 - URL context, file search, Maps, retrieval, the computer and an MCP server.
 - Audio and video, given or made.
 - Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
-- The cut Google makes to a stream at 600 seconds. It takes a run of over ten minutes, and the longest here was three. Whether the stream then throws or ends is not known, and `joined` takes both the same way.
+- The cut Google makes to a stream at 600 seconds. It takes a run of over ten minutes, and the longest here ended at 587 seconds, 13 short of it. Whether the stream then throws, ends, or tells of an error is not known. `joined` takes one that throws and one that ends the same way. An `error` event it gives on, and `read` throws on one.
 - A model's request in `v1beta`. Every other request here was made in the SDK's own version.
 - A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
 - Gemini behind a fallback with another vendor's model.
