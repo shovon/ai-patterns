@@ -333,7 +333,8 @@ const flash = gemini(kept(ai));
 
 - **Google sends again every event after the one named, and each is held against the event given before.** One that is the same is left out. If one differs, the stream throws: "what Google sent again is not what it sent before". Google's pages do not promise that it sends the same events again. In every pick-up tried it did, and `joined` gives nothing it cannot vouch for.
 - **An event with its keys, or the things in one of its lists, in another order is the same event.** Google does not write a stream the same to the letter when it sends it again: a finished run's closing event listed the output's tokens by kind in another order than it had. The event given first is the one that stands.
-- **A run that is over may come cut otherwise.** A model's reply whose text streamed in seven pieces came in one when its stream was asked for from its start, once the run was over. Picked up then after an event that had an id, it was joined rightly: Google sent the rest of the text from that place. Picked up after an event with no id it has not been tried, and may be refused. An agent's finished run came as it had streamed, each time.
+- **A run that is over may come cut otherwise, and is still joined rightly.** A model's reply whose text streamed in seven pieces came in one when its stream was asked for from its start, once the run was over. Picked up then after an event that had an id, Google sent the rest of the text from that place. Picked up after a step's end, which had no id, it sent that end again and then the answer whole. What is cut otherwise comes after the place picked up from, and `joined` gives it on as it comes.
+- **Every piece of a model's stream had an id, with a key.** Only a step's beginning, its end, the first event and the closing event had none, and Google does not cut those otherwise. So what it sends again after a break is the same. An agent's stream has pieces with no id, and its finished run came as it had streamed, each time. A stream with both, pieces with no id and a finished run cut otherwise, has not been seen. `joined` would refuse it, with its clear error.
 - **It keeps the events given since the last one that had an id,** for as long as the one stream is read, and nothing after. An agent's whole answer had no id on it, so there that is the answer.
 - Google's status updates are left out. It does not send them again in the same places, and `read` makes nothing of them.
 - An interaction Google did not keep has no id, so nothing can be picked up. Its stream is given as it is, and what it throws is thrown.
@@ -413,7 +414,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
 - **An agent of Google's:** three runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. The other two read through `joined`, with the connection cut as they ran.
-- **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after.
+- **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
   - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
   - A call Claude or GPT made, answered and still under way, was refused by Google as it was. Cleaned, with the stand-in thought before the call, it was taken and answered.
@@ -428,7 +429,6 @@ Not tried:
 - Audio and video, given or made.
 - Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
 - The cut Google makes to a stream at 600 seconds. It takes a run of over ten minutes, and the longest here was three. Whether the stream then throws or ends is not known, and `joined` takes both the same way.
-- A model's finished run picked up after an event with no id, where Google may send the events again cut otherwise.
 - A model's request in `v1beta`. Every other request here was made in the SDK's own version.
 - A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
 - Gemini behind a fallback with another vendor's model.
