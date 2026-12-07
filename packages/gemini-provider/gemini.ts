@@ -380,12 +380,14 @@ const words = (content: readonly (TextPart | FilePart)[]) =>
 // with no entry here, one Google adds later among them, is "unknown", never
 // "stop". `failed` is not here: a failed interaction is no turn that ended.
 //
-// `completed`, `requires_action` and `incomplete` were met against the live
-// API. The others are read from their names.
+// `completed`, `requires_action`, `incomplete` and `requires_continuation`
+// were met against the live API. The others are read from their names.
 const reasons: Record<string, Reason> = {
   completed: "stop",
   // The turn holds calls, and waits for their results.
   requires_action: "stop",
+  // The reply is carried on in another request, whose events follow on the
+  // same stream where the SDK makes it.
   requires_continuation: "pause",
   incomplete: "length",
   budget_exceeded: "length",
@@ -1130,7 +1132,12 @@ export const named = <Name extends string>(
       }
     }
 
+    // Whether the last event read closed a request that Google will carry
+    // on in another. A stream may end there, and nowhere else short of its
+    // closing event.
+    let paused = false;
     for await (const event of stream) {
+      paused = false;
       switch (event.event_type) {
         case "step.start": {
           const { step } = event;
@@ -1235,7 +1242,21 @@ export const named = <Name extends string>(
           // A citation still kept belongs to a step that never ended.
           for (const index of [...held.keys()]) yield* due(index, "end");
           yield ending(event.interaction);
-          return;
+          if (event.interaction.status !== "requires_continuation") return;
+          // A reply too long for one request is written across several, and
+          // the SDK gives the events of all of them on the one stream. Each
+          // request is an interaction of its own, with its own id, usage and
+          // steps, so each is a turn of its own: this one has ended, as
+          // `pause`, and the next one's events follow. Its steps are counted
+          // from the start again, so nothing of this one's is kept.
+          calling.clear();
+          joining.clear();
+          began.clear();
+          texts.clear();
+          behind.clear();
+          held.clear();
+          paused = true;
+          break;
         // Google sends a request it refuses this way where the stream has
         // already begun, as it does on Vertex AI.
         case "error":
@@ -1245,6 +1266,10 @@ export const named = <Name extends string>(
           );
       }
     }
+    // The stream ended after a request that is to be carried on, and was
+    // not: the SDK was told not to, or the stream is of that request alone.
+    // The turn it gave ended as `pause`, and that is all there is.
+    if (paused) return;
     // The events ran out before Google said how the interaction ended.
     // Nothing is made up to tidy that.
     throw new Error(`${name}: the stream ended before the interaction did`);
@@ -1444,6 +1469,10 @@ const bare = (event: GeminiEvent): Record<string, unknown> => {
  *   nothing to pick up, so what it throws is thrown.
  * - An `error` event is given on, and the joined stream ends with it. It is
  *   no break, so `pickUp` is not asked, and `read` throws for the event.
+ * - A reply written across several requests is given on whole. A request
+ *   that closes as `requires_continuation` does not end the joined stream:
+ *   the next one's events follow, and a stream that ends there has not
+ *   broken.
  *
  * It keeps the events given since the last one that had an id, for as long
  * as the one stream is read, and nothing after.
@@ -1493,7 +1522,16 @@ export const joined = async function* (
           given = [];
         } else given.push(event);
         yield event;
-        if (event.event_type === "interaction.completed") return;
+        if (event.event_type === "interaction.completed") {
+          if (event.interaction.status !== "requires_continuation") return;
+          // The reply is carried on in another request, whose events follow
+          // on this stream where the SDK makes it. That is another
+          // interaction, with an id of its own, so nothing of this one is
+          // kept. A stream that ends here has not broken.
+          id = undefined;
+          last = undefined;
+          given = [];
+        }
       }
     } catch (error) {
       broke = { error };

@@ -1299,6 +1299,143 @@ test("joined: an `error` event is given on and ends the stream, and is no break;
   assert.equal(told.length, 1);
 });
 
+// ── A reply written across several requests ──────────────────────────────────
+
+// As Google's SDK gave one stream on 2026-12-07: a reply too long for one
+// request, written across two. Each request is an interaction of its own. The
+// first closes as `requires_continuation`, with a token, and the SDK makes
+// the next request by itself: its events follow, with its steps counted from
+// the start again and the text carried on in the middle of a line.
+const across = (second: object = {}) => {
+  const first = {
+    id: "v1_first",
+    status: "requires_continuation",
+    continuation_token: "token-1",
+    model: "gemini-4-hydrogen",
+    usage: { total_tokens: 65697, total_input_tokens: 161, total_cached_tokens: 0, total_output_tokens: 63291, total_tool_use_tokens: 0, total_thought_tokens: 2245, initial_input_tokens: 161 },
+  };
+  const last = {
+    id: "v1_second",
+    status: "completed",
+    model: "gemini-4-hydrogen",
+    usage: { total_tokens: 130161, total_input_tokens: 65697, total_cached_tokens: 0, total_output_tokens: 64464, total_tool_use_tokens: 0, total_thought_tokens: 0, initial_input_tokens: 161 },
+    ...second,
+  };
+  return {
+    first,
+    last,
+    one: [
+      { event_type: "interaction.created", interaction: { id: "v1_first", object: "interaction", model: "gemini-4-hydrogen" } },
+      { event_type: "interaction.status_update", status: "in_progress" },
+      ...thinks(0, "sealed-1"),
+      ...speaks(1, "4314 squared is 18610596\n", "4315 squared is"),
+      finish(first),
+    ],
+    two: [
+      { event_type: "interaction.created", interaction: { id: "v1_second", object: "interaction", model: "gemini-4-hydrogen" } },
+      { event_type: "interaction.status_update", status: "in_progress" },
+      ...thinks(0, "sealed-2"),
+      // A status update of a later request holds a token of its own.
+      { event_type: "interaction.status_update", status: "in_progress", continuation_token: "token-2" },
+      ...speaks(1, " 18619225\n", "4316 squared is 18627856\n"),
+      finish(last),
+    ],
+  };
+};
+
+test("a reply written across several requests is a turn for each: the first ends as `pause`, each has its own id, usage and details, and the text is read across them", async () => {
+  const { first, last, one, two } = across();
+  const turns = await collect(reading(events(...one, ...two)));
+  assert.deepEqual(
+    turns.map((turn) => turn.from === "model" && [turn.end, turn.id, turn.usage]),
+    [
+      ["pause", "v1_first", { input: 161, output: 65536, cacheRead: 0, reasoning: 2245 }],
+      ["stop", "v1_second", { input: 65697, output: 64464, cacheRead: 0, reasoning: 0 }],
+    ],
+  );
+  // Each turn is what its own request's events give, read by themselves.
+  assert.deepEqual(turns, [
+    ...(await collect(reading(events(...one)))),
+    ...(await collect(reading(events(...two)))),
+  ]);
+  // Google's own account of each, the token among it, is in the details.
+  const details = turns.map((turn) => (turn.details as { gemini: object }).gemini);
+  assert.deepEqual(details, [interaction(first), interaction(last)]);
+  // The text is one answer, with the line broken between the requests whole.
+  assert.equal(
+    await text(reading(events(...one, ...two))),
+    "4314 squared is 18610596\n4315 squared is 18619225\n4316 squared is 18627856\n",
+  );
+  // What each request used, added up, is what Google counted for both.
+  const total = totalUsage(turns);
+  assert.equal(total.input + total.output, first.usage.total_tokens + last.usage.total_tokens);
+  // Sent back, each turn is its own thought and its own text, and no token.
+  const sent = params({ messages: [...hi, ...turns, ...hi], settings: { model: "gemini-4-hydrogen" } });
+  assert.deepEqual(
+    (sent.input as { type: string }[]).map((step) => step.type),
+    ["user_input", "thought", "model_output", "thought", "model_output", "user_input"],
+  );
+  assert.equal(JSON.stringify(sent).includes("token-1"), false);
+  // The second may run out, or wait on a call, as any turn may.
+  const short = await collect(reading(events(...one, ...across({ status: "incomplete", continuation_token: "token-3" }).two)));
+  assert.deepEqual(short.map((turn) => turn.from === "model" && turn.end), ["pause", "length"]);
+});
+
+test("a reply to be carried on that is not: a stream that ends after the request is one paused turn, and one that ends in the next request throws", async () => {
+  const { one, two } = across();
+  // The SDK was told not to carry on, or the stream is of that request alone.
+  const [turn, ...more] = await collect(reading(events(...one)));
+  assert.equal(turn?.from === "model" && turn.end, "pause");
+  assert.equal(more.length, 0);
+  // The next request began and did not close: no end is made up for it.
+  await assert.rejects(
+    collect(reading(events(...one, ...two.slice(0, -1)))),
+    /^Error: gemini: the stream ended before the interaction did$/,
+  );
+  // Nothing of the first request's steps is kept for the next: a piece of a
+  // step the next has not begun is refused, as in any stream.
+  await assert.rejects(
+    collect(reading(events(...one, two[0]!, { event_type: "step.delta", index: 1, delta: { type: "text", text: " 18619225\n" } }, two.at(-1)!))),
+    /^Error: gemini: a piece of step 1 came, and the step's beginning did not\./,
+  );
+  // A request that failed is no turn, in the second as in the first.
+  await assert.rejects(
+    collect(reading(events(...one, ...across({ status: "failed" }).two))),
+    /^Error: gemini: the interaction failed$/,
+  );
+});
+
+test("joined: a reply written across several requests is given on whole, and a stream that ends after a request to be carried on has not broken", async () => {
+  const { one, two } = across();
+  let asked = 0;
+  const never = async () => (asked++, events());
+  const whole = [...one, ...two].filter((event) => !isUpdate(event));
+  assert.deepEqual(await all(joined(events(...one, ...two), never)), whole);
+  assert.deepEqual(
+    await collect(reading(joined(events(...one, ...two), never))),
+    await collect(reading(events(...one, ...two))),
+  );
+  // It ends there, and nothing is picked up.
+  assert.deepEqual(await all(joined(events(...one), never)), one.filter((event) => !isUpdate(event)));
+  assert.equal(asked, 0);
+  // What the stream throws between two requests is thrown: the one that
+  // closed is over, and the next has no id yet.
+  const dropped = new Error("the connection dropped");
+  await assert.rejects(all(joined(breaking([...one, ...two], one.length, dropped), never)), (error) => error === dropped);
+  assert.equal(asked, 0);
+  // A break in the next request is that request's: the function is told its
+  // id, and nothing of the request before.
+  const told: GeminiBreak[] = [];
+  await assert.rejects(
+    all(joined(breaking([...one, ...two], one.length + 4, dropped), (broke) => {
+      told.push(broke);
+      throw broke.error;
+    })),
+    (error) => error === dropped,
+  );
+  assert.deepEqual(told, [{ id: "v1_second", error: dropped }]);
+});
+
 test("abort: a signal given before the request sends nothing; one given as the reply streams makes the stream throw, though the SDK reads on", async () => {
   const sent: any[] = [];
   const before = new AbortController();
