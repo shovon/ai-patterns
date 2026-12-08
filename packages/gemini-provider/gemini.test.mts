@@ -1489,6 +1489,88 @@ test("a long reply in the background is one turn: where Google carries on, a sec
   assert.deepEqual((body.input as { type: string }[]).map((step) => step.type), ["user_input", "thought", "model_output", "thought", "model_output", "user_input"]);
 });
 
+test("the SDK's own option goes in the settings: with `automatic_continuation: false` the SDK makes one request for a reply to be carried on, and without it the next one too", async () => {
+  const { one, two } = across();
+  const long = { model: "gemini-4-hydrogen", generation_config: { max_output_tokens: 130_000 } } satisfies GeminiSettings;
+  // The setting is one the type takes, and it goes to the SDK with the rest.
+  const once = { ...long, automatic_continuation: false } satisfies GeminiSettings;
+  assert.equal(params({ messages: hi, settings: once }).automatic_continuation, false);
+  // The real SDK, with `fetch` answering for as long as the stream is read:
+  // the SDK makes its further requests then, and not when the call is made.
+  const asked = async (messages: readonly GeminiMessage[], settings: GeminiSettings) => {
+    const sent: Record<string, unknown>[] = [];
+    const replies = [sse(one), sse(two)];
+    const warned: unknown[] = [];
+    const ai = new GoogleGenAI({ apiKey: "test" });
+    const fetched = globalThis.fetch;
+    const warn = console.warn;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      sent.push(JSON.parse(await request.clone().text()));
+      return new Response(replies[sent.length - 1], { headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    console.warn = (...said: unknown[]) => void warned.push(said);
+    try {
+      const flash = gemini({
+        interactions: { create: (body, options) => ai.interactions.create(body, { ...options, maxRetries: 0 } as never) },
+      });
+      return { sent, warned, turns: await collect(flash({ messages, settings })) };
+    } finally {
+      globalThis.fetch = fetched;
+      console.warn = warn;
+    }
+  };
+
+  // Without it the SDK carries on: two requests, and a turn for each.
+  const carried = await asked(hi, long);
+  assert.equal(carried.sent.length, 2);
+  assert.deepEqual(carried.turns.map((turn) => turn.from === "model" && turn.end), ["pause", "stop"]);
+  // The SDK's own second request: the token, the first one's id, no input.
+  assert.equal(carried.sent[1]?.continuation_token, "token-1");
+  assert.equal(carried.sent[1]?.previous_interaction_id, "v1_first");
+  assert.equal("input" in (carried.sent[1] ?? {}), false);
+
+  // With it the SDK makes the one request, and the stream ends on the
+  // paused turn. Google is sent nothing of the option.
+  const stopped = await asked(hi, once);
+  assert.equal(stopped.sent.length, 1);
+  assert.equal("automatic_continuation" in (stopped.sent[0] ?? {}), false);
+  assert.deepEqual(stopped.turns.map((turn) => turn.from === "model" && turn.end), ["pause"]);
+
+  // In the background it is Google that carries on, and the SDK refuses the
+  // two together, before anything is sent.
+  await assert.rejects(asked(hi, { ...once, background: true }), /automatic_continuation: false cannot be used with background: true/);
+
+  // `resumed` keeps the settings, so the request that carries on is one
+  // request as well: what it sends is what the SDK's own second one sent.
+  const [paused] = stopped.turns;
+  assert.ok(paused);
+  const request = resumed({ messages: [...hi, paused], settings: once });
+  assert.equal(request.settings.automatic_continuation, false);
+  const next = await (async () => {
+    const sent: Record<string, unknown>[] = [];
+    const ai = new GoogleGenAI({ apiKey: "test" });
+    const fetched = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const made = input instanceof Request ? input : new Request(input, init);
+      sent.push(JSON.parse(await made.clone().text()));
+      return new Response(sse(two), { headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    try {
+      const flash = gemini({
+        interactions: { create: (body, options) => ai.interactions.create(body, { ...options, maxRetries: 0 } as never) },
+      });
+      return { sent, turns: await collect(flash(request)) };
+    } finally {
+      globalThis.fetch = fetched;
+    }
+  })();
+  assert.equal(next.sent.length, 1);
+  assert.equal(next.sent[0]?.continuation_token, "token-1");
+  assert.equal(next.sent[0]?.previous_interaction_id, "v1_first");
+  assert.deepEqual(next.turns.map((turn) => turn.from === "model" && turn.end), ["stop"]);
+});
+
 test("resumed: a request that ends on a paused turn is changed so that Google carries it on; any other is given back as it is", async () => {
   const { one, two } = across();
   const long = { model: "gemini-4-hydrogen", generation_config: { max_output_tokens: 130_000 } } satisfies GeminiSettings;
