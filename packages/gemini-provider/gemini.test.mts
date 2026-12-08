@@ -397,6 +397,46 @@ test("a result names its function, which is read from its call; it may have fail
   ]);
 });
 
+test("a result whose call is not in the history may name its function in its settings, as when going on from a kept interaction", () => {
+  const only: GeminiMessage[] = [
+    {
+      from: "tool",
+      content: [
+        // Going on from a kept interaction: the call is at Google, and the name goes in `settings`.
+        { ...toolResult(call("a"), [textPart("19°C")]), settings: { gemini: { name: "get_weather" } } },
+        // Another provider's entry is ignored, and an empty or non-string name sends none.
+        { ...toolResult(call("b"), [textPart("?")]), settings: { other: { name: "get_weather" } } },
+        { ...toolResult(call("c"), [textPart("?")]), settings: { gemini: { name: "" } } },
+        { ...toolResult(call("d"), [textPart("?")]), settings: { gemini: { name: 42 as never } } },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    asked({ messages: only }, { ...options, previous_interaction_id: "v1_kept" }).input,
+    [
+      { type: "function_result", call_id: "a", name: "get_weather", result: "19°C" },
+      { type: "function_result", call_id: "b", result: "?" },
+      { type: "function_result", call_id: "c", result: "?" },
+      { type: "function_result", call_id: "d", result: "?" },
+    ],
+  );
+  // Where the call is in the history, its own name stands: settings cannot replace it.
+  const withCall: GeminiMessage[] = [
+    ...hi,
+    { from: "model", content: [thought(), call("a")] },
+    {
+      from: "tool",
+      content: [{ ...toolResult(call("a"), [textPart("18C")]), settings: { gemini: { name: "other_tool" } } }],
+    },
+  ];
+  assert.deepEqual(asked({ messages: withCall }).input.at(-1), {
+    type: "function_result",
+    call_id: "a",
+    name: "get_weather",
+    result: "18C",
+  });
+});
+
 // ── A history Google will not take, and `cleaned` ───────────────────────────
 
 const steps = (messages: readonly PortableMessage[]) =>
@@ -2448,10 +2488,21 @@ test("under another name the provider is the same but for the name: in what it y
     settings: { other: { resolution: "low" }, gemini: { resolution: "high" } },
   } as const;
   const tool = { ...weather, settings: { other: { defer_loading: true }, gemini: { defer_loading: false } } };
+  const result = {
+    ...toolResult(call("a"), [textPart("19°C")]),
+    settings: { other: { name: "get_weather" }, gemini: { name: "wrong" } },
+  };
   const sent = JSON.parse(
-    JSON.stringify(other.params({ messages: [user(picture)], tools: [tool], settings: options })),
+    JSON.stringify(
+      other.params({
+        messages: [user(picture), { from: "tool", content: [result] }],
+        tools: [tool],
+        settings: options,
+      }),
+    ),
   );
   assert.equal(sent.input[0].content[0].resolution, "low");
+  assert.equal(sent.input[1].name, "get_weather");
   assert.equal(sent.tools[0].defer_loading, true);
   // An error says whose it is.
   await assert.rejects(

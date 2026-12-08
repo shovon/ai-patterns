@@ -168,6 +168,22 @@ export type GeminiFileHints<Name extends string = "gemini"> = {
 };
 
 /**
+ * Google's own settings for a tool result, carried in the result's `settings`,
+ * under the provider's name.
+ *
+ * `name` is the name of the function the result is from. Google takes a result
+ * only with its function's name, and a result holds its call's id and no name.
+ * Where the call is in the history, the provider reads the name from it. Where
+ * the call is not, such as going on from a kept interaction with
+ * `previous_interaction_id`, the name is said here.
+ *
+ * Every other provider ignores the entry and is given the result as it is.
+ */
+export type GeminiResultHints<Name extends string = "gemini"> = {
+  settings?: MaybeUnder<Name, { name?: string }>;
+};
+
+/**
  * What Google said of an interaction besides its steps: the interaction as its
  * API closed it. So it holds its status and usage as Google counts it, and
  * its id where Google kept the interaction.
@@ -199,7 +215,10 @@ export type GeminiMessage<Name extends string = "gemini"> =
   | (ModelMessage<ModelPart<Name>> & {
       details?: MaybeUnder<Name, GeminiInteraction>;
     })
-  | { from: "tool"; content: readonly ToolResult[] };
+  | {
+      from: "tool";
+      content: readonly (ToolResult & GeminiResultHints<Name>)[];
+    };
 type ModelPart<Name extends string> =
   | TextPart
   | ToolCall
@@ -386,8 +405,10 @@ const words = (content: readonly (TextPart | FilePart)[]) =>
 // with no entry here, one Google adds later among them, is "unknown", never
 // "stop". `failed` is not here: a failed interaction is no turn that ended.
 //
-// `completed`, `requires_action`, `incomplete` and `requires_continuation`
-// were met against the live API. The others are read from their names.
+// `completed`, `requires_action`, `incomplete`, `requires_continuation` and
+// `cancelled` were met against the live API (with a key; on Vertex AI a
+// cancelled run arrives as an `error` event). The others are read from their
+// names.
 const reasons: Record<string, Reason> = {
   completed: "stop",
   // The turn holds calls, and waits for their results.
@@ -609,16 +630,30 @@ export const named = <Name extends string>(
 
   /**
    * A tool result as Google takes it. `call` is the call it answers, if the
-   * history holds it. A result whose call is not there is sent with no name,
-   * and Google refuses it: nothing here makes a name up.
+   * history holds it. Google takes a result only with its function's name: it
+   * is read from the call where the history holds one, or from the result's
+   * `settings` under this provider's name where it does not. A result with
+   * neither is sent with no name, and Google refuses it: nothing here makes a
+   * name up.
    */
-  const answered = (result: ToolResult, call: ToolCall | undefined): Step => ({
-    type: "function_result",
-    call_id: result.id,
-    ...(call && { name: call.name }),
-    result: gave(result.content),
-    ...(result.error && { is_error: true }),
-  });
+  const answered = (
+    result: ToolResult & GeminiResultHints<Name>,
+    call: ToolCall | undefined,
+  ): Step => {
+    const given = entry(result.settings);
+    const called =
+      call?.name ??
+      (typeof given?.name === "string" && given.name !== ""
+        ? given.name
+        : undefined);
+    return {
+      type: "function_result",
+      call_id: result.id,
+      ...(called !== undefined && { name: called }),
+      result: gave(result.content),
+      ...(result.error && { is_error: true }),
+    };
+  };
 
   /**
    * A model turn as Google takes it back: a list of steps. What the model
