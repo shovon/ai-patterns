@@ -1439,6 +1439,56 @@ test("joined: a reply written across several requests is given on whole, and a s
   assert.deepEqual(told, [{ id: "v1_second", error: dropped }]);
 });
 
+test("a long reply in the background is one turn: where Google carries on, a second thought and a second text follow in the one interaction", async () => {
+  // As Google sent one on 2026-12-07: one interaction, which never says
+  // `requires_continuation`. Before the first text ends a status update gives
+  // the usage, and the second text comes in one piece.
+  const closed = {
+    id: "v1_long",
+    status: "incomplete",
+    continuation_token: "token-1",
+    model: "gemini-4-hydrogen",
+    usage: { total_tokens: 135834, total_input_tokens: 65834, total_cached_tokens: 0, total_output_tokens: 69804, total_tool_use_tokens: 0, total_thought_tokens: 196 },
+  };
+  const first = speaks(1, "12740\n", "12741");
+  const stream = [
+    { event_type: "interaction.created", interaction: { id: "v1_long", status: "in_progress", object: "interaction", model: "gemini-4-hydrogen" } },
+    { event_type: "interaction.status_update", status: "in_progress" },
+    ...thinks(0, "sealed-1"),
+    ...first.slice(0, -1),
+    { event_type: "interaction.status_update", status: "in_progress", usage: { total_tokens: 65685, total_input_tokens: 149, total_output_tokens: 65340, total_thought_tokens: 196 } },
+    ...first.slice(-1),
+    ...thinks(2, "sealed-2"),
+    ...speaks(3, "\n12742\n12743"),
+    finish(closed),
+  ];
+  const turns = await collect(reading(events(...stream)));
+  assert.equal(turns.length, 1);
+  const [turn] = turns;
+  assert.ok(turn?.from === "model");
+  // One turn, which ends as the interaction did, with Google's one count.
+  assert.equal(turn.end, "length");
+  assert.equal(turn.id, "v1_long");
+  assert.deepEqual(turn.usage, { input: 65834, output: 70000, cacheRead: 0, reasoning: 196 });
+  // Its parts are the four steps, in order, each thought told of as it
+  // begins, and the text is whole across the join.
+  assert.deepEqual(
+    turn.content.map((part) => (part.type === "native" ? "thought" : part.type === "text" ? part.text : part.type)),
+    ["reasoning", "thought", "12740\n12741", "reasoning", "thought", "\n12742\n12743"],
+  );
+  assert.equal(turn.content.flatMap((part) => (isText(part) ? [part.text] : [])).join(""), "12740\n12741\n12742\n12743");
+  // Nothing is paused, so nothing is resumed, though a token is there.
+  const request = { messages: [...hi, turn], settings: { model: "gemini-4-hydrogen" } };
+  assert.equal(resumed(request), request);
+  // Through `joined` it is the same, and nothing is picked up.
+  let asked = 0;
+  assert.deepEqual(await collect(reading(joined(events(...stream), async () => (asked++, events())))), turns);
+  assert.equal(asked, 0);
+  // Sent back, it is the four steps again, between the questions.
+  const body = params({ messages: [...hi, turn, user(textPart("And then?"))], settings: { model: "gemini-4-hydrogen" } });
+  assert.deepEqual((body.input as { type: string }[]).map((step) => step.type), ["user_input", "thought", "model_output", "thought", "model_output", "user_input"]);
+});
+
 test("resumed: a request that ends on a paused turn is changed so that Google carries it on; any other is given back as it is", async () => {
   const { one, two } = across();
   const long = { model: "gemini-4-hydrogen", generation_config: { max_output_tokens: 130_000 } } satisfies GeminiSettings;
