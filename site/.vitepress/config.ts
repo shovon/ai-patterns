@@ -1,128 +1,102 @@
-// The site's entry point. The eight READMEs are read here, cut into pages, and
-// written to `pages/`, which is what VitePress builds. What is in `written/`
-// goes there too, as it is: the pages written for the site alone, and the
-// files they show. A folder of `written/` is a group in the sidebar. `pages/` is made anew each time and is not checked in: to
-// change what a page says, change the README it was cut from, or its file in
-// `written/`.
-
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { join } from "node:path";
 import { defineConfig } from "vitepress";
-import { held, hold } from "../folder.ts";
-import { slug } from "../markdown.ts";
-import { address, site, writtenIn, type Page, type Source } from "../pages.ts";
-
-const repo = fileURLToPath(new URL("../..", import.meta.url));
-const pages = fileURLToPath(new URL("../pages", import.meta.url));
-const own = fileURLToPath(new URL("../written", import.meta.url));
-
-const readmes = {
-  start: "README.md",
-  guide: "packages/conversation/README.md",
-  agent: "packages/agent/README.md",
-  observer: "packages/observer/README.md",
-  fallback: "packages/fallback/README.md",
-  anthropic: "packages/anthropic-provider/README.md",
-  openai: "packages/openai-provider/README.md",
-  chat: "packages/chat-completions-provider/README.md",
-  gemini: "packages/gemini-provider/README.md",
-};
-
-/** The pages of `written/patterns`, in the order the sidebar lists them. A page not named here comes after these. */
-const patternsInOrder = ["index", "an-agent", "around-an-agent", "sub-agents", "watching-a-sub-agent", "a-pipeline", "a-router", "a-fallback", "tracing"];
-
-const read = (file: string): Source => ({ file, text: readFileSync(join(repo, file), "utf8") });
-
-/** Read the READMEs and what is in `written/`, write the pages they make, and give the pages back. */
-const make = () => {
-  const cut = site({
-    start: read(readmes.start),
-    guide: read(readmes.guide),
-    agent: read(readmes.agent),
-    observer: read(readmes.observer),
-    fallback: read(readmes.fallback),
-    anthropic: read(readmes.anthropic),
-    openai: read(readmes.openai),
-    chat: read(readmes.chat),
-    gemini: read(readmes.gemini),
-  });
-  const fromReadmes = new Map(
-    [cut.start, ...cut.guide, ...cut.agent, ...cut.observer, ...cut.fallback, ...cut.anthropic, ...cut.openai, ...cut.chat, ...cut.gemini].map((page) => [
-      `${page.path}.md`,
-      page.text,
-    ]),
-  );
-  const asWritten = held(own);
-  for (const file of asWritten.keys())
-    if (fromReadmes.has(file)) throw new Error(`written/${file} is where a page cut from a README goes.`);
-  hold(pages, new Map([...fromReadmes, ...asWritten]));
-
-  const closer = writtenIn("a-closer-look", asWritten);
-  // The page that says what the patterns are, then each in the order it is best read.
-  const [patterns, ...each] = writtenIn("patterns", asWritten, patternsInOrder);
-  if (patterns?.path !== "patterns/index") throw new Error("written/patterns has no index.md.");
-  return { ...cut, closer, patterns, each };
-};
-
-const made = make();
-
-const entry = (page: Page) => ({ text: page.title, link: address(page) });
 
 export default defineConfig({
   title: "ai-patterns",
-  description: "Plain values and functions for talking to a model, in TypeScript.",
+  description: "Plain values and functions for talking to AI models in TypeScript.",
   // GitHub Pages serves a repo's site under the repo's name.
   base: "/ai-patterns/",
-  srcDir: "pages",
-  // A heading gets the name GitHub gives it, so a link written in a README
-  // finds the same heading here.
-  markdown: { anchor: { slugify: slug } },
+  srcDir: "docs",
   themeConfig: {
     search: { provider: "local" },
     outline: [2, 3],
     nav: [
-      { text: "Guide", link: address(made.guide[0]!) },
-      { text: "Agent", link: address(made.agent[0]!) },
-      { text: "Observer", link: address(made.observer[0]!) },
-      { text: "Fallback", link: address(made.fallback[0]!) },
-      { text: "Anthropic", link: address(made.anthropic[0]!) },
-      { text: "OpenAI", link: address(made.openai[0]!) },
-      { text: "Chat Completions", link: address(made.chat[0]!) },
-      { text: "Gemini", link: address(made.gemini[0]!) },
-      { text: "Patterns", link: address(made.patterns) },
-      { text: "Write a provider", link: "/guide/write-a-provider" },
+      { text: "Guide", link: "/guide/" },
+      { text: "Packages", link: "/packages/agent" },
+      { text: "Providers", link: "/providers/anthropic/" },
+      { text: "Patterns", link: "/patterns/" },
     ],
     sidebar: [
-      { text: "Start", link: address(made.start) },
-      { text: "Guide", items: made.guide.map(entry) },
-      { text: "Agent", items: made.agent.map(entry) },
-      { text: "Observer", items: made.observer.map(entry) },
-      { text: "Fallback", items: made.fallback.map(entry) },
-      { text: "Anthropic", items: made.anthropic.map(entry) },
-      { text: "OpenAI", items: made.openai.map(entry) },
-      { text: "Chat Completions", items: made.chat.map(entry) },
-      { text: "Gemini", items: made.gemini.map(entry) },
-      { text: "Patterns", link: address(made.patterns), items: made.each.map(entry) },
-      { text: "A closer look", items: made.closer.map(entry) },
-    ],
-    socialLinks: [{ icon: "github", link: "https://github.com/shovon/ai-patterns" }],
-  },
-  vite: {
-    plugins: [
+      { text: "Start", link: "/" },
       {
-        // While `npm run dev` is up, a saved README or a file in `written/`
-        // makes the pages again. A new page, or a new or renamed section,
-        // shows in the sidebar after a restart.
-        name: "pages-from-readmes",
-        configureServer(server) {
-          const watched = Object.values(readmes).map((file) => join(repo, file));
-          server.watcher.add([...watched, own]);
-          server.watcher.on("all", (_, file) => {
-            if (watched.includes(file) || file.startsWith(own)) make();
-          });
-        },
+        text: "Guide",
+        collapsed: false,
+        items: [
+          { text: "Overview & Core Model", link: "/guide/" },
+          { text: "Quickstart & Setup", link: "/guide/quickstart" },
+          { text: "Streaming & Folding", link: "/guide/streaming" },
+          { text: "Tool Calling & Agent Loop", link: "/guide/tools-and-loop" },
+          { text: "Pending Tool Calls", link: "/guide/pending-tool-calls" },
+          { text: "Structured Outputs & Partial JSON", link: "/guide/structured-outputs" },
+          { text: "Files, Sources & Usage", link: "/guide/files-sources-usage" },
+          { text: "Settings & History Cleanup", link: "/guide/settings-and-history" },
+          { text: "Writing a Custom Provider", link: "/guide/custom-provider" },
+        ],
+      },
+      {
+        text: "Packages",
+        collapsed: false,
+        items: [
+          { text: "@ai-patterns/agent", link: "/packages/agent" },
+          { text: "@ai-patterns/observer", link: "/packages/observer" },
+          { text: "@ai-patterns/fallback", link: "/packages/fallback" },
+        ],
+      },
+      {
+        text: "Providers",
+        collapsed: false,
+        items: [
+          {
+            text: "Anthropic",
+            collapsed: true,
+            items: [
+              { text: "Overview, Setup & Cloud Hosts", link: "/providers/anthropic/" },
+              { text: "Tools, Caching & Compatibility", link: "/providers/anthropic/tools-and-compatibility" },
+              { text: "Betas, Request Options & Headers", link: "/providers/anthropic/betas-and-options" },
+            ],
+          },
+          {
+            text: "OpenAI",
+            collapsed: true,
+            items: [
+              { text: "Overview & Capabilities", link: "/providers/openai/" },
+              { text: "Compatibility, Azure & Hosts", link: "/providers/openai/compatibility-and-hosts" },
+            ],
+          },
+          {
+            text: "Chat Completions",
+            collapsed: true,
+            items: [
+              { text: "Overview, Naming & Capabilities", link: "/providers/chat-completions/" },
+              { text: "Multi-Vendor History & Compatibility", link: "/providers/chat-completions/compatibility" },
+            ],
+          },
+          {
+            text: "Gemini",
+            collapsed: true,
+            items: [
+              { text: "Overview & Capabilities", link: "/providers/gemini/" },
+              { text: "Long Decode & Background Runs", link: "/providers/gemini/long-decode-and-background" },
+              { text: "Vertex AI, Hosts & Compatibility", link: "/providers/gemini/vertex-and-compatibility" },
+            ],
+          },
+        ],
+      },
+      {
+        text: "Patterns & Idioms",
+        collapsed: false,
+        items: [
+          { text: "Overview & Test Stand-Ins", link: "/patterns/" },
+          { text: "Custom Agent Loop", link: "/patterns/agent-loop" },
+          { text: "Sharing Agents as Plain Data", link: "/patterns/sharing-an-agent" },
+          { text: "Middleware Around an Agent", link: "/patterns/middleware" },
+          { text: "Sub-Agents", link: "/patterns/sub-agents" },
+          { text: "Observing Sub-Agents", link: "/patterns/observing-sub-agents" },
+          { text: "Pipelines & Routers", link: "/patterns/pipelines-and-routers" },
+          { text: "Fallbacks & Multi-Vendor Routing", link: "/patterns/fallbacks" },
+          { text: "Tracing Providers", link: "/patterns/tracing" },
+        ],
       },
     ],
+    socialLinks: [{ icon: "github", link: "https://github.com/shovon/ai-patterns" }],
   },
 });

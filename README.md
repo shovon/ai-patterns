@@ -1,11 +1,15 @@
 # ai-patterns
 
-Plain values and functions for talking to a model, in TypeScript. This is an idiom more than a framework: a few small pieces that you put together in code of your own.
+Plain TypeScript values and functions for calling AI models. `ai-patterns` is a minimal set of composable primitives rather than a framework:
 
-- A conversation is an array you own. It is plain JSON, so it can be stored and read back without the library.
-- A provider is a function. It takes a request and streams a reply.
-- A tool is plain data. Running it is your code.
-- An agent is a `for` loop you write.
+- **Conversations are plain JSON arrays.** Store and load them with `JSON.stringify` / `JSON.parse` without needing the library.
+- **Providers are functions.** A provider takes a `Request` and returns an `AsyncIterable` of chunks.
+- **Tools are plain data.** A `ToolSpec` describes a tool's name, description, and JSON Schema; your code executes it.
+- **Agents are loops.** Write a `for` loop directly, or compose one with [`@ai-patterns/agent`](packages/agent/README.md).
+
+**Documentation:** [shovon.github.io/ai-patterns](https://shovon.github.io/ai-patterns/)
+
+## Quickstart
 
 ```sh
 npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
@@ -16,61 +20,46 @@ import Anthropic from "@anthropic-ai/sdk";
 import { collect, pendingToolCalls, textPart, toolResult, user, type ToolSpec } from "@ai-patterns/conversation";
 import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
 
-// A provider is a function. This one is Anthropic's.
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
 
-// A tool is plain data. Running it is your code.
 const clock = {
   name: "clock",
-  description: "The current time, as ISO 8601.",
+  description: "Returns the current time in ISO 8601 format.",
   schema: { type: "object", properties: {} },
 } as const satisfies ToolSpec;
 
-// A conversation is an array you own.
 const messages: AnthropicMessage[] = [user(textPart("What time is it?"))];
 
-// An agent is a loop you write: the same call again, with a longer history.
 for (;;) {
   messages.push(...(await collect(claude({ messages, tools: [clock], settings }))));
   const calls = pendingToolCalls(messages);
   if (calls.length === 0) break;
-  messages.push({ from: "tool", content: calls.map((call) => toolResult(call, [textPart(new Date().toISOString())])) });
+  messages.push({
+    from: "tool",
+    content: calls.map((call) => toolResult(call, [textPart(new Date().toISOString())])),
+  });
 }
 ```
 
-That loop is also a function, for when you would sooner not write it: [`@ai-patterns/agent`](packages/agent/README.md) makes an agent of a model, its instructions and its tools, and what it gives back is a provider like any other.
-
-The whole of the rest is in [the README of `@ai-patterns/conversation`](packages/conversation/README.md): streaming, the full loop, structured output, files, sources and caching. [The documentation site](https://shovon.github.io/ai-patterns/) says the same, a page to a subject.
-
 ## Packages
 
-| Package | What it is | Published |
-| --- | --- | --- |
-| [`@ai-patterns/conversation`](packages/conversation/README.md) | The values and functions: parts, messages, the one interface a provider fits, and the pieces of a tool loop. No dependencies. | [On npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
-| [`@ai-patterns/agent`](packages/agent/README.md) | A model, its instructions and its tools as one provider: the tool loop as a function, and an agent made from it. It needs `@ai-patterns/conversation` and nothing else. | [On npm](https://www.npmjs.com/package/@ai-patterns/agent) |
-| [`@ai-patterns/observer`](packages/observer/README.md) | What lets you see what a provider does, with the provider left as it was: a tracer, and a way to read an agent with its sub-agents' work in view. It needs `@ai-patterns/conversation` and nothing else. | [On npm](https://www.npmjs.com/package/@ai-patterns/observer) |
-| [`@ai-patterns/fallback`](packages/fallback/README.md) | A second provider for when the first fails or declines. It needs `@ai-patterns/conversation` and nothing else. | [On npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
-| [`@ai-patterns/anthropic-provider`](packages/anthropic-provider/README.md) | Anthropic's API as a provider. Anthropic's SDK is yours to install. | [On npm](https://www.npmjs.com/package/@ai-patterns/anthropic-provider) |
-| [`@ai-patterns/openai-provider`](packages/openai-provider/README.md) | OpenAI's Responses API as a provider. OpenAI's SDK is yours to install. | Not yet |
-| [`@ai-patterns/chat-completions-provider`](packages/chat-completions-provider/README.md) | The Chat Completions form of OpenAI's API as a provider: the form most other vendors serve, under the name of whoever serves it. OpenAI's SDK is yours to install. | Not yet |
-| [`@ai-patterns/gemini-provider`](packages/gemini-provider/README.md) | Google's Gemini as a provider, through its Interactions API, with a key or on Vertex AI. Google's SDK is yours to install. | Not yet |
+All eight packages ship as ES modules with TypeScript types included.
 
-All eight are ES modules, with their types included.
+| Package | Description | Docs | Published |
+| --- | --- | --- | --- |
+| [`@ai-patterns/conversation`](packages/conversation/README.md) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, schema validation, and tool-loop utilities. Zero dependencies. | [Guide](https://shovon.github.io/ai-patterns/guide/) | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
+| [`@ai-patterns/agent`](packages/agent/README.md) | Reusable tool loop (`looping`) and `agent()` wrapper returning a `Provider`. | [Reference](https://shovon.github.io/ai-patterns/packages/agent) | [npm](https://www.npmjs.com/package/@ai-patterns/agent) |
+| [`@ai-patterns/observer`](packages/observer/README.md) | Non-invasive provider tracing (`traced`) and sub-agent observation (`open`, `heard`, `inView`). | [Reference](https://shovon.github.io/ai-patterns/packages/observer) | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
+| [`@ai-patterns/fallback`](packages/fallback/README.md) | Automatic failover on errors (`fallback`) and refusals (`unlessRefused`). | [Reference](https://shovon.github.io/ai-patterns/packages/fallback) | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
+| [`@ai-patterns/anthropic-provider`](packages/anthropic-provider/README.md) | Anthropic Messages API provider. Bring your own `@anthropic-ai/sdk`. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/anthropic/) | [npm](https://www.npmjs.com/package/@ai-patterns/anthropic-provider) |
+| [`@ai-patterns/openai-provider`](packages/openai-provider/README.md) | OpenAI Responses API provider. Bring your own `openai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/openai/) | Not yet |
+| [`@ai-patterns/chat-completions-provider`](packages/chat-completions-provider/README.md) | OpenAI-compatible Chat Completions provider under any vendor name. Bring your own `openai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/chat-completions/) | Not yet |
+| [`@ai-patterns/gemini-provider`](packages/gemini-provider/README.md) | Google Gemini Interactions API provider (API key or Vertex AI). Bring your own `@google/genai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/gemini/) | Not yet |
 
-## Write your own provider
+## Development
 
-A provider is one function, and the ones for Anthropic and OpenAI use nothing that yours could not: from the library, each imports only what `@ai-patterns/conversation` exports. A provider for another vendor is a package of your own, under any name, with no need to be added here.
-
-[Write a provider](packages/conversation/README.md#write-a-provider) says what one has to do. The first example there is a whole provider in four lines, which is all a test needs.
-
-## What is left out
-
-`@ai-patterns/conversation` has no agent loop and nothing that runs a tool. Both are in `@ai-patterns/agent`, which is a few lines over it, for you to use or to copy and change. There is no retrieval, persistence or scheduling anywhere: those are your code. [What is not here](packages/conversation/README.md#what-is-not-here) has the full list.
-
-## Working on it
-
-The repo is an npm workspace, developed and checked on Node 26. The tests run the TypeScript as it is, which an older Node may refuse.
+This repository is an npm workspace targeting Node 26 (tests execute TypeScript directly).
 
 ```sh
 npm install
@@ -79,22 +68,25 @@ npm run typecheck
 npm run lint
 ```
 
-Inside the workspace the packages are read as source, so none of those needs a build. `npm run build` makes what is published: each package's `dist/`.
+Workspace packages resolve directly from source using the `@ai-patterns/source` export condition (`node -C @ai-patterns/source`, TypeScript `customConditions`, or Vite `resolve.conditions`). Run `npm run build` to emit publishable `dist/` bundles.
 
-A package in the workspace depends on them as `"*"`, and reads them as source by naming the `@ai-patterns/source` condition: `node -C @ai-patterns/source`, `customConditions` in a tsconfig, or `resolve.conditions` in Vite. Without the condition they are read from `dist/`.
+### Documentation Site
 
-The documentation site is made by [`site/`](site), which is not part of the workspace: it has a lockfile of its own, so run `npm install` there too. It reads the packages as source, and they find one another through the workspace's install, so that comes first. Most of its pages are cut from the READMEs each time it is built, so what such a page says is changed in the README it came from. A page written for the site alone is in `site/written/`, beside a test file that holds the examples it shows. In `site/`, `npm run dev` shows the site as you write, and `npm run build` makes it.
+Canonical documentation lives in [`site/docs/`](site/docs) and builds with VitePress. `site/` maintains its own lockfile outside the root workspace, so install dependencies in both the repo root and `site/`:
 
-A pull request that changes a published package says so with a changeset: run `npx changeset` and commit the file it writes. [.changeset/README.md](.changeset/README.md) says how big a change to call it.
+```sh
+cd site
+npm install
+npm run dev      # local preview
+npm run typecheck
+npm test         # runs embedded snippet tests and validates <<< directives
+npm run build    # production build + dead-link check
+```
 
-## The demo
+### Releases & Demo
 
-[`demo/`](demo) is not part of the library, and nothing in it is published. It holds two packages of the workspace:
-
-- [`app`](demo/app), a desktop chat app built on the library, to find out what the library is good for.
-- [`tree`](demo/tree/tree.ts), a tree as plain data, so that a conversation in the app can fork.
-
-`npm start` opens the app. It needs Anthropic credentials, such as `ANTHROPIC_API_KEY` in the environment.
+- Add a changeset (`npx changeset`) for any pull request affecting a published package (see [.changeset/README.md](.changeset/README.md)).
+- [`demo/`](demo) contains unpublished workspace packages (`demo/app`, an Electron chat app, and `demo/tree`, a plain-data conversation tree). Run `npm start` with `ANTHROPIC_API_KEY` set to launch the desktop demo.
 
 ## License
 

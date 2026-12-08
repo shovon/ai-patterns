@@ -1,0 +1,332 @@
+# Anthropic Provider
+
+`@ai-patterns/anthropic-provider` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek and Ollama.
+
+## Installation & Setup
+
+Install `@ai-patterns/conversation`, `@ai-patterns/anthropic-provider`, and `@anthropic-ai/sdk`. Create an SDK client and pass it to `anthropic()`:
+
+```sh
+npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+```
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new Anthropic());
+const opus = { model: "claude-opus-5-5", max_tokens: 64000 } satisfies AnthropicSettings;
+
+// Bind shared settings with a plain function so callers can pass standard requests.
+const provider = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({ ...request, settings: opus });
+
+const answer = await text(
+  provider({ messages: [user(textPart("Write a haiku about rain."))] }),
+);
+```
+
+- `anthropic(client)` accepts a client and holds no request state. It sends nothing until the returned async iterable is consumed.
+- Standard streaming, tool loops, structured outputs, files, sources, and cancellation work as documented in the [Guide](/guide/).
+- For Anthropic-defined tools, caching, toolsets, history cleanup, and schema fitting, see [Anthropic Tools, Caching & Compatibility](/providers/anthropic/tools-and-compatibility).
+- For beta features, per-request timeouts/headers, and response header capture, see [Anthropic Betas, Request Options & Headers](/providers/anthropic/betas-and-options).
+
+## Client & Request Settings
+
+Pass Anthropic API parameters directly in `request.settings`. The `AnthropicSettings` type matches every parameter accepted by `client.beta.messages.stream` except `messages` and `system` (which come from the request itself) and user-defined function tools (which go in `request.tools`).
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { collect, text, textPart, user } from "@ai-patterns/conversation";
+import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new Anthropic());
+
+const baseSettings = {
+  model: "claude-opus-5-5",
+  max_tokens: 64000,
+  output_config: { effort: "high" },
+  thinking: { type: "adaptive", display: "summarized" },
+} satisfies AnthropicSettings;
+
+// Override settings per call with standard object spread.
+const title = await text(
+  claude({
+    messages: [user(textPart("Give this conversation a title."))],
+    settings: { ...baseSettings, output_config: { effort: "low" }, stop_sequences: ["\n"] },
+  }),
+);
+
+// Inspect Anthropic-specific response metadata on a finished model turn.
+const messages: AnthropicMessage[] = [user(textPart("Count to three."))];
+messages.push(...(await collect(claude({ messages, settings: baseSettings }))));
+
+const turn = messages.at(-1);
+if (turn?.from === "model") {
+  turn.id; // "msg_01..."
+  turn.model; // Model ID reported by Anthropic
+  turn.details?.anthropic?.request_id; // Request ID for Anthropic support
+  turn.details?.anthropic?.stop_sequence; // Matched stop sequence, if any
+  turn.details?.anthropic?.usage; // Full Anthropic usage object (cache tiers, server_tool_use, service_tier)
+}
+```
+
+### Settings Rules
+
+- **Required fields:** `request.settings` is required and must specify `model` and `max_tokens`. Omitting `request.settings` throws before sending a request.
+- **Pass-through forwarding:** `anthropic()` forwards `request.settings` unchanged and keeps no state between requests. New API parameters or betas become typed automatically when you upgrade `@anthropic-ai/sdk`.
+- **Request-owned fields:** `messages`, `system`, and user-defined tools belong on the request, not in `request.settings`. If `request.shape` is set, it overrides any `format` field inside `request.settings.output_config`.
+- **Reasoning display:** Set `thinking: { type: "adaptive", display: "summarized" }` in `request.settings` to stream `reasoning` parts for UI display.
+- **Response metadata:** Finished turns store the Anthropic message object (excluding `content`) plus `request_id` under `turn.details.anthropic`. Metadata is never re-sent on subsequent requests.
+- **Multi-vendor safety:** `request.settings` carries no vendor namespace wrapper. When routing across multiple providers (for example with [`@ai-patterns/fallback`](/packages/fallback)), bind each provider's settings in a closure so settings meant for one vendor are never sent to another. See [Settings & History Cleanup](/guide/settings-and-history) for details.
+- **Request options:** Timeouts, custom HTTP headers, and retry counts are SDK call options rather than `request.settings`. See [Per-Request Timeouts, Retries & Headers](/providers/anthropic/betas-and-options#per-request-timeouts-retries-headers).
+
+## Cloud Hosts: Bedrock, Vertex AI & Foundry
+
+`anthropic()` only requires one method on the client: `client.beta.messages.stream`. Any official Anthropic cloud SDK client implements this interface and works directly with `anthropic()`.
+
+| Client Class | Package |
+|---|---|
+| `Anthropic` | `@anthropic-ai/sdk` |
+| `AnthropicBedrock`, `AnthropicBedrockMantle` | `@anthropic-ai/bedrock-sdk` |
+| `AnthropicVertex` | `@anthropic-ai/vertex-sdk` |
+| `AnthropicFoundry` | `@anthropic-ai/foundry-sdk` |
+
+```ts
+import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { anthropic } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new AnthropicBedrock());
+
+const answer = await text(
+  claude({
+    messages: [user(textPart("Write a haiku about rain."))],
+    settings: { model: "us.anthropic.claude-opus-5-5-v1:0", max_tokens: 4096 },
+  }),
+);
+```
+
+- **SDK installation and auth:** Install the cloud SDK package alongside `@anthropic-ai/sdk`. Authentication is configured through the cloud SDK client.
+- **Namespace:** Keep using `anthropic()` (not `named()`) for Claude on Bedrock, Vertex AI, and Foundry. The model and its wire blocks are still Anthropic's, so emitted `native` parts and `details` use the `"anthropic"` namespace.
+- **Cloud model IDs:** Pass the cloud host's model identifier in `request.settings.model`.
+- **Feature availability:** A cloud host may not support every beta header or server-side tool available on the direct Anthropic API. The provider forwards `request.settings` unchanged and surfaces any error returned by the cloud host.
+- **Structural client type:** The `AnthropicClient` type is exported for custom wrappers. Any object providing `beta.messages.stream` satisfies `AnthropicClient`.
+
+## Anthropic-Compatible APIs (`named`)
+
+Third-party vendors that expose an Anthropic-compatible `/v1/messages` endpoint can be reached by pointing `Anthropic` at the vendor's `baseURL` and constructing a provider with `named("<vendor>")`.
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { named } from "@ai-patterns/anthropic-provider";
+
+const { provider, params, read, cleaned } = named("deepseek");
+
+const deepseek = provider(
+  new Anthropic({
+    baseURL: "https://api.deepseek.com/anthropic",
+    apiKey: process.env.DEEPSEEK_API_KEY,
+  }),
+);
+
+const answer = await text(
+  deepseek({
+    messages: [user(textPart("Write a haiku about rain."))],
+    settings: { model: "deepseek-v4-pro", max_tokens: 8000 },
+  }),
+);
+```
+
+### Namespace Isolation & Typing
+
+- **Scoped namespace:** `named(vendor)` tags every emitted `native` part and `details` entry with `vendor`, reads per-part/per-tool/per-result hints under `settings[vendor]`, and prefixes provider-thrown errors with `${vendor}:`. Request-level `request.settings` remains unwrapped.
+- **Default export equivalence:** `anthropic`, `params`, `read`, and `cleaned` exported at the package root are the result of `named("anthropic")`.
+- **Generic types:** Parameterize `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, and `AnthropicOut<"deepseek">` with the vendor name literal. Omitting the type parameter defaults to `"anthropic"`.
+- **Literal vs. dynamic names:** Passing a string literal preserves strict TypeScript checking for hints and `details`. Passing a dynamic `string` relaxes hint and `details` types so they go unchecked.
+- **One name per API dialect:** `cleaned()` identifies a provider's own `native` parts solely by namespace name. If the same vendor is accessed through two different API dialects in the same conversation history (for example, Anthropic Messages and OpenAI Responses), assign a distinct name to each dialect (such as `"ollama"` and `"ollama-responses"`).
+- **Vendor capability differences:** `named(vendor)` sends requests in Anthropic's wire format via `client.beta.messages.stream` (`POST <baseURL>/v1/messages`) and types settings against `@anthropic-ai/sdk`. A third-party endpoint may reject or silently ignore unsupported Anthropic settings, tools, or betas.
+
+### Sharing One History Across Vendors
+
+Assigning distinct names allows one conversation history to move safely between Anthropic and an Anthropic-compatible vendor when each provider is preceded by its own `cleaned()` helper:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { anthropic, cleaned, named, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+
+const claude = anthropic(new Anthropic());
+const deepseekKit = named("deepseek");
+const deepseek = deepseekKit.provider(
+  new Anthropic({
+    baseURL: "https://api.deepseek.com/anthropic",
+    apiKey: process.env.DEEPSEEK_API_KEY,
+  }),
+);
+
+const messages: AnthropicMessage<"anthropic" | "deepseek">[] = [
+  user(textPart("Why is the sky blue?")),
+];
+
+messages.push(
+  ...(await collect(
+    deepseek({
+      messages: deepseekKit.cleaned(messages),
+      settings: { model: "deepseek-v4-pro", max_tokens: 8000 },
+    }),
+  )),
+);
+
+messages.push(user(textPart("And at sunset?")));
+
+messages.push(
+  ...(await collect(
+    claude({
+      messages: cleaned(messages),
+      settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+    }),
+  )),
+);
+```
+
+- **Thinking isolation:** DeepSeek's thinking blocks are stored as `native` parts under `"deepseek"`. Anthropic's `cleaned()` strips non-`"anthropic"` `native` parts so Anthropic receives only the turn text instead of foreign thinking blocks with incompatible signatures. The reverse holds when calling `deepseekKit.cleaned(messages)`.
+- **Without `cleaned()`:** Both providers forward all `native` parts as-is regardless of namespace. Never point `anthropic(client)` at a third-party vendor, or its thinking blocks will be labeled `"anthropic"` and `cleaned()` will be unable to separate them.
+- **Hints and sources:** Sources, toolset metadata, and per-part hints require no cleanup because each provider reads only its own namespace entry.
+- **Settings still require closure binding:** `request.settings` is untagged and shares one TypeScript type across names. Bind settings per provider as shown in [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks).
+
+## Ollama (Local Anthropic-Compatible Endpoint)
+
+[Ollama](https://ollama.com) exposes an Anthropic-compatible endpoint locally without an API key:
+
+```sh
+ollama pull qwen3:4b
+ollama serve
+```
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { named } from "@ai-patterns/anthropic-provider";
+
+// Ollama requires no API key, but @anthropic-ai/sdk requires a non-empty string.
+const ollama = named("ollama").provider(
+  new Anthropic({ baseURL: "http://localhost:11434", apiKey: "ollama" }),
+);
+
+const answer = await text(
+  ollama({
+    messages: [user(textPart("Write a haiku about rain."))],
+    settings: { model: "qwen3:4b", max_tokens: 2000 },
+  }),
+);
+```
+
+### Ollama Behavioral Caveats
+
+Ollama silently ignores several Anthropic request fields instead of returning an error:
+
+| Request Feature | Ollama Behavior (Anthropic Endpoint) |
+|---|---|
+| `request.shape` (structured outputs) | Silently ignored; model responds in prose rather than JSON. |
+| `tool_choice` naming a specific tool | Silently ignored; model may reply in text without calling the tool. |
+| PDF documents | Accepted without error, but not read. |
+| History exceeding loaded context window | Silently truncated; turn ends with `end: "stop"` while dropping earlier messages (visible only via lower `usage.input`). |
+| `num_ctx` in `request.settings` or `options` | Silently ignored; model stays at its loaded context length. |
+| Anthropic native tools (e.g. `web_search`) | Emits two `native` parts: the model's search request and a result with error `"unavailable"`. |
+| `cache_control` breakpoints | Accepted without error. |
+| Image by URL | Rejected with `"Only base64 images are supported."` Send raw bytes instead. |
+
+### Increasing Ollama Context Length
+
+Because Ollama ignores `num_ctx` when sent through the Anthropic-compatible endpoint, configure the context window on the Ollama server or via a custom `Modelfile`:
+
+```sh
+# Option 1: Create a derived model with a larger context window
+printf 'FROM qwen3:4b\nPARAMETER num_ctx 16384\n' > Modelfile
+ollama create qwen3-16k -f Modelfile
+
+# Option 2: Set the default context window for all models when starting Ollama
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+```
+
+### Comparing Ollama's Three API Endpoints
+
+Ollama serves the same local models over three API dialects. Behavior differs by dialect:
+
+| Capability | Anthropic (`@ai-patterns/anthropic-provider`) | Chat Completions (`@ai-patterns/chat-completions-provider`) | OpenAI Responses (`@ai-patterns/openai-provider`) |
+|---|---|---|---|
+| Reasoning output | Streamed as `reasoning` parts + `native` part | Stored in `details[name].unread.reasoning` (not shown as `reasoning`) | Streamed as `reasoning` parts + `native` part |
+| Structured outputs (`shape`) | Silently ignored | Enforced JSON | Enforced JSON |
+| Truncated by token limit | `end: "length"` | `end: "length"` | `end: "stop"` (Ollama reports completed) |
+| Images | Bytes work; URLs rejected | Bytes work; URLs rejected | Bytes work |
+
+When mixing multiple Ollama dialects in one history, assign distinct names to `named()` (for example, `"ollama-anthropic"` vs. `"ollama-responses"`).
+
+## Custom SDK Call Wrappers (`params` & `read`)
+
+`anthropic()` is composed of two exported functions:
+
+- `params(request)` converts an `AnthropicRequest` into the body object for `client.beta.messages.stream`.
+- `read(stream)` converts an Anthropic beta message stream into `@ai-patterns/conversation` chunks ending with one `end` chunk.
+
+Call them directly when you need access to raw SDK events, HTTP response headers, or SDK request options:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { append, textPart, user, type Reply } from "@ai-patterns/conversation";
+import { params, read, type AnthropicOut, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+
+const client = new Anthropic();
+const controller = new AbortController();
+
+const request: AnthropicRequest = {
+  messages: [user(textPart("Write a haiku about rain."))],
+  settings: { model: "claude-opus-5-5", max_tokens: 4096 },
+};
+
+const stream = client.beta.messages.stream(params(request), {
+  signal: controller.signal,
+  timeout: 30_000,
+});
+
+stream.on("streamEvent", (event) => {
+  if (event.type === "message_start") {
+    console.log("Message ID:", event.message.id);
+  }
+});
+
+let reply: Reply<AnthropicOut> = [];
+for await (const chunk of read(stream)) {
+  reply = append<AnthropicOut>(reply, chunk);
+}
+
+const remaining = stream.response?.headers.get("anthropic-ratelimit-requests-remaining");
+```
+
+- **Event listeners:** `stream.on("streamEvent", ...)` receives every raw Anthropic SSE event without interfering with `read(stream)`.
+- **HTTP response access:** `stream.response` exposes the `Response` object (including headers) once response headers arrive.
+- **Request options and `signal`:** Pass SDK options (`headers`, `timeout`, `maxRetries`, `signal`) as the second argument to `client.beta.messages.stream`. `params(request)` does not include `request.signal`.
+- **Eager vs. lazy execution:** Calling `client.beta.messages.stream(...)` initiates the HTTP request immediately, whereas `anthropic(client)(request)` defers sending until the returned iterable is first read.
+- **Beta namespace required:** Always use `client.beta.messages.stream` rather than `client.messages.stream`. The non-beta stream helper only accumulates stable block types and drops or corrupts beta-only blocks.
+- **Structural stream input:** `read()` accepts any object implementing the stream's async events, `currentMessage`, `finalMessage()`, and `request_id`.
+- **Custom names:** `named(vendor)` exports scoped `params` and `read` functions under `vendor`.
+
+For reusable provider wrappers that attach timeouts, headers, or capture response headers into `turn.details`, see [Anthropic Betas, Request Options & Headers](/providers/anthropic/betas-and-options).
+
+## Live API Verification Notes
+
+<details>
+<summary>Cloud SDKs, DeepSeek, and Ollama test logs (2026-12-04)</summary>
+
+- **Bedrock, Vertex AI, and Foundry SDKs:** Verified with mocked `fetch` that each client targets the expected cloud endpoint URL and that full responses are parsed identically to `Anthropic`. None were run against live cloud deployments, and cross-cloud history portability was not tested live.
+- **DeepSeek (`https://api.deepseek.com/anthropic`):** Verified with mocked `fetch` that `named("deepseek")` targets the configured `baseURL` and round-trips cross-vendor histories with `anthropic` when guarded by each provider's `cleaned()`. Not run against DeepSeek's live API.
+- **Ollama 0.40.21 (tested live on 2026-12-04):**
+  - **Text, tools, thinking, cancellation (`qwen3:4b`):** Verified plain replies with system prompts, streaming tool input (`tool_input`), multi-call turns (two calls in one turn), tool result round-trips, immediate cancellation mid-stream, `end: "length"` on `max_tokens` truncation, and `reasoning` + unsigned `native` thinking parts round-tripping in history. Models without vision (`qwen3:4b`) or tool support return explicit errors when given unsupported inputs.
+  - **Context window truncation (`qwen3:4b`):** At the default 4,096-token context window, sending ~7,500 tokens with a secret word at the beginning ended with `end: "stop"` and forgot the word; `usage.input` reported `3,787`. Sending `num_ctx` in `request.settings` or `options` had no effect. Creating a `Modelfile` with `PARAMETER num_ctx 16384` or starting Ollama with `OLLAMA_CONTEXT_LENGTH=16384` preserved the full conversation (`usage.input` reported `7,557` and the model recalled the word).
+  - **Images (`gemma3:4b` without tools; `bonsai-2:4b` with tools):** Verified solid-color identification, left/right spatial ordering of two-half images, multi-image ordering in one message, and image tool results (including swapped halves and missing-image verification). A 64×64 image added ~270 input tokens on `gemma3:4b` and ~11 input tokens on `bonsai-2:4b`. URL images failed with `"Only base64 images are supported."`
+  - **Not tested:** Ollama hosted cloud servers.
+
+</details>
