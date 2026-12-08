@@ -1,5 +1,5 @@
 // The only file that imports Google's SDK.
-import type { Interactions } from "@google/genai";
+import type { AutomaticContinuationOption, Interactions } from "@google/genai";
 import type {
   AnyMessage,
   ByProvider,
@@ -37,10 +37,16 @@ import type {
  *
  * The two are one call. An agent's has `agent` where a model's has `model`,
  * and `agent_config` where a model's has `generation_config`.
+ *
+ * The call takes one option that the SDK keeps in a type of its own, beside
+ * the request's: `automatic_continuation`. The SDK reads it and sends Google
+ * nothing of it, so it is among the params here as it is in the SDK's call.
  */
-export type GeminiBody =
+export type GeminiBody = (
   | Interactions.InteractionCreateParams.CreateModelInteractionParamsStreaming
-  | Interactions.InteractionCreateParams.CreateAgentInteractionParamsStreaming;
+  | Interactions.InteractionCreateParams.CreateAgentInteractionParamsStreaming
+) &
+  AutomaticContinuationOption;
 
 /** One event of the SDK's stream, as Google sent it. */
 export type GeminiEvent = Interactions.InteractionSSEEvent;

@@ -61,6 +61,7 @@ const answer = await text(
 ```
 
 - They are everything `interactions.create` takes besides `input`, `system_instruction` and `stream`, for a model or for [one of Google's agents](#an-agent-of-googles). Among them are `model`, `store`, `previous_interaction_id` and `response_format`, and `tools` for [the tools Google defines](#googles-own-tools). It is the SDK's own type, so a setting Google adds later needs nothing but a newer SDK.
+- **Two of them are the SDK's own:** `api_version`, and `automatic_continuation`, which says whether the SDK carries on [a reply longer than one request](#a-paused-turn-with-none-after-it). The SDK reads each from what it is given.
 - Most of what shapes a reply sits one level down, in `generation_config`: `max_output_tokens`, `thinking_level`, `thinking_summaries`, `tool_choice`, `temperature`.
 - They are sent as they are. The provider fills nothing in, and keeps nothing from one request to the next.
 - A request with no settings is refused before anything is sent: there is no model or agent to send it to.
@@ -306,24 +307,23 @@ const turns = await collect(flash({ messages, settings: long }));
 
 ### A paused turn with none after it
 
-A stream ends on a paused turn where the SDK was told not to make the next request, which a client of your own can do:
+A stream ends on a paused turn where the SDK is told not to make the next request. That is an option of the SDK's own, `automatic_continuation`, and goes in `settings` with the rest:
 
 ```ts
-const flash = gemini({
-  interactions: {
-    create: (body, options) => ai.interactions.create({ ...body, automatic_continuation: false }, options),
-  },
-});
+const once = { ...long, automatic_continuation: false };
 ```
+
+- **The SDK reads it, and sends Google nothing of it.** It then makes the one request, and says so once on the console.
+- **With `background: true` the SDK refuses it,** with an error of its own: in the background it is Google that carries on.
 
 The core says of a paused turn to send the history back. At Google that does not carry it on: Google refuses a history that ends on a model turn. It carries on from the token in the turn's `details`, and wants the paused turn left out of what is sent. `resumed` changes a request to that:
 
 ```ts
 import { resumed } from "@ai-patterns/gemini-provider";
 
-const turns = await collect(flash({ messages, settings: long }));
+const turns = await collect(flash({ messages, settings: once }));
 // One turn, which ends as "pause".
-const more = await collect(flash(resumed({ messages: [...messages, ...turns], settings: long })));
+const more = await collect(flash(resumed({ messages: [...messages, ...turns], settings: once })));
 // The turn that carries it on. The history is then [...messages, ...turns, ...more].
 ```
 
@@ -332,7 +332,7 @@ What `resumed` does, where the request's messages end on a paused turn of Google
 - **The token goes in `settings`,** as `continuation_token`.
 - **Where Google kept the interaction, the turn's id goes there too,** as `previous_interaction_id`, and no message is sent. Google holds what the reply was written to. That is so unless the request says `store: false`.
 - **Where it did not, the messages before the paused turns are sent:** what the first request was given.
-- **The request is otherwise as it was:** its `system`, its tools and the rest of its `settings` go again.
+- **The request is otherwise as it was:** its `system`, its tools and the rest of its `settings` go again. So with `automatic_continuation: false` among them, the request that carries on is one request as well.
 - **Any other request is given back as it is,** and so is one resumed already. The provider does none of this itself.
 
 So it can stand before the provider for every request:
@@ -348,6 +348,7 @@ const whole = (request: GeminiRequest) => flash(resumed(request));
 - **A token is not spent by use.** The SDK had carried on from that one already, and Google took it again.
 - **A history that ends on a model turn was sent on 2026-12-07,** on `gemini-3.8-flash` and on `gemini-4-hydrogen`: a turn that had run out part way, three times on each, and a whole answer, once on each. Google refused every one with a 400, about a tenth of a second on. A real paused turn was not sent that way: what goes back is the same, a thought and a text that breaks off.
 - **Where Google did not keep the interaction, it has not been tried.** What `resumed` sends there is what the SDK's own notes say to send.
+- **The setting was tried with the SDK and canned replies, and not against Google.** A client of its own that added the option to what it was given made the request Google took on 2026-12-07, and the setting comes to the same call.
 - **Where a request of the SDK's own fails after the first, the stream throws the SDK's error,** which holds a token of its own. That has not been tried.
 - A provider made by `named` has its own, as `named("other").resumed`.
 
@@ -523,6 +524,7 @@ const model = vendor.provider(client);
 - `named(name)` gives `params`, `read`, `provider`, `cleaned` and `resumed`. `named("gemini")` gives what this package exports.
 - The name is on every `native` part the provider yields, and it is the one entry the provider reads in a `settings` and writes in a `details`.
 - One name stands for one form of API.
+- The SDK's own options, `api_version` and `automatic_continuation`, are in the settings under every name. A client that is not Google's SDK is given them with the rest, and what it makes of them is its own.
 
 ## Make the call yourself
 
