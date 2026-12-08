@@ -10,6 +10,7 @@ import {
   file,
   fitSchema,
   fitToolIds,
+  isNative,
   isReasoning,
   isSchemaError,
   isSource,
@@ -20,6 +21,7 @@ import {
   parse,
   partial,
   pendingToolCalls,
+  stripped,
   supported,
   toolResult,
   text,
@@ -2276,6 +2278,216 @@ test("fitSchema() refuses by letting fit throw, and leaves alone what is not a s
     fitSchema(list, () => ({})),
     list,
   );
+});
+
+test("isNative() narrows NativePart and rejects every other part type", () => {
+  const nativePart: NativePart = {
+    type: "native",
+    provider: "custom-vendor",
+    value: { opaque: true },
+  };
+  const native: Part = nativePart;
+  assert.equal(isNative(native), true);
+  if (isNative(native)) {
+    assert.equal(native.provider, "custom-vendor");
+    assert.deepEqual(native.value, { opaque: true });
+  }
+
+  const reasoningPart: ReasoningPart = { type: "reasoning", text: "hmm" };
+  const toolInputPart: ToolInputPart = {
+    type: "tool_input",
+    id: "1",
+    name: "weather",
+    text: "{",
+  };
+  const sourcePart: SourcePart = { type: "source", url: "https://example.com" };
+  const endPart: End = { type: "end", reason: "stop" };
+  const others: Part[] = [
+    textPart("hi"),
+    reasoningPart,
+    file("image/png", new Uint8Array([1, 2])),
+    toronto,
+    toolInputPart,
+    sourcePart,
+    answer,
+    endPart,
+  ];
+  for (const part of others) assert.equal(isNative(part), false);
+});
+
+test("stripped() drops native, reasoning, tool_input, details, settings, and model-turn metadata", () => {
+  const vendorMeta = {
+    details: { vendorA: { raw: 1 } },
+    settings: { vendorB: { cache: true } },
+  };
+  const img = file("image/png", new Uint8Array([1, 2, 3]));
+  const userNative: NativePart = {
+    type: "native",
+    provider: "vendorA",
+    value: { x: 1 },
+  };
+  const modelReasoning: ReasoningPart = {
+    type: "reasoning",
+    text: "thinking...",
+    ...vendorMeta,
+  };
+  const modelNative: NativePart = {
+    type: "native",
+    provider: "vendorA",
+    value: { sig: "abc" },
+  };
+  const modelToolInput: ToolInputPart = {
+    type: "tool_input",
+    id: "1",
+    name: "weather",
+    text: "{\"city\":",
+  };
+  const cited: SourcePart = {
+    type: "source",
+    span: 10,
+    url: "https://example.com",
+    ...vendorMeta,
+  };
+  const history: AnyMessage[] = [
+    {
+      from: "user",
+      content: [
+        { ...textPart("Check weather"), ...vendorMeta },
+        { ...img, details: { vendorA: { id: "f1" } } },
+        userNative,
+      ],
+      ...vendorMeta,
+    },
+    {
+      from: "model",
+      content: [
+        modelReasoning,
+        modelNative,
+        modelToolInput,
+        { ...toronto, ...vendorMeta },
+      ],
+      end: "stop",
+      usage: { input: 100, output: 20, cacheRead: 50 },
+      id: "resp_1",
+      model: "some-model-v1",
+      ...vendorMeta,
+    },
+    {
+      from: "tool",
+      content: [
+        {
+          type: "tool_result",
+          id: "1",
+          content: [{ ...textPart("18C"), ...vendorMeta }],
+          ...vendorMeta,
+        },
+        {
+          type: "tool_result",
+          id: "2",
+          content: [],
+          details: { vendorA: { ok: true } },
+        },
+      ],
+      ...vendorMeta,
+    },
+    {
+      from: "model",
+      content: [{ ...textPart("It is 18C."), ...vendorMeta }, cited],
+      end: "stop",
+      usage: { input: 140, output: 12 },
+      id: "resp_2",
+      model: "some-model-v1",
+    },
+  ];
+
+  const snapshot = structuredClone(history);
+  const out = stripped(history);
+  const plainCited: SourcePart = {
+    type: "source",
+    span: 10,
+    url: "https://example.com",
+  };
+
+  assert.deepEqual(out, [
+    {
+      from: "user",
+      content: [textPart("Check weather"), img],
+    },
+    {
+      from: "model",
+      content: [toronto],
+    },
+    {
+      from: "tool",
+      content: [
+        { type: "tool_result", id: "1", content: [textPart("18C")] },
+        { type: "tool_result", id: "2", content: [] },
+      ],
+    },
+    {
+      from: "model",
+      content: [textPart("It is 18C."), plainCited],
+    },
+  ]);
+
+  // Original input was not mutated.
+  assert.deepEqual(history, snapshot);
+
+  // Idempotent and returns the same reference on a second pass.
+  assert.equal(stripped(out), out);
+});
+
+test("stripped() drops messages whose content is empty after stripping", () => {
+  const onlyReasoning: ReasoningPart = { type: "reasoning", text: "only thought" };
+  const onlyNative: NativePart = { type: "native", provider: "any", value: { sig: "1" } };
+  const onlyInput: ToolInputPart = { type: "tool_input", id: "1", name: "t", text: "{" };
+  const history: AnyMessage[] = [
+    user(textPart("hi")),
+    {
+      from: "model",
+      content: [onlyReasoning, onlyNative, onlyInput],
+      end: "length",
+    },
+    { from: "user", content: [] },
+    { from: "model", content: [textPart("done")], end: "stop" },
+  ];
+
+  assert.deepEqual(stripped(history), [
+    { from: "user", content: [textPart("hi")] },
+    { from: "model", content: [textPart("done")] },
+  ]);
+});
+
+test("stripped() preserves references when nothing changes and shares unchanged turns", () => {
+  const empty: readonly AnyMessage[] = [];
+  assert.equal(stripped(empty), empty);
+
+  const cleanUser = user(textPart("hello"));
+  const cleanModel: ModelMessage<TextPart> = {
+    from: "model",
+    content: [textPart("world")],
+  };
+  const cleanTool: ToolMessage = {
+    from: "tool",
+    content: [answer],
+  };
+  const clean: readonly AnyMessage[] = [cleanUser, cleanModel, cleanTool];
+  assert.equal(stripped(clean), clean);
+
+  // Mixed history: clean turns keep their exact object references, dirty turns are copied.
+  const dirty: ModelMessage<Part> = {
+    from: "model",
+    content: [textPart("reply")],
+    end: "stop",
+    usage: undefined,
+    details: undefined,
+  };
+  const mixed: readonly AnyMessage[] = [cleanUser, dirty];
+  const out = stripped(mixed);
+  assert.notEqual(out, mixed);
+  assert.equal(out[0], cleanUser);
+  assert.notEqual(out[1], dirty);
+  assert.deepEqual(Object.keys(out[1]!), ["from", "content"]);
 });
 
 // What a schema gives `parse`, as the compiler sees it. `npm run typecheck` fails if one of these types is off.
