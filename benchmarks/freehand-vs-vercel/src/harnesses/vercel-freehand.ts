@@ -34,6 +34,8 @@ function makeVercelModel(
       model: a(model),
       providerOptions: {
         anthropic: {
+          thinking: { type: "adaptive" },
+          effort: "high",
           cacheControl: { type: "ephemeral" },
         },
       },
@@ -46,6 +48,7 @@ function makeVercelModel(
       providerOptions: {
         openai: {
           store: false,
+          reasoningEffort: "high",
         },
       },
     };
@@ -199,7 +202,7 @@ export async function runVercelFreehandHarness(input: HarnessRunInput): Promise<
         instructions,
         messages: active,
         tools: { bash },
-        maxOutputTokens: 16384,
+        maxOutputTokens: 32768,
         providerOptions: providerOptions as never,
         stopWhen: [
           isLoopFinished(),

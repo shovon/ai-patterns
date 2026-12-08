@@ -456,6 +456,8 @@ cd /workspace/repo
 git init -q
 git config user.email "dev@example.com"
 git config user.name "Dev"
+printf "__pycache__/\n*.pyc\n" > .gitignore
+git add .gitignore && git commit -q -m "Add Python gitignore"
 
 cat <<'PY' > calc.py
 def weighted_percentile(values, weights, q):

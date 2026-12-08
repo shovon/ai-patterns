@@ -31,7 +31,11 @@ function makeVercelModel(
     return {
       model: a(model),
       providerOptions: {
-        anthropic: { cacheControl: { type: "ephemeral" } },
+        anthropic: {
+          thinking: { type: "adaptive" },
+          effort: "high",
+          cacheControl: { type: "ephemeral" },
+        },
       },
     };
   }
@@ -40,7 +44,10 @@ function makeVercelModel(
     return {
       model: o(model),
       providerOptions: {
-        openai: { store: false },
+        openai: {
+          store: false,
+          reasoningEffort: "high",
+        },
       },
     };
   }
@@ -170,7 +177,7 @@ export async function runVercelIdiomaticHarness(input: HarnessRunInput): Promise
       isDesktop: input.isDesktop,
     }),
     tools,
-    maxOutputTokens: 16384,
+    maxOutputTokens: 32768,
     providerOptions: providerOptions as never,
     stopWhen: [
       isLoopFinished(),
