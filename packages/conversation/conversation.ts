@@ -385,6 +385,8 @@ export const isSource = (part: Part): part is SourcePart =>
   part.type === "source";
 export const isToolResult = (part: Part): part is ToolResult =>
   part.type === "tool_result";
+export const isNative = (part: Part): part is NativePart =>
+  part.type === "native";
 export const isEnd = (part: Part): part is End => part.type === "end";
 
 /** A text part that says `text`. Wherever text goes it goes as a part, and this is the short way to write one. */
@@ -710,6 +712,116 @@ export const totalUsage = (messages: readonly AnyMessage[]): Required<Usage> =>
     },
     { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
   );
+
+// ── Stripping vendor and display-only data ──────────────────────────────────
+
+const hasOpenFields = (value: Open): boolean =>
+  "details" in value || "settings" in value;
+
+const stripOpen = <T extends Open>(value: T): T => {
+  if (!hasOpenFields(value)) return value;
+  const { details: _d, settings: _s, ...rest } = value;
+  return rest as T;
+};
+
+const isSharedPart = (part: Part): boolean =>
+  !isNative(part) && !isReasoning(part) && !isToolInput(part);
+
+const stripToolResult = (result: ToolResult): ToolResult => {
+  const base = stripOpen(result);
+  const content = base.content.map(stripOpen);
+  const changed = content.some((item, i) => item !== base.content[i]);
+  return changed ? { ...base, content } : base;
+};
+
+/**
+ * Returns a copy of `messages` stripped of vendor-specific, display-only, and
+ * turn-metadata fields, using only `@ai-patterns/conversation`'s structural
+ * fields (no vendor names):
+ *
+ * - Drops `native`, `reasoning`, and `tool_input` parts.
+ * - Removes `details` and `settings` from every message, part, and nested
+ *   `tool_result` content part.
+ * - Removes `usage`, `id`, `model`, and `end` from model turns.
+ * - Drops messages whose `content` is empty after stripping.
+ *
+ * Non-mutating and idempotent. Returns `messages` unchanged by reference when
+ * nothing needed to be removed.
+ */
+export const stripped = <M extends AnyMessage>(
+  messages: readonly M[],
+): readonly M[] => {
+  const out: M[] = [];
+  let changed = false;
+
+  for (const message of messages) {
+    const said: AnyMessage = message;
+
+    if (said.from === "tool") {
+      if (said.content.length === 0) {
+        changed = true;
+        continue;
+      }
+      const content = said.content.map(stripToolResult);
+      const contentChanged = content.some(
+        (result, i) => result !== said.content[i],
+      );
+      if (!contentChanged && !hasOpenFields(said)) {
+        out.push(message);
+      } else {
+        const next: ToolMessage = { ...stripOpen(said), content };
+        out.push(next as M);
+        changed = true;
+      }
+      continue;
+    }
+
+    const content = said.content.filter(isSharedPart).map(stripOpen);
+    if (content.length === 0) {
+      changed = true;
+      continue;
+    }
+
+    const contentChanged =
+      content.length !== said.content.length ||
+      content.some((part, i) => part !== said.content[i]);
+
+    if (said.from === "model") {
+      const metaChanged =
+        hasOpenFields(said) ||
+        "usage" in said ||
+        "id" in said ||
+        "model" in said ||
+        "end" in said;
+      if (!contentChanged && !metaChanged) {
+        out.push(message);
+      } else {
+        const {
+          details: _d,
+          settings: _s,
+          usage: _u,
+          id: _i,
+          model: _m,
+          end: _e,
+          ...rest
+        } = said;
+        const next: ModelMessage<Part> = { ...rest, content };
+        out.push(next as M);
+        changed = true;
+      }
+    } else {
+      if (!contentChanged && !hasOpenFields(said)) {
+        out.push(message);
+      } else {
+        const next: UserMessage<Part> = { ...stripOpen(said), content };
+        out.push(next as M);
+        changed = true;
+      }
+    }
+  }
+
+  return changed ? out : messages;
+};
 
 // ── For provider authors: ids another provider issued ──────────────────────
 

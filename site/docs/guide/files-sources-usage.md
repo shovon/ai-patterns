@@ -129,7 +129,7 @@ if (turn?.from === "model") {
 
 ## Reasoning & Token Usage (`ReasoningPart` & `totalUsage`)
 
-- **`ReasoningPart` (`type: "reasoning"`):** Display-only model reasoning text, filtered with `isReasoning()`. Never sent back to vendors (vendor-required reasoning state travels as `NativePart`). For Anthropic, enable summarized thinking text with `thinking: { type: "adaptive", display: "summarized" }` in `settings`.
+- **`ReasoningPart` (`type: "reasoning"`):** Display-only model reasoning text, filtered with `isReasoning()`. Never sent back to vendors (vendor-required reasoning state travels as `NativePart`, filtered with `isNative()`). For Anthropic, enable summarized thinking text with `thinking: { type: "adaptive", display: "summarized" }` in `settings`.
 - **`totalUsage(messages)`:** Sums token usage across all model turns in a history: `{ input, output, cacheRead, cacheWrite, reasoning }`.
 - **`reasoning` tokens are a subset of `output`:** `usage.output` already includes reasoning tokens; `usage.reasoning` breaks them out separately when reported by the provider (turns that omit `reasoning` contribute `0` to the sum).
 - **Vendor-specific billing fields:** Additional counters (such as Anthropic's cache breakdown by TTL, server tool use, or service tier) live in `turn.details.<provider>.usage`.

@@ -76,3 +76,51 @@ Each provider documents its exact cleanup steps (for example, Anthropic's `clean
 - **Composable from primitives:** Built from `answerToolCalls()` and `fitToolIds()` exported by `@ai-patterns/conversation`, paired with each provider's `notRun`, `fitsId`, and `freshId` exports. To apply only one step, call it directly (e.g., `answerToolCalls(messages, notRun)`).
 - **Scoped for `named()` providers:** Providers created via `named("deepseek")` expose `named("deepseek").cleaned`, which preserves `"deepseek"` `native` parts and strips others.
 - **Same pattern for custom transforms:** History trimming, windowing, or redaction follow the same shape—a pure function over `messages` placed in a closure in front of the provider.
+
+## Stripping Vendor & Display Data (`stripped`)
+
+While each provider's `cleaned()` keeps that provider's own `native` parts and response metadata, `stripped()` in `@ai-patterns/conversation` removes all vendor-specific, display-only, and turn-metadata fields using only structural checks (no vendor names). Use `stripped()` when serializing a compact history to disk, exposing an editable transcript to a human or model, or discarding all vendor state before handing a conversation to another system:
+
+```ts
+import { stripped, textPart, user, type AnyMessage } from "@ai-patterns/conversation";
+
+const history: AnyMessage[] = [
+  {
+    ...user(textPart("Check the build.")),
+    settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+  },
+  {
+    from: "model",
+    content: [
+      { type: "reasoning", text: "Inspecting logs..." },
+      { type: "native", provider: "anthropic", value: { type: "thinking", signature: "..." } },
+      textPart("The build passed."),
+    ],
+    end: "stop",
+    usage: { input: 120, output: 14 },
+    id: "msg_01",
+    model: "claude-opus-5-5",
+    details: { anthropic: { stop_reason: "end_turn" } },
+  },
+];
+
+const compact = stripped(history);
+// [
+//   { from: "user", content: [{ type: "text", text: "Check the build." }] },
+//   { from: "model", content: [{ type: "text", text: "The build passed." }] },
+// ]
+```
+
+### What `stripped()` Removes and Guarantees
+
+| Field or part | Behavior in `stripped(messages)` |
+| --- | --- |
+| `NativePart` (`isNative`), `ReasoningPart` (`isReasoning`), `ToolInputPart` (`isToolInput`) | Dropped from `content` |
+| Shared parts (`text`, `file`, `tool_call`, `tool_result`, `source`) | Preserved in order (including valid `tool_result` entries with empty `content: []`) |
+| `details` and `settings` | Removed from every message, part, and nested `tool_result.content` part |
+| `usage`, `id`, `model`, `end` on `ModelMessage` | Removed |
+| Messages with empty `content` after stripping | Dropped |
+
+- **Non-mutating and reference-preserving:** Returns a new array without mutating `messages`, reuses unchanged message and part references, and returns `messages` unchanged by reference when nothing needed removal.
+- **Idempotent:** Calling `stripped(stripped(messages))` returns the same reference and content as `stripped(messages)`.
+- **Vendor-blind by design:** `stripped()` never inspects `NativePart.provider` or `details`/`settings` keys. When you need to keep one provider's own `native` parts (such as Anthropic thinking blocks across turns), use that provider's `cleaned()` instead of `stripped()`.
