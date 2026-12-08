@@ -8,7 +8,7 @@
 | Around a tool | Every run of that tool: its input, and what it gave back or threw |
 | Around the agent | Everything that comes out of it: every chunk of every turn, and every tool result |
 
-Each can look, and each can change what it is given. None of them is in the library, and none needs anything from `agent`.
+Each can look, and each can change what it is given. None of them is in the library, and none needs anything from `agent`. The first two go in where the agent is made, before `agent` closes over its model and its tools: see [Sharing an agent](/agent/sharing-an-agent).
 
 ## The agent on this page
 

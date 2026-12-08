@@ -222,6 +222,50 @@ const withAClock = looping(model, answer);
 
 The loop is short enough to read whole, and [An agent](https://shovon.github.io/ai-patterns/patterns/an-agent) on the site shows its source. A rule that none of the above reaches is an edit to a copy of it.
 
+## Sharing an agent
+
+An agent made with `agent` is a closure over a model, some tools and `looping`. That is convenient where an application wires everything together, and a poor shape to export from a module meant for others to use.
+
+Export the agent's pieces—its instructions and its tools—and let the caller put them together:
+
+```ts
+import { textPart } from "@ai-patterns/conversation";
+import { agent, tool } from "@ai-patterns/agent";
+
+export const lookUpIn = (capitals: Record<string, string>) =>
+  tool(
+    {
+      name: "look_up",
+      description: "The capital of a country.",
+      schema: {
+        type: "object",
+        properties: { country: { type: "string" } },
+        required: ["country"],
+      },
+    },
+    async ({ country }) => [textPart(capitals[country] ?? "not known")],
+  );
+
+export const researcherIn = (capitals: Record<string, string>) => ({
+  system: [textPart("You are a researcher.")] as const,
+  tools: [lookUpIn(capitals)] as const,
+});
+```
+
+Where the application wires it up, the simple case is still one line:
+
+```ts
+const def = researcherIn(capitals);
+const researcher = agent(model, def.system, def.tools);
+```
+
+And every change the caller might need stays in reach:
+
+- **Around the model:** swapping vendors, adding a [fallback](https://shovon.github.io/ai-patterns/patterns/a-fallback) or changing what each request sends all sit around `model`, before `agent` closes over it.
+- **Around a tool:** logging raw errors, asking before a call runs, serializing parallel calls or reading state right after a tool mutates it all sit around each tool's `run` (see [Around an agent](https://shovon.github.io/ai-patterns/patterns/around-an-agent)).
+- **A loop of their own:** when history lives outside memory—such as a file a shell tool can edit mid-run—or when a rule belongs in the loop itself, the caller hands `def.system`, `specsOf(def.tools)` and `answering(specsOf(def.tools), runnersOf(def.tools))` to their own loop.
+- **Leave the stream open:** do not call `text` inside a shared agent and return a string. `text` buffers the run and drops every tool call, reasoning piece and usage report as it goes. Let the caller read the stream—or tap it with [`@ai-patterns/observer`](https://github.com/shovon/ai-patterns/blob/main/packages/observer/README.md) before calling `text` when only the final answer is wanted.
+
 ## What holds
 
 Four things are true of every agent, whatever its model says. Each is tested in this package.
@@ -237,3 +281,4 @@ Four things are true of every agent, whatever its model says. Each is tested in 
 - **A sub-agent's work is not in its caller's stream.** An agent used as a tool's runner gives its caller an answer, and nothing of the steps it took or what they cost. [`@ai-patterns/observer`](https://github.com/shovon/ai-patterns/blob/main/packages/observer/README.md) brings both into view for a reader that asks, with no agent changed, and [Watching a sub-agent](https://shovon.github.io/ai-patterns/patterns/watching-a-sub-agent) shows how.
 - **A sub-agent that stops to wait has no answer.** An agent used as a tool's runner, with `text(researcher(...))`, is run to its end. If it leaves a call waiting, `text` throws, and the model that called it reads a failure. Carrying on later would need somewhere for the sub-agent's own history to live, and nothing here keeps one.
 - **Every tool needs a name of its own.** Two of an agent's tools with one name are refused when the agent is made. One of its own and one of the request's are refused when it is asked, and that includes an agent around an agent, because the outer one's tools reach the inner one as the request's. An agent used as a tool of another is asked with a request of its own, so the two may share a name.
+- **An agent closes over its model, its tools and its loop.** Wrapping an agent that has already been made sees only what comes out of its stream: it cannot wrap individual tool runs or replace what the model is sent on subsequent turns inside one call (such as mid-run edits to a history kept on disc). Export the instructions and tools when the caller needs those hooks: see [Sharing an agent](#sharing-an-agent).
