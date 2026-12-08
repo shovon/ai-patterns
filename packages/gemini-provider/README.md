@@ -73,7 +73,7 @@ const answer = await text(
 Google keeps an interaction unless it is told not to, and goes on from one it kept.
 
 - **`store` is yours to say.** Left out, Google keeps the interaction. With `store: false` it keeps nothing, and gives the interaction no id.
-- **`previous_interaction_id` goes on from a kept interaction.** Only what is new is then sent as `messages`: a call's results, or the next question. The library holds no state, so which id to go on from is yours to keep.
+- **`previous_interaction_id` goes on from a kept interaction.** Only what is new is then sent as `messages`: the next question, or a call's results. Where a call's result is sent without the model's turn, Google still wants the function's name: say it in the result's `settings`, under `gemini` (see [Tools](#tools)). The library holds no state, so which id to go on from is yours to keep.
 - **A turn's id is the interaction's**, where Google gave one: `turn.id`. With `store: false` a turn has no `id`.
 
 The provider adds neither setting. A history sent whole, with `store: false`, is the way that works with every other provider.
@@ -105,7 +105,8 @@ const readFile = {
 - The entry takes every setting Google's API has for a function. It is sent as it is. What the tool is, its name, description and schema, comes from the tool.
 - Every other provider ignores the entry and is told the same tool.
 - A call arrives as a `tool_call`, with its input told as it is written, as `tool_input` parts. Every call Google made had an id.
-- **A result is sent with the name of its function.** Google refuses one without: "Name cannot be empty." A result holds its call's id and no name, so the provider reads the name from the call in the history. A result whose call is not in the history is sent with no name, and Google refuses it.
+- **A result is sent with the name of its function.** Google refuses one without: "Name cannot be empty." A result holds its call's id and no name, so the provider reads the name from the call in the history.
+- **Where the call is not in the history, say its name in the result's `settings`,** under the name `gemini`: `{ ...toolResult(call, output), settings: { gemini: { name: call.name } } }`. That is what going on from a kept interaction with `previous_interaction_id` needs when only the result is sent; sending the model's turn along works too, but Google counts the call's input twice. Where the call is in the history, its own name stands. A result with neither is sent with no name, and Google refuses it.
 - A result marked as an error is sent as one, and a result may hold a file.
 - A call's input goes to Google as an object. One that never became JSON, from a turn that was cut off, is the text the model wrote, and Google refuses it: "Expected an object, got string."
 
@@ -123,7 +124,8 @@ const settings = {
 
 - They are every tool the SDK knows but a function you define: Google Search, code execution, URL context, file search, Maps, retrieval, the computer and an MCP server.
 - **What each did arrives as `native` parts**, a call and then its result, in the order Google ran them. None is a call for you to run.
-- **Each goes back to Google as it came.** Google's stream gives a step as it begins and then its pieces, and never the step whole, so the provider joins each from its pieces. A search and a run of code, joined that way, were sent back and taken.
+- **Each goes back to Google as it came.** Google's stream gives a step as it begins and then its pieces, and never the step whole, so the provider joins each from its pieces. A search, a run of code and URL context, joined that way, were sent back and taken.
+- **URL context** brings in what each page holds, counted in `usage.input`, and fetched pages come with `source` parts and their spans. A page whose fetch gives status `error` does not mark the result step as an error, and the model answers all the same. On Vertex AI the sources have no `span` and follow a search step, even where only URL context was asked for.
 - A function of your own is refused in `settings.tools`, with an error that says it goes in the request's `tools`.
 - Every tool is sent. Where one of Google's and one of yours have the same name, both go, and what Google makes of that has not been tried.
 
@@ -272,10 +274,11 @@ Each source left then supports its passage, and what was written after it up to 
 | `budget_exceeded` | `length` | Read from its name |
 | `requires_continuation` | `pause` | Met: [a reply longer than one request](#a-reply-longer-than-one-request) |
 | `failed` | The stream throws | Read from its name |
-| Any other, `cancelled` among them | `unknown` | |
+| `cancelled` | `unknown` (with a key) or throws (Vertex AI) | Met: a closing event with a key, an `error` event on Vertex AI |
+| Any other | `unknown` | |
 
 - A stream that stops before Google says how the interaction ended throws. No `end` is made up.
-- **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On Vertex AI that is how a request Google refuses for what it holds arrives. Through the Gemini API the same request is refused before the stream, as the SDK's own error.
+- **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On Vertex AI that is how a request Google refuses for what it holds arrives, and how a cancelled background run ends ("The operation was cancelled."). Through the Gemini API a refused request fails before the stream, as the SDK's own error, and a cancelled run closes as `interaction.completed` with status `cancelled`, giving an empty turn that ends as `unknown`.
 - **`usage.output` is Google's output and its thinking, added.** Google counts thinking apart, as `total_thought_tokens`, and the library counts reasoning within the output. `usage.reasoning` is the thinking alone.
 - **`usage.input` is what the request held and what Google's own tools gave the model to read, added.** Google counts the second apart, as `total_tool_use_tokens`, and the library counts all the model read as input. `total_input_tokens` already counts the tokens read from a cache.
 - So `usage.input` and `usage.output` added are Google's `total_tokens`.
@@ -467,7 +470,7 @@ const flash = gemini(kept(ai));
 - **It keeps the events given since the last one that had an id,** for as long as the one stream is read, and nothing after. An agent's whole answer had no id on it, so there that is the answer.
 - Google's status updates are left out. It does not send them again in the same places, and `read` makes nothing of them.
 - An interaction Google did not keep has no id, so nothing can be picked up. Its stream is given as it is, and what it throws is thrown.
-- **An `error` event is no break.** `joined` gives it on and ends there, `read` throws for it, and your function is not asked. On Vertex AI that is how a request Google refuses arrives, and picking one up would mend nothing. Whether Google ever cuts a stream that way has not been seen: the cut at 600 seconds came as a stream that ends.
+- **An `error` event is no break.** `joined` gives it on and ends there, `read` throws for it, and your function is not asked. On Vertex AI that is how a request Google refuses arrives, and how a cancelled run ends, and picking either up would mend nothing. Whether Google ever cuts a stream that way has not been seen: the cut at 600 seconds came as a stream that ends.
 - **Should you meet such a cut, a few lines of your own have the event taken for a break.** Put around each stream, they throw for it. The stream then breaks there, and your function is told what was thrown, as `error`:
 
   ```ts
@@ -485,7 +488,7 @@ const flash = gemini(kept(ai));
     ),
   ```
 
-  A request Google refuses is then a break too, wherever Google kept the interaction, so your function has to tell the two apart by what `error` holds, or keep a limit. These lines have met no stream of Google's: a test holds them against a made-up one.
+  A request Google refuses, or a cancelled run on Vertex AI, is then a break too, wherever Google kept the interaction, so your function has to tell them apart by what `error` holds, or keep a limit. These lines have met no stream of Google's: a test holds them against a made-up one.
 - **It was tried on a model's reply in the background,** with the connection cut up to three times as the reply was written, before any event had an id and after. The text and the thought's signature were what Google kept, each time.
 - **It was tried on an agent's run as it ran,** with the connection cut at four places over two runs of Deep Research: before any event had an id, in the thinking after an event with no id, in a silence, and after the answer's first text. The text was what Google kept. The thought, the sources and a picture were what the run's stream gives when asked for from its start.
 - **It was read across the cut Google makes itself,** twice in one run of Deep Research. The stream ended 600 seconds after it was opened, `joined` picked it up, and the next stream carried on. The text was what Google kept, 63,854 characters, and its 271 sources and its picture were what the run's stream gives when asked for from its start.
@@ -508,7 +511,8 @@ const onVertex = gemini(new GoogleGenAI({ vertexai: true, project, location: "gl
 - A model that does not exist is refused with a 400 there, "not supported by the Interactions API", where the Gemini API gives a 404.
 - Not every model is served in every location. `gemini-3.6-flash` was not served in `global`.
 - **An interaction that was not kept has an empty id there**, where the Gemini API gives none. The provider takes an empty id for none, so a turn has no `id` either way. The turn's `details` hold it as it came.
-- **A search's steps come after the text there**, and its citations after them: see [Sources](#sources).
+- **A search's steps come after the text there**, and its citations after them: see [Sources](#sources). URL context does the same: its sources have no `span` and follow a search step, even where only URL context was asked for.
+- **A cancelled background run arrives as an `error` event there** ("The operation was cancelled."), where the Gemini API closes it as `interaction.completed` with status `cancelled`.
 - A reply with a search in it gave nothing for some twenty seconds after its stream began, and then all of it at once.
 
 ## Another vendor's API that works like Google's
@@ -556,36 +560,38 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - A shape with bounds and an object that is not closed, as written. Both.
 - A shape and a tool in one request, on three models: see [Structured outputs](#structured-outputs).
 - A picture as its bytes, with a `resolution` said. A tool result that holds a picture, and one marked as an error. Both.
+- Audio and video given as their bytes: a voice recording and a two-colour clip. Both.
 - Google Search, with its citations, and that history sent back with the search's steps joined from their pieces. Both. On Vertex AI the sources had no `span`.
 - Two more searches, with a key, whose passages end at no full stop: a citation's `end_index` is the byte after its passage.
 - A citation with no tool asked for, told again as its passage grew: 31 tellings of two passages in one reply, and the same 31 in the interaction as Google keeps it.
+- URL context, its steps sent back (with and without the tool on the next request), its sources, a failed fetch, and what it brought in counted in `usage.input`. Both. On Vertex AI the sources had no `span` and followed a search step.
 - Code execution, and that history sent back. Both.
 - A picture drawn by `gemini-3.1-flash-image`, and its turn sent back to it.
 - One Gemini model's turn given to another, with its thoughts and without, between four models.
 - A model that does not exist, and a request with no settings. Both.
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
+- A background reply cancelled at Google as it was written: an empty turn ending as `unknown` with a key, and an `error` event that throws on Vertex AI. Both.
+- An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider: the next question went on; a call's result alone was refused without its function's name, and taken once named (or with the model's turn sent along, which counted the call twice). Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
 - **An agent of Google's:** five runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. One of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke. And one of 73 minutes, with 337 searches and 271 sources, read through `joined` by three readers, one of them across two cuts that Google made.
 - **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider. Its paused turn was carried on once, with the request `resumed` makes of it. A history that ends on a model turn was sent as it is, and refused.
 - **A long reply in the background:** one of 70,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, through the provider with `joined` in the client. Google carried it on once, inside the one interaction. Its turn was then sent back to Google once, with a next question.
 - **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
-- **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
-  - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
-  - A call Claude or GPT made, answered and still under way, was refused by Google as it was. Cleaned, with the stand-in thought before the call, it was taken and answered.
-  - A history Gemini made, with a call in it, was carried on by Claude and by GPT, each with its own `cleaned` before it.
+- **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini` (through both the OpenAI and Chat Completions providers):**
+  - A history Claude or Chat Completions made, with a call in it and its exchange over, was carried on by Gemini as it was (Chat Completions on both doors). OpenAI's Responses history was refused for its reasoning item, and taken once cleaned.
+  - A call Claude, OpenAI or Chat Completions made, answered and still under way, was refused by Google as it was. Cleaned, with the stand-in thought before the call, it was taken and answered (Chat Completions on both doors).
+  - A history Gemini made, with a call in it, was carried on by Claude and by OpenAI, each with its own `cleaned` before it, and by Chat Completions both as it was and cleaned (both doors).
+  - Gemini behind a fallback with Claude, and Claude behind Gemini, including one history carried across both vendors' calls. Both.
 
 Not tried:
 
-- A turn that ends as `budget_exceeded`, `failed` or `cancelled`. Each is read from its name.
+- A turn that ends as `budget_exceeded` or `failed`. Each is read from its name.
 - Of a reply longer than one request: a paused turn carried on where Google did not keep the interaction. Of one in the background: its stream picked up, and one that Google carries on more than once.
 - A refusal, and a reply stopped by a safety setting.
-- An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider. It worked with the SDK alone on 2026-12-05.
-- URL context, file search, Maps, retrieval, the computer and an MCP server.
-- Audio and video, given or made.
+- File search, Maps, retrieval, the computer and an MCP server.
+- Audio and video, made.
 - Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
 - A stream cut with an `error` event. The cut Google makes at 600 seconds came as a stream that ends, which `joined` picks up, as it does one that throws. An `error` event it gives on, ending there, and `read` throws on one. The lines that have one taken for a break, under "A run in the background", have met none.
 - Whether the stream `create` gives is ever cut. One was open 3,534 seconds and was not.
 - A model's request in `v1beta`. Every other request here was made in the SDK's own version.
-- A failure once the stream has begun, other than Vertex AI's `error` event for a refused request.
-- Gemini behind a fallback with another vendor's model.
-- A history passed to or from the Chat Completions provider against a live API.
+- A failure once the stream has begun, other than Vertex AI's `error` event for a refused request or a cancelled run.
