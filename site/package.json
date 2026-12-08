@@ -7,7 +7,7 @@
     "dev": "vitepress dev",
     "build": "vitepress build",
     "preview": "vitepress preview",
-    "test": "node -C @ai-patterns/source --test \"*.test.ts\" \"written/**/*.test.ts\"",
+    "test": "node -C @ai-patterns/source --test \"*.test.ts\" \"docs/**/*.test.ts\"",
     "typecheck": "tsc"
   },
   "devDependencies": {

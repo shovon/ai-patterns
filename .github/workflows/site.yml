@@ -1,8 +1,8 @@
 name: Site
 
-# Builds the documentation site on every pull request, so that a README that
-# no longer cuts into pages is found before it merges. On main it also
-# publishes the site to GitHub Pages.
+# Builds the documentation site on every pull request to catch broken links,
+# invalid snippet directives, or failing embedded tests before merge. On main
+# it also publishes the site to GitHub Pages.
 #
 # Publishing needs GitHub Pages turned on for the repo, with "GitHub Actions"
 # as its source: Settings, then Pages.
@@ -56,7 +56,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-      # A link in a README that leads nowhere stops the build here.
+      # Dead links in site/docs stop the build here.
       - run: npm run build
 
       - if: github.ref == 'refs/heads/main'
