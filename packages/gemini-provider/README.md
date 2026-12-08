@@ -368,6 +368,7 @@ const turns = await collect(flash({ messages, settings: long }));
 - **Its stream can be picked up,** as that of any run in the background: see [A run in the background](#a-run-in-the-background). Outside the background a long reply's stream cannot be.
 - **The input is counted again all the same.** For a question of 149 tokens Google counted 65,834 in: the question twice, and the first 65,536 tokens once more. So by Google's count it is no cheaper than outside the background.
 - **It was seen once, on 2026-12-07:** a reply of 70,000 tokens on `gemini-4-hydrogen`, read through `joined`. Its first text was 65,339 characters and its second 4,464, and it closed as `incomplete` at its limit, so the turn ended as `length`. The stream did not break, so nothing was picked up.
+- **The turn goes back to Google as it is.** That one was sent as a history with a next question after it: a thought and a text twice in the one model turn. Google took it, and the model answered from both texts: asked which number it had written directly after the first text's last, it gave the second text's first. No token goes along.
 - **The model may stop a long task by itself.** A try before that one asked for a table of squares, and the model broke off at 25,454 tokens, naming its own mistakes. The one that went the distance asked it to count.
 
 ## Cancelling
@@ -564,7 +565,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
 - **An agent of Google's:** five runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. One of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke. And one of 73 minutes, with 337 searches and 271 sources, read through `joined` by three readers, one of them across two cuts that Google made.
 - **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider. Its paused turn was carried on once, with the request `resumed` makes of it. A history that ends on a model turn was sent as it is, and refused.
-- **A long reply in the background:** one of 70,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, through the provider with `joined` in the client. Google carried it on once, inside the one interaction.
+- **A long reply in the background:** one of 70,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, through the provider with `joined` in the client. Google carried it on once, inside the one interaction. Its turn was then sent back to Google once, with a next question.
 - **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini`:**
   - A history Claude made, with a call in it and its exchange over, was carried on by Gemini as it was. GPT's was refused for its reasoning item, and taken once cleaned.
@@ -574,7 +575,7 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 Not tried:
 
 - A turn that ends as `budget_exceeded`, `failed` or `cancelled`. Each is read from its name.
-- Of a reply longer than one request: a paused turn carried on where Google did not keep the interaction. Of one in the background: its turn sent back to Google, its stream picked up, and one that Google carries on more than once.
+- Of a reply longer than one request: a paused turn carried on where Google did not keep the interaction. Of one in the background: its stream picked up, and one that Google carries on more than once.
 - A refusal, and a reply stopped by a safety setting.
 - An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider. It worked with the SDK alone on 2026-12-05.
 - URL context, file search, Maps, retrieval, the computer and an MCP server.
