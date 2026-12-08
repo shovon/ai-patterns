@@ -1,0 +1,6 @@
+node_modules/
+.do-droplet.json
+.env
+# Keep committed summary.json and report.md; ignore raw per-task wire dumps and screenshots
+runs/*/*/
+runs/*.log

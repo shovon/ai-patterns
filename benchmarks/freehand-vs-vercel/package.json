@@ -1,0 +1,31 @@
+{
+  "name": "sdk-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node src/runner.ts",
+    "harbor-agent": "node src/harbor-adapter.ts",
+    "typecheck": "tsc --noEmit",
+    "report": "node src/report.ts"
+  },
+  "dependencies": {
+    "@ai-patterns/agent": "file:../../packages/agent",
+    "@ai-patterns/anthropic-provider": "file:../../packages/anthropic-provider",
+    "@ai-patterns/conversation": "file:../../packages/conversation",
+    "@ai-patterns/gemini-provider": "file:../../packages/gemini-provider",
+    "@ai-patterns/observer": "file:../../packages/observer",
+    "@ai-patterns/openai-provider": "file:../../packages/openai-provider",
+    "@ai-sdk/anthropic": "^4.0.114",
+    "@ai-sdk/google": "latest",
+    "@ai-sdk/openai": "latest",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@google/genai": "^3.7.0",
+    "ai": "^7.1.0",
+    "openai": "^7.69.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

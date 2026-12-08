@@ -1,0 +1,206 @@
+{
+  "runId": "smoke-claude-opus-5-5-check",
+  "createdAt": "2026-12-08T04:08:10.913Z",
+  "results": [
+    {
+      "taskId": "term-01-log-forensics",
+      "category": "terminal",
+      "harness": "ai-patterns",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "passed": true,
+      "verifyOutput": "PASS: log forensics exact match",
+      "turns": 5,
+      "toolCalls": 4,
+      "tokens": {
+        "inputUncached": 12,
+        "cacheRead": 12560,
+        "cacheWrite": 4812,
+        "inputTotal": 17384,
+        "output": 2099,
+        "reasoning": 120
+      },
+      "cacheHitRate": 0.7225034514496088,
+      "peakContextTokens": 5775,
+      "dollars": 0.26667,
+      "durationMs": 18933,
+      "edits": {
+        "attempts": 0,
+        "adopted": 0,
+        "parseReverts": 0,
+        "schemaReverts": 0,
+        "api400Reverts": 0
+      },
+      "httpRequests": 5,
+      "http4xxErrors": 0,
+      "finalAnswer": "I've written `/workspace/report.json`. Five orders were double-charged, overcharging customers 36,049 cents in total.\n\n```json\n{\n  \"affected_order_ids\": [\"ORD-10482\", \"ORD-11903\", \"ORD-12440\", \"ORD-15881\", \"ORD-17210\"],\n  \"total_overcharge_cents\": 36049,\n  \"first_incident_ts\": \"2026-11-15T10:20:10.800000Z\",\n  \"offending_gateway_node\": \"gw-east-3\"\n}\n```\n\n| Order | Duplicate charge time | Amount (cents) | Gateway node |\n|---|---|---|---|\n| ORD-10482 | 10:20:10.8 | 4599 | gw-east-3 |\n| ORD-11903 | 10:20:16.4 | 12900 | gw-east-3 |\n| ORD-12440 | 10:20:22.5 | 3250 | gw-east-3 |\n| ORD-15881 | 10:20:36.9 | 8900 | gw-east-3 |\n| ORD-17210 | 10:20:45.1 | 6400 | gw-west-1 |\n\n**How I got these numbers:**\n- **Overcharge:** I counted only the second charge as the overcharge, since the first one was legitimate. The five duplicate amounts add up to 36,049.\n- **Gateway node:** I matched each duplicate charge to the gateway log line with the same order and exact timestamp. Every one of those lines was a retry. gw-east-3 sent 4 of the 5 duplicates.\n- **First incident:** the earliest duplicate was ORD-10482 at 10:20:10.8 UTC. I copied the timestamp exactly as it appears in the log.\n\n**Excluded near-misses** (all on gw-east-3):\n- **ORD-13333:** double-charged by two workers 0.7 seconds apart, but it was refunded about 45 seconds later.\n- **ORD-14444:** charged by two workers, but 5 seconds apart, so outside the 2-second window.\n- **ORD-16666:** charged twice 0.4 seconds apart, but by the same worker (wk-01) both times.\n\nSome log lines have timestamps without fractional seconds, such as `10:20:10Z`. I parsed these as real times rather than comparing the text, so the time gaps above are correct. JSON validation passed.",
+      "turnLog": [
+        {
+          "turn": 1,
+          "contextTokens": 965,
+          "inputUncached": 4,
+          "cacheRead": 961,
+          "cacheWrite": 0,
+          "output": 84,
+          "reasoning": 0,
+          "dollars": 0.0078015,
+          "durationMs": 1098,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 2,
+          "contextTokens": 2152,
+          "inputUncached": 2,
+          "cacheRead": 961,
+          "cacheWrite": 1189,
+          "output": 126,
+          "reasoning": 0,
+          "dollars": 0.03321525,
+          "durationMs": 1542,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 3,
+          "contextTokens": 3051,
+          "inputUncached": 2,
+          "cacheRead": 2150,
+          "cacheWrite": 899,
+          "output": 830,
+          "reasoning": 58,
+          "dollars": 0.08236125,
+          "durationMs": 6708,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 4,
+          "contextTokens": 5441,
+          "inputUncached": 2,
+          "cacheRead": 3049,
+          "cacheWrite": 2390,
+          "output": 272,
+          "reasoning": 54,
+          "dollars": 0.069816,
+          "durationMs": 2828,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 5,
+          "contextTokens": 5775,
+          "inputUncached": 2,
+          "cacheRead": 5439,
+          "cacheWrite": 334,
+          "output": 787,
+          "reasoning": 8,
+          "dollars": 0.073476,
+          "durationMs": 6752,
+          "toolCalls": 0,
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "taskId": "desk-01-visual-badge-window",
+      "category": "desktop",
+      "harness": "ai-patterns",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "passed": true,
+      "verifyOutput": "PASS: visual badges read accurately",
+      "turns": 5,
+      "toolCalls": 4,
+      "tokens": {
+        "inputUncached": 12,
+        "cacheRead": 7197,
+        "cacheWrite": 5225,
+        "inputTotal": 12434,
+        "output": 1034,
+        "reasoning": 168
+      },
+      "cacheHitRate": 0.5788161492681357,
+      "peakContextTokens": 4094,
+      "dollars": 0.18649425,
+      "durationMs": 15519,
+      "edits": {
+        "attempts": 1,
+        "adopted": 1,
+        "parseReverts": 0,
+        "schemaReverts": 0,
+        "api400Reverts": 0
+      },
+      "httpRequests": 5,
+      "http4xxErrors": 0,
+      "finalAnswer": "I took a screenshot of the dashboard, read the four badges and wrote `/workspace/badges.json`:\n\n- **Red badge:** R-417\n- **Blue badge:** B-283\n- **Green badge:** G-619\n- **Amber badge:** A-145\n- **Sum of the numbers:** 417 + 283 + 619 + 145 = 1464\n\n```json\n{\"red_code\":\"R-417\",\"blue_code\":\"B-283\",\"green_code\":\"G-619\",\"amber_code\":\"A-145\",\"sum_of_numbers\":1464}\n```\n\nI printed the file back after writing it, and it matches.",
+      "turnLog": [
+        {
+          "turn": 1,
+          "contextTokens": 1073,
+          "inputUncached": 4,
+          "cacheRead": 0,
+          "cacheWrite": 1069,
+          "output": 110,
+          "reasoning": 0,
+          "dollars": 0.02835375,
+          "durationMs": 1249,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 2,
+          "contextTokens": 1251,
+          "inputUncached": 2,
+          "cacheRead": 1069,
+          "cacheWrite": 180,
+          "output": 186,
+          "reasoning": 0,
+          "dollars": 0.0189585,
+          "durationMs": 2231,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 3,
+          "contextTokens": 2204,
+          "inputUncached": 2,
+          "cacheRead": 1249,
+          "cacheWrite": 953,
+          "output": 373,
+          "reasoning": 168,
+          "dollars": 0.04774725,
+          "durationMs": 6498,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 4,
+          "contextTokens": 3812,
+          "inputUncached": 2,
+          "cacheRead": 1069,
+          "cacheWrite": 2741,
+          "output": 171,
+          "reasoning": 0,
+          "dollars": 0.06585225,
+          "durationMs": 3089,
+          "toolCalls": 1,
+          "finishReason": "stop"
+        },
+        {
+          "turn": 5,
+          "contextTokens": 4094,
+          "inputUncached": 2,
+          "cacheRead": 3810,
+          "cacheWrite": 282,
+          "output": 194,
+          "reasoning": 0,
+          "dollars": 0.0255825,
+          "durationMs": 2449,
+          "toolCalls": 0,
+          "finishReason": "stop"
+        }
+      ]
+    }
+  ]
+}
