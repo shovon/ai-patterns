@@ -123,9 +123,12 @@ const settings = {
 ```
 
 - They are every tool the SDK knows but a function you define: Google Search, code execution, URL context, file search, Maps, retrieval, the computer and an MCP server.
-- **What each did arrives as `native` parts**, a call and then its result, in the order Google ran them. None is a call for you to run.
-- **Each goes back to Google as it came.** Google's stream gives a step as it begins and then its pieces, and never the step whole, so the provider joins each from its pieces. A search, a run of code and URL context, joined that way, were sent back and taken.
+- **What Google's server-run tools did arrives as `native` parts**, a call and then its result, in the order Google ran them. None of those is a call for you to run.
+- **Computer use is a call for you to run.** With `{ type: "computer_use", environment: "browser" }`, Google emits regular `tool_call` parts (such as `navigate` and `wait`) and closes as `requires_action`. You execute the action and send back a regular `tool_result` (with a screenshot), as in any tool loop.
+- **Each `native` tool step goes back to Google as it came.** Google's stream gives a step as it begins and then its pieces, and never the step whole, so the provider joins each from its pieces. Google Search, code execution, URL context, file search, Google Maps and an MCP server, joined that way, were sent back and taken.
 - **URL context** brings in what each page holds, counted in `usage.input`, and fetched pages come with `source` parts and their spans. A page whose fetch gives status `error` does not mark the result step as an error, and the model answers all the same. On Vertex AI the sources have no `span` and follow a search step, even where only URL context was asked for.
+- **File search** (`file_search_call` / `file_search_result`), **Google Maps** (`google_maps_call` / `google_maps_result`) and **MCP server** (`mcp_server_tool_call` / `mcp_server_tool_result`) were tried on 2026-12-07. File search and Maps return `source` parts with spans (file names and store URIs for file search; place titles and Maps links for Maps). File search and MCP server tool results are counted in `usage.input` (`total_tool_use_tokens`).
+- **Retrieval** (`type: "retrieval"`) is refused on the Gemini API ("allowed on the Gemini Enterprise Agent Platform") and accepted on Vertex AI, where it requires a configured datastore or engine.
 - A function of your own is refused in `settings.tools`, with an error that says it goes in the request's `tools`.
 - Every tool is sent. Where one of Google's and one of yours have the same name, both go, and what Google makes of that has not been tried.
 
@@ -215,7 +218,7 @@ A model that makes pictures, such as `gemini-3.1-flash-image`, gives each as a `
 - A turn with a drawn picture was sent back to the model that drew it, and taken.
 - **Given to another Gemini model with its thoughts, a drawn picture's turn was refused:** "Request contains an invalid argument." With the thoughts taken out, it was taken.
 - Seen once, and not again: a turn that streamed with its words first and its only thought before the picture. Sent back as it came, Google refused it: "Model turns with images must start with a thought block in Nano Banana models."
-- Audio and video a model makes are read the same way, and have not been tried.
+- **Audio and video a model makes arrive the same way** (tried on 2026-12-07 in `v1beta`): `lyria-3-clip-preview` gave an `audio/mpeg` `file` part (`details.gemini.type === "audio"`), and sending that turn back to `gemini-3.8-flash` worked; `gemini-omni-flash-preview` gave a `video/mp4` `file` part (`details.gemini.type === "video"`).
 
 ## Sources
 
@@ -278,13 +281,14 @@ Each source left then supports its passage, and what was written after it up to 
 | Any other | `unknown` | |
 
 - A stream that stops before Google says how the interaction ended throws. No `end` is made up.
-- **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On Vertex AI that is how a request Google refuses for what it holds arrives, and how a cancelled background run ends ("The operation was cancelled."). Through the Gemini API a refused request fails before the stream, as the SDK's own error, and a cancelled run closes as `interaction.completed` with status `cancelled`, giving an empty turn that ends as `unknown`.
+- **Google's stream may give an `error` event.** The provider throws for it, with Google's message and the event as the `cause`. On both doors a safety block can arrive mid-stream as an `error` event with `code: "safety"`. On Vertex AI a request Google refuses for what it holds and a cancelled background run ("The operation was cancelled.") also arrive as `error` events. Through the Gemini API a refused request or pre-stream safety block fails before the stream as the SDK's own 400 error, and a cancelled run closes as `interaction.completed` with status `cancelled`, giving an empty turn that ends as `unknown`.
 - **`usage.output` is Google's output and its thinking, added.** Google counts thinking apart, as `total_thought_tokens`, and the library counts reasoning within the output. `usage.reasoning` is the thinking alone.
 - **`usage.input` is what the request held and what Google's own tools gave the model to read, added.** Google counts the second apart, as `total_tool_use_tokens`, and the library counts all the model read as input. `total_input_tokens` already counts the tokens read from a cache.
 - So `usage.input` and `usage.output` added are Google's `total_tokens`.
 - **It is a count and no bill.** Google's pages say that what URL context fetched and what a run of code gave are charged as input, and that what a search found is not: a search is charged by the request. Google's own counts are in the turn's `details`.
 - The turn's `details`, under the name `gemini`, hold the interaction as Google closed it: `turn.details?.gemini?.status`, `usage`, `service_tier` and the rest. It is the API's own object as it came, without its steps.
-- Google has not been seen to end a turn as a refusal, and the provider has no status it reads as one.
+- **Refusals and safety blocks:** soft model refusals close normally as `completed` (`end: "stop"`) with refusal text. Safety blocks (default or via `safety_settings`) either fail before the stream with a 400 or throw mid-stream from an `error` event (`code: "safety"`). Google has not been seen to end a turn with a refusal status, and the provider has no status it reads as one.
+- **`budget_exceeded` has not been seen:** `antigravity-preview-09-2026` and `antigravity-preview-05-2026` with `max_total_tokens: "100"` stopped at their budget with `status: "incomplete"` (`end: "length"`), not `budget_exceeded`.
 
 ## A reply longer than one request
 
@@ -350,8 +354,7 @@ const whole = (request: GeminiRequest) => flash(resumed(request));
 - **`max_output_tokens` is counted across the requests.** That request said 70,000 where the first had said 130,000, and Google wrote 4,464 tokens more: 70,000 less the first request's 65,536. So a resumed request can say a limit of its own, in its `settings`.
 - **A token is not spent by use.** The SDK had carried on from that one already, and Google took it again.
 - **A history that ends on a model turn was sent on 2026-12-07,** on `gemini-3.8-flash` and on `gemini-4-hydrogen`: a turn that had run out part way, three times on each, and a whole answer, once on each. Google refused every one with a 400, about a tenth of a second on. A real paused turn was not sent that way: what goes back is the same, a thought and a text that breaks off.
-- **Where Google did not keep the interaction, it has not been tried.** What `resumed` sends there is what the SDK's own notes say to send.
-- **The setting was tried with the SDK and canned replies, and not against Google.** A client of its own that added the option to what it was given made the request Google took on 2026-12-07, and the setting comes to the same call.
+- **Where Google did not keep the interaction (`store: false`), it was tried on 2026-12-07** on `gemini-4-hydrogen` with `automatic_continuation: false` and `max_output_tokens: 70_000`. The first request paused at 65,536 tokens (`requires_continuation`, no id, 141,500-character token), and `resumed` sent the original user message with the token and no id. Google took it and carried on seamlessly (`"12541\n"` to `"12542\n"`), closing as `incomplete` (`length`) at 70,000 tokens. That run also verified `automatic_continuation: false` in `settings` live against Google.
 - **Where a request of the SDK's own fails after the first, the stream throws the SDK's error,** which holds a token of its own. That has not been tried.
 - A provider made by `named` has its own, as `named("other").resumed`.
 
@@ -410,6 +413,9 @@ const research = gemini(ai)({
   - The answer was text, sources, and a picture the agent drew without being asked, as a `file` part.
 - **Its sources point at markers.** The answer holds markers such as `[cite: 1, 2]`, and ends with its own numbered list of links. Each source points at a marker, and not at what its link bears out. For a marker in text still to come, `supported` gives the marker alone: see [Sources](#sources).
 - **While the agent works, Google sends pieces with nothing in them,** some 23 seconds apart. Nothing is made of one.
+- **A second turn after an agent's run:** continuing a kept agent interaction via `previous_interaction_id` works with the agent itself (reading its previous report and drawn image, with cached input), and is refused for a model request ("belongs to an agent and cannot be continued with a model interaction"). Sending the collected agent turn back in `messages` to a model works as it is.
+- **Collaborative planning:** with `agent_config: { type: "deep-research", collaborative_planning: true }`, the first turn closes normally as `completed` (`end: "stop"`) holding the proposed research plan, and a follow-up with `previous_interaction_id` can revise or confirm it.
+- **On Vertex AI:** `api_version: "v1beta"` gives a 404 HTML page; with the default API version and no `agent_config`, Deep Research starts and streams thoughts with event IDs (and cancels cleanly).
 - `usage.input` counts what the agent's searches found: see [How a turn ends](#how-a-turn-ends).
 
 ## A run in the background
@@ -511,8 +517,11 @@ const onVertex = gemini(new GoogleGenAI({ vertexai: true, project, location: "gl
 - A model that does not exist is refused with a 400 there, "not supported by the Interactions API", where the Gemini API gives a 404.
 - Not every model is served in every location. `gemini-3.6-flash` was not served in `global`.
 - **An interaction that was not kept has an empty id there**, where the Gemini API gives none. The provider takes an empty id for none, so a turn has no `id` either way. The turn's `details` hold it as it came.
-- **A search's steps come after the text there**, and its citations after them: see [Sources](#sources). URL context does the same: its sources have no `span` and follow a search step, even where only URL context was asked for.
+- **A search's steps come after the text there**, and its citations after them: see [Sources](#sources). URL context and Google Maps do the same: URL context's sources have no `span` and follow a search step, and Maps' steps arrive after the text.
+- **Safety blocks arrive as `error` events (`code: "safety"`),** both before text and mid-stream.
 - **A cancelled background run arrives as an `error` event there** ("The operation was cancelled."), where the Gemini API closes it as `interaction.completed` with status `cancelled`.
+- **Tools that differ there:** `mcp_server` returned `400 Request contains an invalid argument`; `computer_use` emitted `tool_call` on turn 1 but rejected the follow-up `tool_result` with `Request contains an invalid argument`; `retrieval` is accepted (requiring a configured datastore or engine), whereas the Gemini API refuses it.
+- **Agents on Vertex AI** run on the default API version without `v1beta`: passing `api_version: "v1beta"` returns a 404 HTML page.
 - A reply with a search in it gave nothing for some twenty seconds after its stream began, and then all of it at once.
 
 ## Another vendor's API that works like Google's
@@ -565,16 +574,20 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 - Two more searches, with a key, whose passages end at no full stop: a citation's `end_index` is the byte after its passage.
 - A citation with no tool asked for, told again as its passage grew: 31 tellings of two passages in one reply, and the same 31 in the interaction as Google keeps it.
 - URL context, its steps sent back (with and without the tool on the next request), its sources, a failed fetch, and what it brought in counted in `usage.input`. Both. On Vertex AI the sources had no `span` and followed a search step.
+- File search (temporary store created, doc uploaded, queried with sources/spans, history sent back, store deleted), Google Maps (both doors, sources/spans with a key, history sent back), MCP server (`https://mcp.deepwiki.com/mcp`, `native` steps, `total_tool_use_tokens` counted in `usage.input`, history sent back; refused with 400 on Vertex AI), computer use (`tool_call` + `tool_result` round-trip with screenshot on API key; turn 1 `tool_call` and turn 2 `invalid_request` on Vertex AI), and retrieval (refused on API key as Vertex-only; validated on Vertex AI as requiring a datastore/engine).
 - Code execution, and that history sent back. Both.
 - A picture drawn by `gemini-3.1-flash-image`, and its turn sent back to it.
+- Audio and video made by models in `v1beta`: `lyria-3-clip-preview` (`audio/mpeg` `file` part, turn sent back to `gemini-3.8-flash` and read) and `gemini-omni-flash-preview` (`video/mp4` `file` part).
+- Refusals and safety blocks (default and `safety_settings` with `block_low_and_above`, both doors): soft refusals closed as `completed` (`stop`); safety blocks failed with 400 before the stream or threw mid-stream from an `error` event (`code: "safety"`).
+- `antigravity-preview-09-2026` and `antigravity-preview-05-2026` in `v1beta` with `max_total_tokens: "100"`: stopped at budget with `status: "incomplete"` (`end: "length"`), not `budget_exceeded`.
 - One Gemini model's turn given to another, with its thoughts and without, between four models.
 - A model that does not exist, and a request with no settings. Both.
 - A request cancelled as it streams, and one cancelled before it is sent. Both.
 - A background reply cancelled at Google as it was written: an empty turn ending as `unknown` with a key, and an `error` event that throws on Vertex AI. Both.
 - An interaction kept at Google and gone on from with `previous_interaction_id`, through the provider: the next question went on; a call's result alone was refused without its function's name, and taken once named (or with the model's turn sent along, which counted the call twice). Both.
 - What Google makes of a result with no name, a result under the wrong name, a call's input that is no object, an id of an odd form, a call with no result, an empty model turn, another vendor's step, and a picture in a model turn.
-- **An agent of Google's:** five runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key. The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. One of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke. And one of 73 minutes, with 337 searches and 271 sources, read through `joined` by three readers, one of them across two cuts that Google made.
-- **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider. Its paused turn was carried on once, with the request `resumed` makes of it. A history that ends on a model turn was sent as it is, and refused.
+- **An agent of Google's:** five runs of Deep Research, `deep-research-preview-04-2026`, each read to its end, with a key (plus follow-up turns via `previous_interaction_id` to the agent itself and refused for a model, sending the collected agent turn back in `messages` to `gemini-3.8-flash`, collaborative planning over two turns, and starting/cancelling Deep Research on Vertex AI on the default API version). The first one's stream asked for again from its start, and from an event in the middle of it. Two read through `joined`, with the connection cut as they ran. One of 9.8 minutes, with 29 searches and 330 sources, read through `joined` on a stream that never broke. And one of 73 minutes, with 337 searches and 271 sources, read through `joined` by three readers, one of them across two cuts that Google made.
+- **A reply longer than one request:** one of 130,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, in two requests. Its stream came through the SDK alone and was kept as it came, and the provider read what was kept. Its two turns were then sent back to Google once, with a next question, through the provider. Its paused turn was carried on once, with the request `resumed` makes of it. A second 70,000-token run with `store: false` and `automatic_continuation: false` paused at 65,536 tokens and resumed seamlessly through `resumed()`. A history that ends on a model turn was sent as it is, and refused.
 - **A long reply in the background:** one of 70,000 tokens on `gemini-4-hydrogen`, on 2026-12-07, through the provider with `joined` in the client. Google carried it on once, inside the one interaction. Its turn was then sent back to Google once, with a next question.
 - **A model's reply in the background,** with a call in it, picked up after each event that had an id. A longer one read through `joined`, with its connection cut as it was written, before any event had an id and after. And one picked up only once its run was over: from the start, after an event that had an id, and after a step's end, which had none.
 - **One history across vendors, with `claude-haiku-5-5` and `gpt-5.4-mini` (through both the OpenAI and Chat Completions providers):**
@@ -585,13 +598,10 @@ Against Google's API on 2026-12-06, with `gemini-3.8-flash` unless another is na
 
 Not tried:
 
-- A turn that ends as `budget_exceeded` or `failed`. Each is read from its name.
-- Of a reply longer than one request: a paused turn carried on where Google did not keep the interaction. Of one in the background: its stream picked up, and one that Google carries on more than once.
-- A refusal, and a reply stopped by a safety setting.
-- File search, Maps, retrieval, the computer and an MCP server.
-- Audio and video, made.
-- Of an agent: a second turn after its run, collaborative planning, any agent but Deep Research, `background: true` with `store: false`, and one on Vertex AI.
+- A turn that ends as `budget_exceeded` (an Antigravity agent hitting `max_total_tokens` closed as `incomplete` instead) or `failed`. Each is read from its name.
+- Of a reply in the background longer than one request: its stream picked up, and one that Google carries on more than once.
+- A live `retrieval` query against a configured Vertex AI Search datastore or RAG store.
+- Of an agent: `background: true` with `store: false`, and a full end-to-end agent completion on Vertex AI.
 - A stream cut with an `error` event. The cut Google makes at 600 seconds came as a stream that ends, which `joined` picks up, as it does one that throws. An `error` event it gives on, ending there, and `read` throws on one. The lines that have one taken for a break, under "A run in the background", have met none.
 - Whether the stream `create` gives is ever cut. One was open 3,534 seconds and was not.
-- A model's request in `v1beta`. Every other request here was made in the SDK's own version.
-- A failure once the stream has begun, other than Vertex AI's `error` event for a refused request or a cancelled run.
+- A failure once the stream has begun, other than `error` events for safety blocks, Vertex AI refused requests, or Vertex AI cancelled runs.
