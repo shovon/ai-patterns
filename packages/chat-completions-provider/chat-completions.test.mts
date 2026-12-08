@@ -360,6 +360,36 @@ test("a file in a model turn is refused: the API takes none there", () => {
   );
 });
 
+test("non-tool_result parts and malformed entries in a tool message are refused with a named error", () => {
+  const shot = file("image/png", new Uint8Array([1, 2, 3]));
+  assert.throws(
+    () => acme.params({ messages: [{ from: "tool", content: [shot] } as never], settings }),
+    /^Error: acme: cannot send a "file" part in a tool message$/,
+  );
+  assert.throws(
+    () => acme.params({ messages: [{ from: "tool", content: [textPart("hi")] } as never], settings }),
+    /^Error: acme: cannot send a "text" part in a tool message$/,
+  );
+  assert.throws(
+    () => acme.params({ messages: [{ from: "tool", content: [null] } as never], settings }),
+    /^Error: acme: cannot send a non-tool_result value in a tool message$/,
+  );
+  assert.throws(
+    () =>
+      acme.params({
+        messages: [
+          { from: "tool", content: [{ type: "tool_result", id: "1", content: "oops" }] } as never,
+        ],
+        settings,
+      }),
+    /^Error: acme: a tool_result needs a content list$/,
+  );
+  assert.throws(
+    () => acme.params({ messages: [{ from: "tool", content: "oops" } as never], settings }),
+    /^Error: acme: a "tool" message needs a content list$/,
+  );
+});
+
 test("a file in a tool's result is refused, saying which call's: a result is text here", () => {
   assert.throws(
     () =>

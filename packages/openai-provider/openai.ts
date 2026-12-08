@@ -771,9 +771,11 @@ export const named = <Name extends string>(
   ): ReadonlyMap<string, ToolCall> =>
     new Map(
       messages.flatMap((m) =>
-        m.from === "model"
+        isRecord(m) && m.from === "model" && Array.isArray(m.content)
           ? m.content.flatMap((part) =>
-              part.type === "tool_call" ? [[part.id, part] as const] : [],
+              isRecord(part) && part.type === "tool_call"
+                ? [[(part as ToolCall).id, part as ToolCall] as const]
+                : [],
             )
           : [],
       ),
@@ -927,24 +929,47 @@ export const named = <Name extends string>(
     return sent;
   };
 
+  const toolResultOf = (
+    part: unknown,
+  ): ToolResult & OpenAIResultHints<Name> => {
+    if (!isRecord(part) || part.type !== "tool_result") {
+      const kind =
+        isRecord(part) && typeof part.type === "string"
+          ? `"${part.type}" part`
+          : "non-tool_result value";
+      throw new Error(`${name}: cannot send a ${kind} in a tool message`);
+    }
+    if (!Array.isArray(part.content))
+      throw new Error(`${name}: a tool_result needs a content list`);
+    for (const item of part.content)
+      if (!isRecord(item))
+        throw new Error(`${name}: each part has to be an object`);
+    return part as ToolResult & OpenAIResultHints<Name>;
+  };
+
   const message = (
     m: OpenAIMessage<Name>,
     callOf: ReadonlyMap<string, ToolCall>,
   ): InputItem[] => {
-    switch (m.from) {
-      case "user":
-        return [
-          { type: "message", role: "user", content: m.content.map(given) },
-        ];
-      case "model":
-        return turn(m.content);
-      case "tool":
-        return m.content.map((result) => answered(result, callOf.get(result.id)));
-      default:
-        throw new Error(
-          `${name}: cannot send a message from "${(m as { from: string }).from}"`,
-        );
-    }
+    if (!isRecord(m))
+      throw new Error(`${name}: each message has to be an object`);
+    if (m.from !== "user" && m.from !== "model" && m.from !== "tool")
+      throw new Error(
+        `${name}: cannot send a message from "${(m as { from: string }).from}"`,
+      );
+    if (!Array.isArray(m.content))
+      throw new Error(`${name}: a "${m.from}" message needs a content list`);
+    if (m.from === "tool")
+      return m.content.map((part) => {
+        const result = toolResultOf(part);
+        return answered(result, callOf.get(result.id));
+      });
+    for (const part of m.content)
+      if (!isRecord(part))
+        throw new Error(`${name}: each part has to be an object`);
+    if (m.from === "user")
+      return [{ type: "message", role: "user", content: m.content.map(given) }];
+    return turn(m.content);
   };
 
   /**

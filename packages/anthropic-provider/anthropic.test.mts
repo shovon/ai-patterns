@@ -1429,6 +1429,52 @@ test("a file a model made, in another provider's turn, is refused before anythin
   });
 });
 
+test("non-tool_result parts and malformed entries in a tool message are refused with a named error", () => {
+  const shot = file("image/png", new Uint8Array([1, 2, 3]));
+  assert.throws(
+    () =>
+      params({
+        messages: [{ from: "tool", content: [shot] } as never],
+        settings: options,
+      }),
+    /^Error: anthropic: cannot send a "file" part in a tool message$/,
+  );
+  assert.throws(
+    () =>
+      params({
+        messages: [{ from: "tool", content: [textPart("hi")] } as never],
+        settings: options,
+      }),
+    /^Error: anthropic: cannot send a "text" part in a tool message$/,
+  );
+  assert.throws(
+    () =>
+      params({
+        messages: [{ from: "tool", content: [null] } as never],
+        settings: options,
+      }),
+    /^Error: anthropic: cannot send a non-tool_result value in a tool message$/,
+  );
+  assert.throws(
+    () =>
+      params({
+        messages: [
+          { from: "tool", content: [{ type: "tool_result", id: "1", content: "oops" }] } as never,
+        ],
+        settings: options,
+      }),
+    /^Error: anthropic: a tool_result needs a content list$/,
+  );
+  assert.throws(
+    () =>
+      params({
+        messages: [{ from: "tool", content: "oops" } as never],
+        settings: options,
+      }),
+    /^Error: anthropic: a "tool" message needs a content list$/,
+  );
+});
+
 // ── Documents and sources ───────────────────────────────────────────────────
 
 test("a file's settings for Anthropic go on a document as they are; an image takes only its cache breakpoint", async () => {
