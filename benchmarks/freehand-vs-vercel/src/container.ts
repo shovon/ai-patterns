@@ -87,8 +87,12 @@ export class DockerTaskContainer implements CommandExecutor {
   }
 
   /** Run a setup or verification script inside the container (not logged as an agent tool call). */
-  async runInternalScript(script: string, timeoutSec = 120): Promise<ExecResult> {
-    return this.execInContainer(script, timeoutSec);
+  async runInternalScript(
+    script: string,
+    timeoutSec = 120,
+    extraEnv: Record<string, string> = {},
+  ): Promise<ExecResult> {
+    return this.execInContainer(script, timeoutSec, undefined, extraEnv);
   }
 
   async execBash(command: string, timeoutSec: number, signal?: AbortSignal): Promise<ExecResult> {
@@ -100,13 +104,19 @@ export class DockerTaskContainer implements CommandExecutor {
     command: string,
     timeoutSec: number,
     signal?: AbortSignal,
+    extraEnv: Record<string, string> = {},
   ): Promise<ExecResult> {
+    const envArgs: string[] = [];
+    for (const [k, v] of Object.entries(extraEnv)) {
+      envArgs.push("-e", `${k}=${v}`);
+    }
     const args = [
       "exec",
       "-e",
       "DISPLAY=:99",
       "-e",
       "HOME=/workspace",
+      ...envArgs,
       "-w",
       this.workDir,
       this.containerName,

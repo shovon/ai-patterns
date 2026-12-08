@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { loadDotEnv, resolveModel, type HarnessId, type ProviderId } from "./config.ts";
 import { DockerTaskContainer } from "./container.ts";
 import { runAiPatternsHarness } from "./harnesses/ai-patterns.ts";
+import { runMicrosoftFreehandHarness } from "./harnesses/microsoft-freehand.ts";
 import { runVercelFreehandHarness } from "./harnesses/vercel-freehand.ts";
 import { runVercelIdiomaticHarness } from "./harnesses/vercel-idiomatic.ts";
 import type { HarnessRunInput, HarnessRunOutput } from "./harnesses/types.ts";
@@ -27,7 +28,7 @@ function parseArgs(argv: string[]) {
     ?.split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const harnesses = (get("--harnesses") ?? "ai-patterns,vercel-freehand,vercel-idiomatic")
+  const harnesses = (get("--harnesses") ?? "ai-patterns,vercel-freehand,microsoft-freehand")
     .split(",")
     .map((s) => s.trim()) as HarnessId[];
   const provider = (get("--provider") ?? "openai") as ProviderId;
@@ -78,6 +79,8 @@ async function runHarness(harness: HarnessId, input: HarnessRunInput): Promise<H
       return runVercelFreehandHarness(input);
     case "vercel-idiomatic":
       return runVercelIdiomaticHarness(input);
+    case "microsoft-freehand":
+      return runMicrosoftFreehandHarness(input);
     default:
       throw new Error(`Unknown harness: ${harness}`);
   }

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type ProviderId = "anthropic" | "openai" | "gemini";
-export type HarnessId = "ai-patterns" | "vercel-freehand" | "vercel-idiomatic";
+export type HarnessId = "ai-patterns" | "vercel-freehand" | "vercel-idiomatic" | "microsoft-freehand";
 
 export interface ModelPrice {
   /** USD per 1M uncached input tokens. */
@@ -29,23 +29,23 @@ export interface ModelSpec {
  * always recorded alongside USD estimates.
  */
 export const MODEL_PRESETS: Record<string, ModelSpec> = {
-  // Paper frontier models
+  // Paper frontier models (aligned with microsoft/FreeHand runtime/agent.py PRICING table)
   "claude-opus-5-5": {
     provider: "anthropic",
     model: "claude-opus-5-5",
-    price: { input: 15, cached: 1.5, caching: 18.75, output: 75 },
+    price: { input: 4, cached: 0.2, caching: 5, output: 20 },
     label: "Claude Opus 5.5 (paper frontier)",
   },
   "gpt-6-astra": {
     provider: "openai",
     model: "gpt-6-astra",
-    price: { input: 10, cached: 1.0, caching: 10, output: 40 },
+    price: { input: 10, cached: 1.0, caching: 12.5, output: 50 },
     label: "GPT-6-astra (paper frontier)",
   },
   "gemini-4-carbon": {
     provider: "gemini",
     model: "gemini-4-carbon",
-    price: { input: 5, cached: 0.5, caching: 5, output: 25 },
+    price: { input: 2.0, cached: 0.1, caching: 2.0, output: 10.0 },
     label: "Gemini 4 Carbon (paper frontier)",
   },
   // Additional / smoke models observed in this workspace

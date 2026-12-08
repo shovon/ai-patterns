@@ -82,7 +82,9 @@ function makeBoundProvider(
     const raw = anthropic(client as never);
     const settings = {
       model,
-      max_tokens: 16384,
+      max_tokens: 32768,
+      thinking: { type: "adaptive" as const },
+      output_config: { effort: "high" as const },
       cache_control: { type: "ephemeral" as const },
     };
     return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
@@ -93,7 +95,8 @@ function makeBoundProvider(
     const settings = {
       model,
       store: false,
-      max_output_tokens: 16384,
+      reasoning: { effort: "high" as const },
+      max_output_tokens: 32768,
     };
     return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
   }

@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pil \
     python3-pil.imagetk \
+    python3-pip \
     python3-tk \
     ripgrep \
     scrot \
@@ -40,6 +41,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && apt-get install -y --no-install-recommends /tmp/chrome.deb \
   && rm -f /tmp/chrome.deb \
   && rm -rf /var/lib/apt/lists/*
+
+# Install official microsoft/FreeHand runtime and its Anthropic SDK dependency
+RUN pip3 install --break-system-packages --ignore-installed --no-cache-dir "anthropic>=1.13,<2" \
+  && git clone --depth 1 https://github.com/microsoft/FreeHand.git /opt/freehand-repo
 
 RUN mkdir -p /workspace /session
 WORKDIR /workspace
