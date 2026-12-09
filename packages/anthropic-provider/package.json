@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/anthropic-provider",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Anthropic's API as a provider for @ai-patterns/conversation: the vendor's API behind the library's one port. The SDK is yours to install.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "peerDependencies": {
     "@anthropic-ai/sdk": "^1.8.0"

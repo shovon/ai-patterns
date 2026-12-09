@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/chat-completions-provider",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "The Chat Completions form of OpenAI's API as a provider for @ai-patterns/conversation: the form most other vendors serve, under the name of whoever serves it. The SDK is yours to install.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "peerDependencies": {
     "openai": "^7.69.0"
