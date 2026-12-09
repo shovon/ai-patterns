@@ -720,11 +720,13 @@ export const named = <Name extends string>(
   ): ReadonlyMap<string, string> =>
     new Map(
       messages.flatMap((m) =>
-        m.from === "model"
+        isRecord(m) && m.from === "model" && Array.isArray(m.content)
           ? m.content.flatMap((part) => {
-              if (part.type !== "tool_call") return [];
-              const toolset = toolsetOf(part);
-              return toolset === undefined ? [] : [[part.id, toolset] as const];
+              if (!isRecord(part) || part.type !== "tool_call") return [];
+              const toolset = toolsetOf(part as ToolCall);
+              return toolset === undefined
+                ? []
+                : [[(part as ToolCall).id, toolset] as const];
             })
           : [],
       ),
@@ -850,29 +852,51 @@ export const named = <Name extends string>(
     };
   };
 
+  const toolResultOf = (
+    part: unknown,
+  ): ToolResult & AnthropicResultHints<Name> => {
+    if (!isRecord(part) || part.type !== "tool_result") {
+      const kind =
+        isRecord(part) && typeof part.type === "string"
+          ? `"${part.type}" part`
+          : "non-tool_result value";
+      throw new Error(`${name}: cannot send a ${kind} in a tool message`);
+    }
+    if (!Array.isArray(part.content))
+      throw new Error(`${name}: a tool_result needs a content list`);
+    for (const item of part.content)
+      if (!isRecord(item))
+        throw new Error(`${name}: each part has to be an object`);
+    return part as ToolResult & AnthropicResultHints<Name>;
+  };
+
   const message = (
     m: AnthropicMessage<Name>,
     toolsetOfCall: ReadonlyMap<string, string>,
   ):
     | Anthropic.Beta.BetaUserMessageParam
     | Anthropic.Beta.BetaAssistantMessageParam => {
-    switch (m.from) {
-      case "user":
-        return { role: "user", content: m.content.map(given) };
-      case "model":
-        return { role: "assistant", content: turn(m.content) };
-      case "tool":
-        return {
-          role: "user",
-          content: m.content.map((part) =>
-            answered(part, toolsetOfCall.get(part.id)),
-          ),
-        };
-      default:
-        throw new Error(
-          `${name}: cannot send a message from "${(m as { from: string }).from}"`,
-        );
-    }
+    if (!isRecord(m))
+      throw new Error(`${name}: each message has to be an object`);
+    if (m.from !== "user" && m.from !== "model" && m.from !== "tool")
+      throw new Error(
+        `${name}: cannot send a message from "${(m as { from: string }).from}"`,
+      );
+    if (!Array.isArray(m.content))
+      throw new Error(`${name}: a "${m.from}" message needs a content list`);
+    if (m.from === "tool")
+      return {
+        role: "user",
+        content: m.content.map((part) => {
+          const result = toolResultOf(part);
+          return answered(result, toolsetOfCall.get(result.id));
+        }),
+      };
+    for (const part of m.content)
+      if (!isRecord(part))
+        throw new Error(`${name}: each part has to be an object`);
+    if (m.from === "user") return { role: "user", content: m.content.map(given) };
+    return { role: "assistant", content: turn(m.content) };
   };
 
   /**

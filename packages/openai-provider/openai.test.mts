@@ -944,6 +944,35 @@ test("a picture the model drew is a file, with the rest of the drawing in its de
   );
 });
 
+test("non-tool_result parts and malformed entries in a tool message are refused with a named error", () => {
+  const shot = file("image/png", new Uint8Array([1, 2, 3]));
+  assert.throws(
+    () => asked({ messages: [{ from: "tool", content: [shot] } as never] }),
+    /^Error: openai: cannot send a "file" part in a tool message$/,
+  );
+  assert.throws(
+    () => asked({ messages: [{ from: "tool", content: [textPart("hi")] } as never] }),
+    /^Error: openai: cannot send a "text" part in a tool message$/,
+  );
+  assert.throws(
+    () => asked({ messages: [{ from: "tool", content: [null] } as never] }),
+    /^Error: openai: cannot send a non-tool_result value in a tool message$/,
+  );
+  assert.throws(
+    () =>
+      asked({
+        messages: [
+          { from: "tool", content: [{ type: "tool_result", id: "1", content: "oops" }] } as never,
+        ],
+      }),
+    /^Error: openai: a tool_result needs a content list$/,
+  );
+  assert.throws(
+    () => asked({ messages: [{ from: "tool", content: "oops" } as never] }),
+    /^Error: openai: a "tool" message needs a content list$/,
+  );
+});
+
 test("a source is told when OpenAI tells of it, after the text so far, and says where its passage begins", async () => {
   // OpenAI counts whole characters: the emoji is one to it, and two to a string.
   const pieces = ["🙂 Node is at 26. (", "nodejs.org", ")\n", "And more."];

@@ -55,6 +55,7 @@ const summarize = (provider: Provider<UserMessage<TextPart>, Part>) => (doc: str
 - **File handling:** Read file `settings.<provider>` on message-level files (not inside tool results). If the model generates a file, yield a complete `FilePart` with vendor metadata in `details.<provider>` and round-trip both if supported; otherwise throw if a history contains a model-turn file your API cannot accept.
 - **No fabricated values:** If your API requires metadata missing from a shared part (e.g., a file or shape name), read it from `settings.<provider>` and throw a descriptive error before sending if absent.
 - **Refuse unsupported placements:** If your API cannot represent an input (e.g., a file inside a tool result), throw before sending—never relocate or silently drop content.
+- **Validate runtime message shapes:** Histories may come from deserialized or edited JSON. Validate message objects, `content` arrays, and that every entry in a `"tool"` message is a `tool_result` with a `content` array, throwing a named `${name}: ...` `Error` rather than letting a raw `TypeError` leak.
 
 ### 5. Request Settings, Tools, and `shape`
 - **Stateless constructor:** Accept only what is needed to reach the API (such as an SDK client). Read vendor options from `request.settings` (unnamespaced) and throw if required settings are missing. Never forward `request.settings` as a nested property.
