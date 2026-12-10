@@ -87,6 +87,8 @@ export default defineConfig({
         collapsed: false,
         items: [
           { text: "Anthropic (/v1/messages)", link: "/endpoints/anthropic/" },
+          { text: "OpenAI (/v1/responses)", link: "/endpoints/openai/" },
+          { text: "Chat Completions (/v1/chat/completions)", link: "/endpoints/chat-completions/" },
         ],
       },
       {
