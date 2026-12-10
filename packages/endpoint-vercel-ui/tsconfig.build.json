@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "rootDir": ".",
+    "outDir": "dist",
+    "target": "es2022",
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["vercel-ui.ts"]
+}

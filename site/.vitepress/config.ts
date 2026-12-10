@@ -89,6 +89,7 @@ export default defineConfig({
           { text: "Anthropic (/v1/messages)", link: "/endpoints/anthropic/" },
           { text: "OpenAI (/v1/responses)", link: "/endpoints/openai/" },
           { text: "Chat Completions (/v1/chat/completions)", link: "/endpoints/chat-completions/" },
+          { text: "Vercel AI SDK useChat", link: "/endpoints/vercel-ui/" },
         ],
       },
       {

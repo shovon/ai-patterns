@@ -1,0 +1,44 @@
+{
+  "name": "@ai-patterns/endpoint-vercel-ui",
+  "version": "0.0.0",
+  "description": "Expose any @ai-patterns/conversation provider or agent as a stateless Vercel AI SDK useChat (UI Message Stream v1) Web Fetch handler.",
+  "license": "MIT",
+  "homepage": "https://shovon.github.io/ai-patterns/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shovon/ai-core.git",
+    "directory": "packages/endpoint-vercel-ui"
+  },
+  "type": "module",
+  "types": "./dist/vercel-ui.d.ts",
+  "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
+  "exports": {
+    ".": {
+      "@ai-patterns/source": "./vercel-ui.ts",
+      "types": "./dist/vercel-ui.d.ts",
+      "default": "./dist/vercel-ui.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node --eval \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node -C @ai-patterns/source --test \"*.test.mts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-patterns/conversation": "^0.2.0"
+  },
+  "devDependencies": {
+    "@ai-patterns/agent": "*",
+    "@ai-patterns/observer": "*",
+    "@types/node": "^26.6.6",
+    "ai": "^7.1.0",
+    "typescript": "^7.0.2"
+  }
+}

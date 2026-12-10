@@ -44,7 +44,7 @@ If you prefer a reusable agent function instead of writing the loop manually, [`
 
 ## Packages
 
-All eleven packages ship as ES modules with TypeScript types included.
+All twelve packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Published |
 | --- | --- | --- |
@@ -59,12 +59,13 @@ All eleven packages ship as ES modules with TypeScript types included.
 | [`@ai-patterns/endpoint-anthropic`](/endpoints/anthropic/) | Expose any provider or agent as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | Not yet |
 | [`@ai-patterns/endpoint-openai`](/endpoints/openai/) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | Not yet |
 | [`@ai-patterns/endpoint-chat-completions`](/endpoints/chat-completions/) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | Not yet |
+| [`@ai-patterns/endpoint-vercel-ui`](/endpoints/vercel-ui/) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | Not yet |
 
 ## Where to go next
 
 - **[Guide](/guide/):** Core data model, streaming, tool loops, structured outputs, files, sources, and history cleanup.
 - **[Packages](/packages/agent):** API reference, rules, and invariants for `@ai-patterns/agent`, `@ai-patterns/observer`, and `@ai-patterns/fallback`.
 - **[Providers](/providers/anthropic/):** Setup, capabilities, and vendor-specific helpers for Anthropic, OpenAI, Chat Completions, and Gemini.
-- **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, and Chat Completions `/v1/chat/completions`).
+- **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, and Vercel AI SDK `useChat`).
 - **[Patterns & Idioms](/patterns/):** Test-backed recipes for custom agent loops, sharing agents, middleware, sub-agents, pipelines, routers, fallbacks, and tracing.
 - **[Writing a Custom Provider](/guide/custom-provider):** The full contract for implementing a custom provider or a 4-line test fake.
