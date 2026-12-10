@@ -1,5 +1,5 @@
 {
-  "name": "@ai-patterns/openai-provider",
+  "name": "@ai-patterns/provider-openai",
   "version": "0.0.0",
   "description": "OpenAI's Responses API as a provider for @ai-patterns/conversation: the vendor's API behind the library's one port. The SDK is yours to install.",
   "license": "MIT",
@@ -7,7 +7,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shovon/ai-core.git",
-    "directory": "packages/openai-provider"
+    "directory": "packages/provider-openai"
   },
   "type": "module",
   "types": "./dist/openai.d.ts",
@@ -38,7 +38,7 @@
     "openai": "^7.69.0"
   },
   "devDependencies": {
-    "@ai-patterns/anthropic-provider": "*",
+    "@ai-patterns/provider-anthropic": "*",
     "@anthropic-ai/sdk": "^1.8.0",
     "@types/node": "^26.6.6",
     "openai": "^7.69.0",

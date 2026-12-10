@@ -1,22 +1,22 @@
 {
-  "name": "@ai-patterns/anthropic-provider",
-  "version": "0.2.0",
-  "description": "Anthropic's API as a provider for @ai-patterns/conversation: the vendor's API behind the library's one port. The SDK is yours to install.",
+  "name": "@ai-patterns/provider-gemini",
+  "version": "0.0.0",
+  "description": "Google's Gemini, through its Interactions API, as a provider for @ai-patterns/conversation: the vendor's API behind the library's one port. The SDK is yours to install.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shovon/ai-core.git",
-    "directory": "packages/anthropic-provider"
+    "directory": "packages/provider-gemini"
   },
   "type": "module",
-  "types": "./dist/anthropic.d.ts",
+  "types": "./dist/gemini.d.ts",
   "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
   "exports": {
     ".": {
-      "@ai-patterns/source": "./anthropic.ts",
-      "types": "./dist/anthropic.d.ts",
-      "default": "./dist/anthropic.js"
+      "@ai-patterns/source": "./gemini.ts",
+      "types": "./dist/gemini.d.ts",
+      "default": "./dist/gemini.js"
     }
   },
   "files": [
@@ -35,14 +35,16 @@
     "@ai-patterns/conversation": "^0.2.0"
   },
   "peerDependencies": {
-    "@anthropic-ai/sdk": "^1.8.0"
+    "@google/genai": "^3.7.0"
   },
   "devDependencies": {
-    "@anthropic-ai/bedrock-sdk": "^1.1.3",
-    "@anthropic-ai/foundry-sdk": "^1.1.1",
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-chat-completions": "*",
+    "@ai-patterns/provider-openai": "*",
     "@anthropic-ai/sdk": "^1.8.0",
-    "@anthropic-ai/vertex-sdk": "^1.1.3",
+    "@google/genai": "^3.7.0",
     "@types/node": "^26.6.6",
+    "openai": "^7.69.0",
     "typescript": "^7.0.2"
   }
 }

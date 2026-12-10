@@ -7,7 +7,7 @@ Every provider returns an `AsyncIterable` of chunks (`Part | End`). You can iter
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { isText, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -30,7 +30,7 @@ To render an in-progress reply as chunks arrive, fold each chunk with `append()`
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { append, textPart, user, type Reply } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicOut } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicOut } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -51,7 +51,7 @@ Providers that stream tool arguments emit `ToolInputPart` chunks (`type: "tool_i
 
 ```ts
 import { isText, isToolInput, textPart, user, type ToolSpec } from "@ai-patterns/conversation";
-import type { AnthropicOut, AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import type { AnthropicOut, AnthropicRequest } from "@ai-patterns/provider-anthropic";
 
 async function streamToolCall(
   provider: (request: Omit<AnthropicRequest, "settings">) => AsyncIterable<AnthropicOut | import("@ai-patterns/conversation").End>,

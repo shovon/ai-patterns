@@ -21,5 +21,5 @@ export default defineConfig({
   // A workspace package is source, not a dependency: pre-bundled, it is
   // cached under a hash of the lockfile, so an edit to it never reaches the
   // window.
-  optimizeDeps: { exclude: ['@ai-patterns/conversation', '@ai-patterns/anthropic-provider', '@ai-agent-library/tree'] },
+  optimizeDeps: { exclude: ['@ai-patterns/conversation', '@ai-patterns/provider-anthropic', '@ai-agent-library/tree'] },
 });

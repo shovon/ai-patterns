@@ -1,15 +1,15 @@
 ---
 "@ai-patterns/conversation": minor
-"@ai-patterns/anthropic-provider": minor
-"@ai-patterns/openai-provider": minor
-"@ai-patterns/chat-completions-provider": minor
+"@ai-patterns/provider-anthropic": minor
+"@ai-patterns/provider-openai": minor
+"@ai-patterns/provider-chat-completions": minor
 "@ai-patterns/fallback": patch
 ---
 
 A provider sends the history it is given. Where one changed a history so that a vendor would take it, it has stopped, and the change is a helper that the caller applies: `cleaned`.
 
 ```ts
-import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -30,7 +30,7 @@ What a provider did to a history, and no longer does:
 
 Each of these is now what `cleaned` does, and the provider sends the history as it is: a call with no result goes with none, an id goes as it is, a `native` part's value goes as it came under any name, and an empty turn goes empty.
 
-- **`cleaned` is exported from `@ai-patterns/anthropic-provider` and `@ai-patterns/openai-provider`,** and is one of the things `named(name)` gives, in all three packages. Under a name, it keeps that name's `native` parts.
+- **`cleaned` is exported from `@ai-patterns/provider-anthropic` and `@ai-patterns/provider-openai`,** and is one of the things `named(name)` gives, in all three packages. Under a name, it keeps that name's `native` parts.
 - **It gives back a copy and leaves the history as it was.** A history that needs nothing is given back as it is, and cleaned twice is cleaned once.
 - **Its pieces are exported too:** `notRun`, the result for a call that was never answered, from all three, and `fitsId` and `freshId`, a vendor's rule for an id and an id that fits, from the first two. With `answerToolCalls` and `fitToolIds`, one change and not the others is a line.
 - **Behind a fallback, each vendor's cleaning goes before its own provider.** The `fallback` README shows it, and `fallback` itself has not changed.

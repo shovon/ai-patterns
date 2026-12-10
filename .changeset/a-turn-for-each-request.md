@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 A reply that Google writes across several requests is read whole, as a turn for each request.

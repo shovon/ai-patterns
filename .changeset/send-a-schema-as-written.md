@@ -1,13 +1,13 @@
 ---
 "@ai-patterns/conversation": minor
-"@ai-patterns/anthropic-provider": minor
+"@ai-patterns/provider-anthropic": minor
 "@ai-patterns/fallback": patch
 ---
 
 The Anthropic provider sends a `shape`'s schema as it was written. Where it changed the schema so that Anthropic would take it, it has stopped, and the change is a helper that the caller applies: `fitted`.
 
 ```ts
-import { anthropic, fitted } from "@ai-patterns/anthropic-provider";
+import { anthropic, fitted } from "@ai-patterns/provider-anthropic";
 
 // Before: the provider did this without a word.
 // Now: say so.
@@ -25,7 +25,7 @@ What the provider did to a schema, and no longer does:
 
 The provider now sends the schema as it is and refuses none. `fitted` does what gets a schema taken, and no more: it closes every object, and it moves `minimum`, `maximum`, `maxItems` and a `minItems` above 1 into words, which are the bounds Anthropic refuses. It leaves `minLength` and `maxLength` as they were written, since Anthropic takes them. The OpenAI and Chat Completions providers always sent a schema as written, and have not changed.
 
-- **`fitted` is exported from `@ai-patterns/anthropic-provider`.** `named(name)` does not give one: the rule needs no name.
+- **`fitted` is exported from `@ai-patterns/provider-anthropic`.** `named(name)` does not give one: the rule needs no name.
 - **It gives back a copy and leaves the schema as it was.** A schema that needs nothing is given back as it is, and fitted twice is fitted once.
 - **It throws for an open object with no listed properties,** saying where: `cannot close an object with no listed properties (rows[])`. The error no longer begins with a provider's name.
 - **Its two rules are exported too:** `boundsInWords` and `closed`. Each takes one schema, and `fitSchema` takes it through every schema inside another, so one change and not the other is a line: `fitSchema(person, boundsInWords)`.

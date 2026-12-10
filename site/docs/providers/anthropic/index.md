@@ -1,19 +1,19 @@
 # Anthropic Provider
 
-`@ai-patterns/anthropic-provider` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek and Ollama.
+`@ai-patterns/provider-anthropic` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek and Ollama.
 
 ## Installation & Setup
 
-Install `@ai-patterns/conversation`, `@ai-patterns/anthropic-provider`, and `@anthropic-ai/sdk`. Create an SDK client and pass it to `anthropic()`:
+Install `@ai-patterns/conversation`, `@ai-patterns/provider-anthropic`, and `@anthropic-ai/sdk`. Create an SDK client and pass it to `anthropic()`:
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const opus = { model: "claude-opus-5-5", max_tokens: 64000 } satisfies AnthropicSettings;
@@ -39,7 +39,7 @@ Pass Anthropic API parameters directly in `request.settings`. The `AnthropicSett
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -96,7 +96,7 @@ if (turn?.from === "model") {
 ```ts
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new AnthropicBedrock());
 
@@ -121,7 +121,7 @@ Third-party vendors that expose an Anthropic-compatible `/v1/messages` endpoint 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/anthropic-provider";
+import { named } from "@ai-patterns/provider-anthropic";
 
 const { provider, params, read, cleaned } = named("deepseek");
 
@@ -156,7 +156,7 @@ Assigning distinct names allows one conversation history to move safely between 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, cleaned, named, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned, named, type AnthropicMessage } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const deepseekKit = named("deepseek");
@@ -209,7 +209,7 @@ ollama serve
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/anthropic-provider";
+import { named } from "@ai-patterns/provider-anthropic";
 
 // Ollama requires no API key, but @anthropic-ai/sdk requires a non-empty string.
 const ollama = named("ollama").provider(
@@ -256,7 +256,7 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 
 Ollama serves the same local models over three API dialects. Behavior differs by dialect:
 
-| Capability | Anthropic (`@ai-patterns/anthropic-provider`) | Chat Completions (`@ai-patterns/chat-completions-provider`) | OpenAI Responses (`@ai-patterns/openai-provider`) |
+| Capability | Anthropic (`@ai-patterns/provider-anthropic`) | Chat Completions (`@ai-patterns/provider-chat-completions`) | OpenAI Responses (`@ai-patterns/provider-openai`) |
 |---|---|---|---|
 | Reasoning output | Streamed as `reasoning` parts + `native` part | Stored in `details[name].unread.reasoning` (not shown as `reasoning`) | Streamed as `reasoning` parts + `native` part |
 | Structured outputs (`shape`) | Silently ignored | Enforced JSON | Enforced JSON |
@@ -277,7 +277,7 @@ Call them directly when you need access to raw SDK events, HTTP response headers
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { append, textPart, user, type Reply } from "@ai-patterns/conversation";
-import { params, read, type AnthropicOut, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import { params, read, type AnthropicOut, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 
 const client = new Anthropic();
 const controller = new AbortController();

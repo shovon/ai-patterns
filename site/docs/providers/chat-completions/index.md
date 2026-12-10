@@ -1,22 +1,22 @@
 # Chat Completions Provider
 
-`@ai-patterns/chat-completions-provider` adapts the OpenAI Chat Completions API (`client.chat.completions.create`) into a `@ai-patterns/conversation` provider. Most third-party vendors advertising an "OpenAI-compatible API" implement this dialect.
+`@ai-patterns/provider-chat-completions` adapts the OpenAI Chat Completions API (`client.chat.completions.create`) into a `@ai-patterns/conversation` provider. Most third-party vendors advertising an "OpenAI-compatible API" implement this dialect.
 
 ## API Selection & Installation
 
-- **Use `@ai-patterns/chat-completions-provider`** for third-party vendors and local servers (Ollama, vLLM, OpenRouter, Together, Fireworks, Groq, etc.) that expose `/v1/chat/completions`.
-- **Use [`@ai-patterns/openai-provider`](/providers/openai/)** for OpenAI's own models. The Responses API exposes features unavailable in Chat Completions—for example, `gpt-5.4-mini` rejects `reasoning_effort` combined with function tools on Chat Completions and directs callers to the Responses API.
+- **Use `@ai-patterns/provider-chat-completions`** for third-party vendors and local servers (Ollama, vLLM, OpenRouter, Together, Fireworks, Groq, etc.) that expose `/v1/chat/completions`.
+- **Use [`@ai-patterns/provider-openai`](/providers/openai/)** for OpenAI's own models. The Responses API exposes features unavailable in Chat Completions—for example, `gpt-5.4-mini` rejects `reasoning_effort` combined with function tools on Chat Completions and directs callers to the Responses API.
 
-Install `@ai-patterns/conversation`, `@ai-patterns/chat-completions-provider`, and the `openai` SDK:
+Install `@ai-patterns/conversation`, `@ai-patterns/provider-chat-completions`, and the `openai` SDK:
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/chat-completions-provider openai
+npm install @ai-patterns/conversation @ai-patterns/provider-chat-completions openai
 ```
 
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/chat-completions-provider";
+import { named } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -39,17 +39,17 @@ const answer = await text(
 
 ## Naming Providers (`named`)
 
-Because no single vendor owns the Chat Completions dialect, `@ai-patterns/chat-completions-provider` has no default provider export. Always instantiate it with `named("<vendor>")`:
+Because no single vendor owns the Chat Completions dialect, `@ai-patterns/provider-chat-completions` has no default provider export. Always instantiate it with `named("<vendor>")`:
 
 ```ts
-import { named } from "@ai-patterns/chat-completions-provider";
+import { named } from "@ai-patterns/provider-chat-completions";
 
 const { provider, params, read, cleaned } = named("acme");
 ```
 
 - **Namespace isolation:** The chosen name is the key used for per-part, per-tool, and per-shape `settings[name]`, emitted `details[name]`, and error prefixes. Request-level `request.settings` is not wrapped in the name.
 - **Use distinct names per vendor:** Two Chat Completions vendors with distinct names can share one conversation history without colliding on hints or metadata.
-- **One name per API dialect:** Never reuse `"openai"` if the same history also uses `@ai-patterns/openai-provider` (or `"anthropic"` alongside `@ai-patterns/anthropic-provider`). Sharing a name across dialects causes `cleaned()` and `details` lookups to confuse wire formats.
+- **One name per API dialect:** Never reuse `"openai"` if the same history also uses `@ai-patterns/provider-openai` (or `"anthropic"` alongside `@ai-patterns/provider-anthropic`). Sharing a name across dialects causes `cleaned()` and `details` lookups to confuse wire formats.
 - **Literal vs. dynamic names:** Pass a string literal to `named("acme")` for full TypeScript checking of hints and `details`. Passing a dynamic `string` disables compile-time checks on vendor hints and `details`.
 
 ## Settings & Usage Opt-In
@@ -59,7 +59,7 @@ Pass Chat Completions parameters directly in `request.settings`. `ChatCompletion
 ```ts
 import OpenAI from "openai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { named, type ChatCompletionsSettings } from "@ai-patterns/chat-completions-provider";
+import { named, type ChatCompletionsSettings } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -108,7 +108,7 @@ import {
   user,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { named, type ChatCompletionsMessage } from "@ai-patterns/chat-completions-provider";
+import { named, type ChatCompletionsMessage } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -171,7 +171,7 @@ const fitForVendor = (messages: readonly AnyMessage[]) =>
 ```ts
 import OpenAI from "openai";
 import { parse, text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/chat-completions-provider";
+import { named } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -244,7 +244,7 @@ const report = {
 Third-party Chat Completions servers often attach non-standard fields to chunks, choices, or deltas (such as Ollama's `reasoning` text deltas or final `timings` object). The provider preserves every unrecognized field under `turn.details[name].unread`:
 
 ```ts
-import type { ChatCompletionsMessage } from "@ai-patterns/chat-completions-provider";
+import type { ChatCompletionsMessage } from "@ai-patterns/provider-chat-completions";
 
 const readOllamaExtras = (turn: ChatCompletionsMessage<"ollama">) => {
   if (turn.from !== "model") return {};

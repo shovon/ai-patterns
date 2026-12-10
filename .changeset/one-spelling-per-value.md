@@ -1,6 +1,6 @@
 ---
 "@ai-patterns/conversation": minor
-"@ai-patterns/anthropic-provider": minor
+"@ai-patterns/provider-anthropic": minor
 ---
 
 Text now goes as a part wherever it goes, and a tool's function always gives back a promise. Four places took a value written two ways, and each now takes one. This breaks code that used the shorter spelling.

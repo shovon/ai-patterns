@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 `joined` ends once it has given an `error` event on, and the Gemini provider's README says what a caller can do about one.

@@ -10,7 +10,7 @@ Use `file(mediaType, bytesOrUrl)` to construct a `FilePart`. Raw `Uint8Array` by
 import { readFile } from "node:fs/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { file, text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -94,7 +94,7 @@ When a provider reports citations, each citation arrives as a `SourcePart` immed
 import { readFile } from "node:fs/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, file, isSource, isText, supported, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };

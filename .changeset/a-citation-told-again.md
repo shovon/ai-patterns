@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says what a citation told again and again is, and what a caller can do about one.

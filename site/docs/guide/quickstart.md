@@ -3,7 +3,7 @@
 Install `@ai-patterns/conversation`, a provider package, and that vendor's official SDK.
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 All packages are ES modules with TypeScript definitions included. `@ai-patterns/conversation` has zero dependencies.
@@ -14,7 +14,7 @@ A provider takes only a vendor SDK client. Model selection and vendor parameters
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
-import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -36,7 +36,7 @@ Use `textPart()` to create text parts, `user()` to build a user message, and `te
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -62,7 +62,7 @@ A conversation history is a plain array of `Message` values. Append new replies 
 import { readFile, writeFile } from "node:fs/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };

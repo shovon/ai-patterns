@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says what the cut Google makes to a stream is, now that it has been met, and puts its example of a limit right. Nothing in the code changes.

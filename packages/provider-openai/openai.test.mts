@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import OpenAI, { AzureOpenAI } from "openai";
 import Anthropic from "@anthropic-ai/sdk";
-import { anthropic, cleaned as forClaude } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned as forClaude } from "@ai-patterns/provider-anthropic";
 import {
   cleaned,
   fitsId,

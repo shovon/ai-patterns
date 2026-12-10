@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import Anthropic from '@anthropic-ai/sdk';
-import { anthropic, cleaned, type AnthropicSettings } from '@ai-patterns/anthropic-provider';
+import { anthropic, cleaned, type AnthropicSettings } from '@ai-patterns/provider-anthropic';
 import { openMigrated } from './sqlite.ts';
 import { settings } from './settings.ts';
 import { cloudflareSearch } from './features/web-search/cloudflare.ts';

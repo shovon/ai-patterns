@@ -1,5 +1,5 @@
 {
-  "name": "@ai-patterns/chat-completions-provider",
+  "name": "@ai-patterns/provider-chat-completions",
   "version": "0.0.0",
   "description": "The Chat Completions form of OpenAI's API as a provider for @ai-patterns/conversation: the form most other vendors serve, under the name of whoever serves it. The SDK is yours to install.",
   "license": "MIT",
@@ -7,7 +7,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shovon/ai-core.git",
-    "directory": "packages/chat-completions-provider"
+    "directory": "packages/provider-chat-completions"
   },
   "type": "module",
   "types": "./dist/chat-completions.d.ts",
@@ -38,8 +38,8 @@
     "openai": "^7.69.0"
   },
   "devDependencies": {
-    "@ai-patterns/anthropic-provider": "*",
-    "@ai-patterns/openai-provider": "*",
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-openai": "*",
     "@anthropic-ai/sdk": "^1.8.0",
     "@types/node": "^26.6.6",
     "openai": "^7.69.0",

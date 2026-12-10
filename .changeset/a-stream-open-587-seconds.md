@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says what a long run of Deep Research showed. Nothing in the code changes.

@@ -5,7 +5,7 @@
   "compilerOptions": {
     // `@ai-patterns/conversation` is read as source, not as its build: see `exports`
     // in its package.json. So are `@ai-patterns/agent`, which the tests make
-    // their agents with, and `@ai-patterns/anthropic-provider`, which they
+    // their agents with, and `@ai-patterns/provider-anthropic`, which they
     // name for its types alone.
     "customConditions": ["@ai-patterns/source"],
     "target": "esnext",

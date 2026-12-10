@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says that Google refuses a history that ends on a model turn, which is what a paused turn sent back as it is comes to.

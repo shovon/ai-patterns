@@ -1,19 +1,19 @@
 # Gemini Provider (Interactions API)
 
-`@ai-patterns/gemini-provider` adapts Google's Gemini Interactions API (`ai.interactions.create`) into a `@ai-patterns/conversation` provider. It supports both the Gemini API (API key) and [Vertex AI](/providers/gemini/vertex-and-compatibility), as well as Google-hosted agents such as Deep Research.
+`@ai-patterns/provider-gemini` adapts Google's Gemini Interactions API (`ai.interactions.create`) into a `@ai-patterns/conversation` provider. It supports both the Gemini API (API key) and [Vertex AI](/providers/gemini/vertex-and-compatibility), as well as Google-hosted agents such as Deep Research.
 
 ## API Selection & Installation
 
 Google offers multiple APIs for Gemini:
 
-- **Interactions API (`@ai-patterns/gemini-provider` via `@google/genai`):** Google's recommended API for new projects, representing conversations as ordered steps (user input, model text, thoughts, tool calls, tool results) and supporting both models and Google-hosted agents. Calls `ai.interactions.create` with streaming enabled.
+- **Interactions API (`@ai-patterns/provider-gemini` via `@google/genai`):** Google's recommended API for new projects, representing conversations as ordered steps (user input, model text, thoughts, tool calls, tool results) and supporting both models and Google-hosted agents. Calls `ai.interactions.create` with streaming enabled.
 - **`generateContent` & deprecated `@google/generative-ai`:** Older API shapes not used by this package. Install `@google/genai`, not `@google/generative-ai`.
-- **Gemini Chat Completions endpoint:** Reachable via [`@ai-patterns/chat-completions-provider`](/providers/chat-completions/) if you need the OpenAI Chat Completions dialect.
+- **Gemini Chat Completions endpoint:** Reachable via [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/) if you need the OpenAI Chat Completions dialect.
 
-Install `@ai-patterns/conversation`, `@ai-patterns/gemini-provider`, and `@google/genai`:
+Install `@ai-patterns/conversation`, `@ai-patterns/provider-gemini`, and `@google/genai`:
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/gemini-provider @google/genai
+npm install @ai-patterns/conversation @ai-patterns/provider-gemini @google/genai
 ```
 
 ```ts
@@ -26,7 +26,7 @@ import {
   user,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { gemini, type GeminiMessage } from "@ai-patterns/gemini-provider";
+import { gemini, type GeminiMessage } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 const settings = { model: "gemini-3.8-flash", store: false };
@@ -59,7 +59,7 @@ For long decode, `resumed()`, background runs, `joined()`, and Deep Research, se
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
@@ -93,7 +93,7 @@ const answer = await text(
 Define application tools in `request.tools`. Attach Gemini-specific function options (such as `defer_loading`) under `tool.settings.gemini`:
 
 ```ts
-import type { GeminiTool } from "@ai-patterns/gemini-provider";
+import type { GeminiTool } from "@ai-patterns/provider-gemini";
 
 const readFileTool = {
   name: "read_file",
@@ -126,7 +126,7 @@ const namedResult = (call: ToolCall) => ({
 Pass Google's built-in tools in `request.settings.tools`; they are sent verbatim before `request.tools`:
 
 ```ts
-import type { GeminiSettings } from "@ai-patterns/gemini-provider";
+import type { GeminiSettings } from "@ai-patterns/provider-gemini";
 
 const settings = {
   model: "gemini-3.8-flash",
@@ -153,7 +153,7 @@ const settings = {
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { parse, text, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
@@ -206,7 +206,7 @@ Files are routed to Google's content type based on their media type prefix:
 Models that generate media emit whole `file` parts inside their model turn (with Google's extra metadata preserved in `part.details.gemini`):
 
 - **Images (`gemini-3.1-flash-image`), audio (`lyria-3-clip-preview`, `audio/mpeg`), and video (`gemini-omni-flash-preview`, `video/mp4`)** all arrive as `file` parts with `part.details.gemini.type` indicating `"image"`, `"audio"`, or `"video"`.
-- **Replaying model-turn files:** Because Gemini's wire format allows media in model turns, `@ai-patterns/gemini-provider` forwards any model-turn `file` part directly—even one created by another provider without a preceding thought block.
+- **Replaying model-turn files:** Because Gemini's wire format allows media in model turns, `@ai-patterns/provider-gemini` forwards any model-turn `file` part directly—even one created by another provider without a preceding thought block.
 - **Cross-model thought caveat:** Sending a drawn-image turn along with its original `gemini-3.1-flash-image` thoughts to a *different* Gemini model can fail with `"Request contains an invalid argument."` Stripping those thought `native` parts allows the other Gemini model to accept the turn.
 - **Nano Banana thought-order caveat:** In rare cases where an image model streams text before its thought block and picture, replaying that turn verbatim can trigger `"Model turns with images must start with a thought block in Nano Banana models."`
 
@@ -279,7 +279,7 @@ Gemini models emit thought steps before answering:
 
 ## Cancellation
 
-`request.signal` is forwarded to `@google/genai` and also monitored directly by `@ai-patterns/gemini-provider`:
+`request.signal` is forwarded to `@google/genai` and also monitored directly by `@ai-patterns/provider-gemini`:
 
 - **Pre-aborted signal:** Throws immediately without sending a request.
 - **Mid-stream abort:** Stops reading and throws immediately without waiting for the SDK (essential because `@google/genai` has occasionally ignored abort signals on Vertex AI).

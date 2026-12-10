@@ -41,7 +41,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { text, textPart, user } from "@ai-patterns/conversation";
 import { fallback } from "@ai-patterns/fallback";
 
@@ -97,7 +97,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { text, textPart, user } from "@ai-patterns/conversation";
 import { unlessRefused } from "@ai-patterns/fallback";
 
@@ -137,7 +137,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { fallback, unlessRefused } from "@ai-patterns/fallback";
 
 const claude = anthropic(new Anthropic());
@@ -173,12 +173,12 @@ import {
   anthropic,
   cleaned as forClaude,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   openai,
   cleaned as forGpt,
   type OpenAIRequest,
-} from "@ai-patterns/openai-provider";
+} from "@ai-patterns/provider-openai";
 import { fallback, unlessRefused } from "@ai-patterns/fallback";
 
 const claude = anthropic(new Anthropic());
@@ -225,7 +225,7 @@ Each rejection surfaces as the target vendor's own API error. See [Settings & Hi
 
 ### Schema Compatibility (`fitted` for Structured Outputs)
 
-Providers send `request.shape.schema` as written, and vendors enforce different JSON Schema subsets. For example, OpenAI accepts numeric bounds such as `maximum`, whereas Anthropic rejects them. Apply `fitted()` from `@ai-patterns/anthropic-provider` inside the Anthropic wrapper so each vendor receives a compatible schema:
+Providers send `request.shape.schema` as written, and vendors enforce different JSON Schema subsets. For example, OpenAI accepts numeric bounds such as `maximum`, whereas Anthropic rejects them. Apply `fitted()` from `@ai-patterns/provider-anthropic` inside the Anthropic wrapper so each vendor receives a compatible schema:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
@@ -234,7 +234,7 @@ import {
   cleaned as forClaude,
   fitted,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -272,7 +272,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { traced } from "@ai-patterns/observer";
 
 const claude = anthropic(new Anthropic());

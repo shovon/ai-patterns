@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 A request's settings take `automatic_continuation`, the SDK's own option for whether it carries on a reply longer than one request.

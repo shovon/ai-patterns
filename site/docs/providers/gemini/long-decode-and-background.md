@@ -13,7 +13,7 @@ For foreground requests (`background` unset or `false`), `@google/genai` automat
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
@@ -43,7 +43,7 @@ To control each continuation request yourself (for example, to inspect usage, en
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { gemini, resumed, type GeminiMessage, type GeminiRequest } from "@ai-patterns/gemini-provider";
+import { gemini, resumed, type GeminiMessage, type GeminiRequest } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 const settings = {
@@ -67,7 +67,7 @@ Because `resumed()` returns non-paused requests unchanged, wrap `gemini()` with 
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
-import { gemini, resumed, type GeminiRequest } from "@ai-patterns/gemini-provider";
+import { gemini, resumed, type GeminiRequest } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
@@ -92,7 +92,7 @@ With `background: true`, Google performs continuation server-side inside a singl
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 
@@ -127,7 +127,7 @@ Use `joined(firstStream, pickUp)` inside a thin `GeminiClient` wrapper so all re
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
-import { gemini, joined, type GeminiClient } from "@ai-patterns/gemini-provider";
+import { gemini, joined, type GeminiClient } from "@ai-patterns/provider-gemini";
 
 const kept = (ai: GoogleGenAI): GeminiClient => ({
   interactions: {
@@ -175,7 +175,7 @@ If you encounter transient disconnects delivered as SSE `error` events, wrap eac
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
-import { joined, type GeminiClient, type GeminiStream } from "@ai-patterns/gemini-provider";
+import { joined, type GeminiClient, type GeminiStream } from "@ai-patterns/provider-gemini";
 
 const throwOnErrorEvent = async function* (stream: GeminiStream): GeminiStream {
   for await (const event of stream) {
@@ -207,7 +207,7 @@ Google's Interactions API also runs autonomous hosted agents (such as Deep Resea
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { gemini, joined, type GeminiClient } from "@ai-patterns/gemini-provider";
+import { gemini, joined, type GeminiClient } from "@ai-patterns/provider-gemini";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 

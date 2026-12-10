@@ -4,7 +4,7 @@ This page covers sharing conversation histories between Chat Completions and oth
 
 ## Multi-Vendor History Sharing
 
-Conversation histories move cleanly between `@ai-patterns/chat-completions-provider` and every other provider package:
+Conversation histories move cleanly between `@ai-patterns/provider-chat-completions` and every other provider package:
 
 - **Outbound from Chat Completions:** Turns produced by Chat Completions contain only text and tool calls, which every other provider accepts (subject to each target provider's tool call ID rules).
 - **Inbound from other providers:** Turns created by Anthropic, OpenAI Responses, or Gemini are serialized as their text and tool calls. Because Chat Completions has no wire format for vendor-specific items (such as Anthropic or OpenAI `native` reasoning blocks), those items are naturally omitted during serialization.
@@ -16,7 +16,7 @@ Conversation histories move cleanly between `@ai-patterns/chat-completions-provi
 
 ```ts
 import OpenAI from "openai";
-import { named, type ChatCompletionsRequest } from "@ai-patterns/chat-completions-provider";
+import { named, type ChatCompletionsRequest } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -42,11 +42,11 @@ const tidyAcme = (request: ChatCompletionsRequest<"acme">) =>
 
 - **Pure and idempotent:** `cleaned(messages)` returns a new array without mutating `messages`, returns clean histories unchanged, and is idempotent.
 - **No automatic ID rewriting:** Because Chat Completions vendors disagree on valid ID characters and lengths, `cleaned()` does not modify tool call IDs. Compose `fitToolIds()` from `@ai-patterns/conversation` when targeting a vendor with strict ID constraints.
-- **Composable `notRun` export:** `notRun` is exported from `@ai-patterns/chat-completions-provider` so you can fill unanswered calls alone via `answerToolCalls(messages, notRun)`.
+- **Composable `notRun` export:** `notRun` is exported from `@ai-patterns/provider-chat-completions` so you can fill unanswered calls alone via `answerToolCalls(messages, notRun)`.
 
 ## Pre-Request Validation & Stream Errors
 
-`@ai-patterns/chat-completions-provider` validates requests upfront and throws before making an HTTP call when an input cannot be represented faithfully in Chat Completions:
+`@ai-patterns/provider-chat-completions` validates requests upfront and throws before making an HTTP call when an input cannot be represented faithfully in Chat Completions:
 
 | Invalid Input | Reason Rejected |
 |---|---|
@@ -74,7 +74,7 @@ During streaming, `read()` throws in three protocol-violation cases:
 ```ts
 import OpenAI from "openai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { named, type ChatCompletionsRequest } from "@ai-patterns/chat-completions-provider";
+import { named, type ChatCompletionsRequest } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({
   baseURL: "https://api.acme.example/v1",
@@ -131,8 +131,8 @@ Tested live on 2026-12-04 against three Chat Completions endpoints:
 
 **Cross-provider history checks:**
 
-- Histories exchanged across Chat Completions, `@ai-patterns/openai-provider`, and `@ai-patterns/anthropic-provider` with tool calls in each direction succeeded (Anthropic `toolu_...` IDs and 37-char Responses IDs accepted; OpenAI Responses reasoning dropped cleanly by Chat Completions).
-- Note on Ollama's Anthropic endpoint: through `@ai-patterns/anthropic-provider`, Ollama exposes `qwen3:4b` thinking as `reasoning` parts but silently ignores `shape`; through Chat Completions, `shape` returns valid JSON while thinking lands in `details.ollama.unread.reasoning`.
+- Histories exchanged across Chat Completions, `@ai-patterns/provider-openai`, and `@ai-patterns/provider-anthropic` with tool calls in each direction succeeded (Anthropic `toolu_...` IDs and 37-char Responses IDs accepted; OpenAI Responses reasoning dropped cleanly by Chat Completions).
+- Note on Ollama's Anthropic endpoint: through `@ai-patterns/provider-anthropic`, Ollama exposes `qwen3:4b` thinking as `reasoning` parts but silently ignores `shape`; through Chat Completions, `shape` returns valid JSON while thinking lands in `details.ollama.unread.reasoning`.
 
 **Not tested live:** `content_filter` stop reason (verified via mocked `fetch` only), vendors beyond these three, and audio input/output (ignored by the provider).
 
