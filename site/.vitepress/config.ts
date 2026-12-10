@@ -13,6 +13,7 @@ export default defineConfig({
       { text: "Guide", link: "/guide/" },
       { text: "Packages", link: "/packages/agent" },
       { text: "Providers", link: "/providers/anthropic/" },
+      { text: "Endpoints", link: "/endpoints/anthropic/" },
       { text: "Patterns", link: "/patterns/" },
     ],
     sidebar: [
@@ -79,6 +80,13 @@ export default defineConfig({
               { text: "Vertex AI, Hosts & Compatibility", link: "/providers/gemini/vertex-and-compatibility" },
             ],
           },
+        ],
+      },
+      {
+        text: "Endpoints",
+        collapsed: false,
+        items: [
+          { text: "Anthropic (/v1/messages)", link: "/endpoints/anthropic/" },
         ],
       },
       {

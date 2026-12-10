@@ -1,0 +1,23 @@
+{
+  // Builds what is published: `dist/anthropic.js` and `dist/anthropic.d.ts`.
+  // The tests are left out. `@ai-patterns/conversation` is still read as
+  // source, as in `tsconfig.json`, so this build does not need that package's
+  // to have run; only this package's file is written.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "rootDir": ".",
+    "outDir": "dist",
+    // What is published runs wherever ES2022 does: the source needs nothing
+    // newer, and the build fails if that stops being so.
+    "target": "es2022",
+    // A file may name another by its `.ts`, as `@ai-patterns/conversation`
+    // does in the source read here. In the JavaScript that is rewritten to
+    // `.js`. The declarations keep it as written, and TypeScript reads a
+    // `.ts` named there as the `.d.ts` beside it, so what is published
+    // resolves.
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["anthropic.ts"]
+}
