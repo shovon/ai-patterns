@@ -1,0 +1,20 @@
+{
+  // Checks the package and its tests; nothing is built here (see
+  // `tsconfig.build.json`). `node --test` runs the files as they are, which
+  // is why imports name their `.ts`.
+  "compilerOptions": {
+    // `@ai-patterns/conversation` is read as source, not as its build: see `exports`
+    // in its package.json.
+    "customConditions": ["@ai-patterns/source"],
+    "target": "esnext",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["*.ts", "*.mts"]
+}
