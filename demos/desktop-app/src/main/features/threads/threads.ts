@@ -20,7 +20,7 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { path, type Tree } from "@ai-agent-library/tree";
+import { path, type Tree } from "../../../shared/tree.ts";
 import type {
   Item,
   ModelPart,

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, textPart, type AnyMessage, type End, type Output, type PortableMessage, type Provider } from '@ai-patterns/conversation';
-import { children, path } from '@ai-agent-library/tree';
+import { children, path } from '../../../shared/tree.ts';
 import { createThreads, titleOf, TOOL_ROUNDS, type Tool } from './threads.ts';
 import { memoryStore } from './memory-store.ts';
 import type { ModelPart, ThreadEvent } from '../../../shared/threads.ts';
