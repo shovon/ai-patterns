@@ -44,7 +44,7 @@ for (;;) {
 
 ## Packages
 
-All nine packages ship as ES modules with TypeScript types included.
+All eleven packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Docs | Published |
 | --- | --- | --- | --- |
@@ -57,6 +57,8 @@ All nine packages ship as ES modules with TypeScript types included.
 | [`@ai-patterns/provider-chat-completions`](packages/provider-chat-completions/README.md) | OpenAI-compatible Chat Completions provider under any vendor name. Bring your own `openai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/chat-completions/) | Not yet |
 | [`@ai-patterns/provider-gemini`](packages/provider-gemini/README.md) | Google Gemini Interactions API provider (API key or Vertex AI). Bring your own `@google/genai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/gemini/) | Not yet |
 | [`@ai-patterns/endpoint-anthropic`](packages/endpoint-anthropic/README.md) | Expose any provider or agent as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/anthropic/) | Not yet |
+| [`@ai-patterns/endpoint-openai`](packages/endpoint-openai/README.md) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/openai/) | Not yet |
+| [`@ai-patterns/endpoint-chat-completions`](packages/endpoint-chat-completions/README.md) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/chat-completions/) | Not yet |
 
 ## Development
 
