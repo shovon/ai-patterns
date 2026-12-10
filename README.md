@@ -87,10 +87,10 @@ npm test         # runs embedded snippet tests and validates <<< directives
 npm run build    # production build + dead-link check
 ```
 
-### Releases & Demo
+### Releases & Demos
 
 - Add a changeset (`npx changeset`) for any pull request affecting a published package (see [.changeset/README.md](.changeset/README.md)).
-- [`demo/`](demo) contains unpublished workspace packages (`demo/app`, an Electron chat app, and `demo/tree`, a plain-data conversation tree). Run `npm start` with `ANTHROPIC_API_KEY` set to launch the desktop demo.
+- [`demos/`](demos) contains unpublished demo projects (currently [`demos/desktop-app`](demos/desktop-app), an Electron chat app). Run `npm start` with `ANTHROPIC_API_KEY` set to launch the desktop demo.
 
 ## License
 

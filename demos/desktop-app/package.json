@@ -40,7 +40,6 @@
   "dependencies": {
     "@ai-patterns/conversation": "*",
     "@ai-patterns/provider-anthropic": "*",
-    "@ai-agent-library/tree": "*",
     "@anthropic-ai/sdk": "^1.8.0",
     "katex": "^0.16.47",
     "react": "^19.2.8",
