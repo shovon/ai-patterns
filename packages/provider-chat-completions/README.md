@@ -1,4 +1,4 @@
-# @ai-patterns/chat-completions-provider
+# @ai-patterns/provider-chat-completions
 
 OpenAI-compatible Chat Completions API provider for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/), parameterized by vendor name (`named`). Bring your own `openai` SDK.
 
@@ -7,7 +7,7 @@ OpenAI-compatible Chat Completions API provider for [`@ai-patterns/conversation`
 ## Install
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/chat-completions-provider openai
+npm install @ai-patterns/conversation @ai-patterns/provider-chat-completions openai
 ```
 
 ## Quick Example
@@ -15,7 +15,7 @@ npm install @ai-patterns/conversation @ai-patterns/chat-completions-provider ope
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/chat-completions-provider";
+import { named } from "@ai-patterns/provider-chat-completions";
 
 const { chatCompletions } = named("ollama");
 const ollama = chatCompletions(new OpenAI({ baseURL: "http://localhost:11434/v1", apiKey: "ollama" }));

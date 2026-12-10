@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/openai-provider": minor
+"@ai-patterns/provider-openai": minor
 ---
 
 A new package: OpenAI's Responses API as a provider. OpenAI's SDK is yours to install.
@@ -7,7 +7,7 @@ A new package: OpenAI's Responses API as a provider. OpenAI's SDK is yours to in
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 

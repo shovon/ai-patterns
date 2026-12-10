@@ -1,7 +1,7 @@
 ---
-"@ai-patterns/anthropic-provider": patch
-"@ai-patterns/openai-provider": patch
-"@ai-patterns/chat-completions-provider": patch
+"@ai-patterns/provider-anthropic": patch
+"@ai-patterns/provider-openai": patch
+"@ai-patterns/provider-chat-completions": patch
 "@ai-patterns/conversation": patch
 ---
 

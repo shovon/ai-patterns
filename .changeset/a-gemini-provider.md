@@ -1,14 +1,14 @@
 ---
-"@ai-patterns/gemini-provider": minor
+"@ai-patterns/provider-gemini": minor
 "@ai-patterns/conversation": patch
 ---
 
-A provider for Google's Gemini: `@ai-patterns/gemini-provider`. It speaks Google's Interactions API, through `@google/genai`, with a key or on Vertex AI.
+A provider for Google's Gemini: `@ai-patterns/provider-gemini`. It speaks Google's Interactions API, through `@google/genai`, with a key or on Vertex AI.
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 

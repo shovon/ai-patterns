@@ -17,9 +17,9 @@ import {
   type Request,
 } from "@ai-patterns/conversation";
 import { agent, tool } from "@ai-patterns/agent";
-import { anthropic } from "@ai-patterns/anthropic-provider";
-import { gemini } from "@ai-patterns/gemini-provider";
-import { openai } from "@ai-patterns/openai-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
+import { gemini } from "@ai-patterns/provider-gemini";
+import { openai } from "@ai-patterns/provider-openai";
 import {
   computeTurnDollars,
   emptyEdits,

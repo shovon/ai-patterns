@@ -1,8 +1,8 @@
 ---
-"@ai-patterns/anthropic-provider": minor
-"@ai-patterns/openai-provider": minor
+"@ai-patterns/provider-anthropic": minor
+"@ai-patterns/provider-openai": minor
 "@ai-patterns/conversation": patch
-"@ai-patterns/chat-completions-provider": patch
+"@ai-patterns/provider-chat-completions": patch
 ---
 
 A vendor's own tool in a request's settings is sent whatever the request's tools are called. Where a tool of yours had the name of one, the Anthropic provider and the OpenAI provider sent yours and left the vendor's out, without a word. They no longer do: both are sent, as the request said.
@@ -13,4 +13,4 @@ A vendor's own tool in a request's settings is sent whatever the request's tools
 
 A tool of your own put among the settings' `tools` is still refused before anything is sent, with an error that says it goes in the request's `tools`.
 
-`@ai-patterns/conversation` and `@ai-patterns/chat-completions-provider` change in their READMEs alone.
+`@ai-patterns/conversation` and `@ai-patterns/provider-chat-completions` change in their READMEs alone.

@@ -1,15 +1,15 @@
 ---
-"@ai-patterns/chat-completions-provider": minor
+"@ai-patterns/provider-chat-completions": minor
 "@ai-patterns/conversation": patch
-"@ai-patterns/openai-provider": patch
+"@ai-patterns/provider-openai": patch
 ---
 
-`@ai-patterns/chat-completions-provider` is new: the Chat Completions form of OpenAI's API as a provider. It is the form most other vendors serve. OpenAI's SDK is yours to install.
+`@ai-patterns/provider-chat-completions` is new: the Chat Completions form of OpenAI's API as a provider. It is the form most other vendors serve. OpenAI's SDK is yours to install.
 
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/chat-completions-provider";
+import { named } from "@ai-patterns/provider-chat-completions";
 
 const client = new OpenAI({ baseURL: "https://api.acme.example/v1", apiKey });
 const acme = named("acme").provider(client);
@@ -25,4 +25,4 @@ await text(acme({ messages: [user(textPart("Hi."))], settings: { model: "acme-la
 
 Tried against OpenAI's own API, Anthropic's endpoint of this form, and Ollama. The README says what was run, and where the three differed.
 
-`@ai-patterns/conversation` is as it was. "Write a provider" in its README gains what a third provider showed was missing. `@ai-patterns/openai-provider` is as it was too: its README now points here for a vendor that serves only Chat Completions.
+`@ai-patterns/conversation` is as it was. "Write a provider" in its README gains what a third provider showed was missing. `@ai-patterns/provider-openai` is as it was too: its README now points here for a vendor that serves only Chat Completions.

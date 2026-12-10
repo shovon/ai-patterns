@@ -27,7 +27,7 @@ import {
 import type {
   AnthropicOut,
   AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   agent,
   answering,

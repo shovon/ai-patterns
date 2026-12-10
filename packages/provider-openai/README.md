@@ -1,4 +1,4 @@
-# @ai-patterns/openai-provider
+# @ai-patterns/provider-openai
 
 OpenAI Responses API provider for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Bring your own `openai` SDK.
 
@@ -7,7 +7,7 @@ OpenAI Responses API provider for [`@ai-patterns/conversation`](https://shovon.g
 ## Install
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/openai-provider openai
+npm install @ai-patterns/conversation @ai-patterns/provider-openai openai
 ```
 
 ## Quick Example
@@ -15,7 +15,7 @@ npm install @ai-patterns/conversation @ai-patterns/openai-provider openai
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 

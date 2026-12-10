@@ -7,7 +7,7 @@ Plain TypeScript values and functions for talking to AI models. Conversations ar
 ## Install
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 ## Quick Example
@@ -15,7 +15,7 @@ npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };

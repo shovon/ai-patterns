@@ -30,7 +30,7 @@ import {
 // The provider speaks the Chat Completions API, and every SDK type here is
 // that API's own. It is the older of OpenAI's two, and the form most other
 // vendors serve. OpenAI's Responses API is another dialect, with a request
-// and a stream of another shape, and is `@ai-patterns/openai-provider`.
+// and a stream of another shape, and is `@ai-patterns/provider-openai`.
 
 /**
  * What OpenAI's SDK is asked: the body `client.chat.completions.create` takes

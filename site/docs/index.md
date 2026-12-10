@@ -10,13 +10,13 @@ Plain TypeScript values and functions for calling AI models. `ai-patterns` is a 
 ## Quickstart
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, pendingToolCalls, textPart, toolResult, user, type ToolSpec } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -52,10 +52,10 @@ All eight packages ship as ES modules with TypeScript types included.
 | [`@ai-patterns/agent`](/packages/agent) | Reusable tool loop (`looping`) and `agent()` wrapper that returns a `Provider`. Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/agent) |
 | [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`) and sub-agent stream observation (`open`, `heard`, `inView`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
 | [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`) and refusals (`unlessRefused`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
-| [`@ai-patterns/anthropic-provider`](/providers/anthropic/) | Provider for the Anthropic Messages API. Bring your own `@anthropic-ai/sdk`. | [npm](https://www.npmjs.com/package/@ai-patterns/anthropic-provider) |
-| [`@ai-patterns/openai-provider`](/providers/openai/) | Provider for the OpenAI Responses API. Bring your own `openai` SDK. | Not yet |
-| [`@ai-patterns/chat-completions-provider`](/providers/chat-completions/) | Provider for OpenAI-compatible Chat Completions APIs under any vendor name. Bring your own `openai` SDK. | Not yet |
-| [`@ai-patterns/gemini-provider`](/providers/gemini/) | Provider for Google's Gemini Interactions API (API key or Vertex AI). Bring your own `@google/genai` SDK. | Not yet |
+| [`@ai-patterns/provider-anthropic`](/providers/anthropic/) | Provider for the Anthropic Messages API. Bring your own `@anthropic-ai/sdk`. | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |
+| [`@ai-patterns/provider-openai`](/providers/openai/) | Provider for the OpenAI Responses API. Bring your own `openai` SDK. | Not yet |
+| [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/) | Provider for OpenAI-compatible Chat Completions APIs under any vendor name. Bring your own `openai` SDK. | Not yet |
+| [`@ai-patterns/provider-gemini`](/providers/gemini/) | Provider for Google's Gemini Interactions API (API key or Vertex AI). Bring your own `@google/genai` SDK. | Not yet |
 
 ## Where to go next
 

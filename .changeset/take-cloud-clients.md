@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/anthropic-provider": minor
+"@ai-patterns/provider-anthropic": minor
 ---
 
 The provider now takes the clients Anthropic's SDKs make for its clouds: `AnthropicBedrock`, `AnthropicBedrockMantle`, `AnthropicVertex` and `AnthropicFoundry`.

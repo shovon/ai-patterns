@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 "@ai-patterns/conversation": patch
 ---
 

@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says that the turns of a reply longer than one request go back to Google as they are.

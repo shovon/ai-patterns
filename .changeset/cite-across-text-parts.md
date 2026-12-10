@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/anthropic-provider": minor
+"@ai-patterns/provider-anthropic": minor
 ---
 
 A source of Anthropic's own now goes back as a citation on all the text it supports, as `supported` in `@ai-patterns/conversation` reads it. Before, it went on the one text block before it.

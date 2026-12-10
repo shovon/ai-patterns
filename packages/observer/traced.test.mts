@@ -17,7 +17,7 @@ import {
 import type {
   AnthropicOut,
   AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { traced, type Seen } from "./observer.ts";
 
 // ── Stand-ins ───────────────────────────────────────────────────────────────

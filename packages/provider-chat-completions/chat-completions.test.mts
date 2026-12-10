@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import OpenAI from "openai";
-import { params as toAnthropic } from "@ai-patterns/anthropic-provider";
-import { params as toResponses } from "@ai-patterns/openai-provider";
+import { params as toAnthropic } from "@ai-patterns/provider-anthropic";
+import { params as toResponses } from "@ai-patterns/provider-openai";
 import {
   named,
   notRun,

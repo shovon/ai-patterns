@@ -4,12 +4,12 @@ This page covers enabling Anthropic beta features through `request.settings.beta
 
 ## Beta Features (`betas`)
 
-`@ai-patterns/anthropic-provider` calls `client.beta.messages.stream`. Requests without `betas` behave identically to the stable Messages API. To enable a beta feature, add its identifier to `request.settings.betas` alongside the settings that beta introduces.
+`@ai-patterns/provider-anthropic` calls `client.beta.messages.stream`. Requests without `betas` behave identically to the stable Messages API. To enable a beta feature, add its identifier to `request.settings.betas` alongside the settings that beta introduces.
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -49,7 +49,7 @@ Passing `compaction` in `request.settings` instructs Anthropic to summarize the 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const opus = { model: "claude-opus-5-5", max_tokens: 64000 } satisfies AnthropicSettings;
@@ -111,7 +111,7 @@ import {
   type AnthropicClient,
   type AnthropicOut,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 
 const withOptions = (
   client: AnthropicClient,
@@ -157,7 +157,7 @@ import {
   type AnthropicClient,
   type AnthropicOut,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 
 type RequestWithOptions = AnthropicRequest & { options?: Anthropic.RequestOptions };
 
@@ -199,7 +199,7 @@ import {
   type AnthropicMessage,
   type AnthropicOut,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 
 // Whitelist only the headers you want persisted in conversation history.
 const rateLimits = (headers: Headers | undefined) =>

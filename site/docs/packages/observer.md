@@ -36,7 +36,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   isEnd,
   isToolCall,
@@ -98,7 +98,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { traced } from "@ai-patterns/observer";
 
 const claude = anthropic(new Anthropic());
@@ -128,7 +128,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   append,
   text,

@@ -3,7 +3,7 @@
 Head-to-head terminal and desktop benchmark comparing `@ai-patterns/agent` against Vercel AI SDK v7 (`ai@7.1.1`) and the verbatim Python runtime from `microsoft/FreeHand` (`v0.1.3`) on automated pass/fail score, token spend, prompt cache hit rate, wall-clock time, and editable-transcript recovery. See [RESULTS.md](RESULTS.md) for the recorded 2026-12-08 results and forensic analysis.
 
 ## Harnesses Compared
-1. `ai-patterns` — Freehand harness (`bash` + editable `/session/transcript.json` + `[harness]` meter) built with `@ai-patterns/agent` + `@ai-patterns/{anthropic,openai,gemini}-provider`.
+1. `ai-patterns` — Freehand harness (`bash` + editable `/session/transcript.json` + `[harness]` meter) built with `@ai-patterns/agent` + `@ai-patterns/provider-{anthropic,openai,gemini}`.
 2. `vercel-freehand` — Equivalent Freehand harness built with Vercel AI SDK v7 (`generateText` + `prepareStep` + `onStepFinish` + `tool`).
 3. `microsoft-freehand` — Verbatim `github.com/microsoft/FreeHand` (`v0.1.3`) Python runtime executed inside the task container via `bash /session/src/run.sh`, with metrics parsed from `.state/meta.json` and `log/journal.jsonl`.
 4. `vercel-idiomatic` — Idiomatic Vercel AI SDK v7 agent (`ToolLoopAgent` + dedicated `bash`, `read_file`, `write_file`, `screenshot`, `desktop_action` tools + `pruneMessages`).

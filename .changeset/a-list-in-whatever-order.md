@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 `joined` takes an event sent again with a list in another order as the same event. It held a list against a list in the order each came, and took an event's keys in whatever order.

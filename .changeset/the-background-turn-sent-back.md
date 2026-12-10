@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 The Gemini provider's README says that the turn of a long reply in the background goes back to Google as it is.

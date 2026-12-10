@@ -9,7 +9,7 @@ This page covers running Gemini on Vertex AI, connecting to Gemini-compatible en
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const onVertex = gemini(
   new GoogleGenAI({
@@ -49,7 +49,7 @@ If another vendor exposes an Interactions-compatible API, construct a namespaced
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
-import { named } from "@ai-patterns/gemini-provider";
+import { named } from "@ai-patterns/provider-gemini";
 
 const vendor = named("some-vendor");
 const model = vendor.provider(new GoogleGenAI({ apiKey: process.env.VENDOR_API_KEY }));
@@ -69,7 +69,7 @@ const model = vendor.provider(new GoogleGenAI({ apiKey: process.env.VENDOR_API_K
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { params, read, type GeminiRequest } from "@ai-patterns/gemini-provider";
+import { params, read, type GeminiRequest } from "@ai-patterns/provider-gemini";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
@@ -107,7 +107,7 @@ Wrap `gemini()` with `cleaned()` whenever a history may contain turns from Anthr
 
 ```ts
 import { GoogleGenAI } from "@google/genai";
-import { gemini, cleaned, type GeminiRequest } from "@ai-patterns/gemini-provider";
+import { gemini, cleaned, type GeminiRequest } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }));
 

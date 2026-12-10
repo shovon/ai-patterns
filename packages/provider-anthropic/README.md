@@ -1,4 +1,4 @@
-# @ai-patterns/anthropic-provider
+# @ai-patterns/provider-anthropic
 
 Anthropic Messages API provider for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Bring your own `@anthropic-ai/sdk`.
 
@@ -7,7 +7,7 @@ Anthropic Messages API provider for [`@ai-patterns/conversation`](https://shovon
 ## Install
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 ## Quick Example
@@ -15,7 +15,7 @@ npm install @ai-patterns/conversation @ai-patterns/anthropic-provider @anthropic
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 

@@ -1,8 +1,8 @@
 ---
 "@ai-patterns/conversation": minor
-"@ai-patterns/anthropic-provider": minor
-"@ai-patterns/openai-provider": minor
-"@ai-patterns/chat-completions-provider": minor
+"@ai-patterns/provider-anthropic": minor
+"@ai-patterns/provider-openai": minor
+"@ai-patterns/provider-chat-completions": minor
 "@ai-patterns/fallback": patch
 "@ai-patterns/observer": patch
 ---

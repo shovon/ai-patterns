@@ -9,7 +9,7 @@ A provider is constructed with only a vendor SDK client. Per-call vendor options
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/anthropic-provider";
+import { anthropic, type AnthropicRequest, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 
@@ -59,7 +59,7 @@ To normalize a history for a specific vendor, wrap the provider with that packag
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
-import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/anthropic-provider";
+import { anthropic, cleaned, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 

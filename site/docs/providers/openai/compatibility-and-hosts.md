@@ -16,7 +16,7 @@ Wrap `openai()` with `cleaned()` before sending cross-vendor or interrupted hist
 
 ```ts
 import OpenAI from "openai";
-import { openai, cleaned, type OpenAIRequest } from "@ai-patterns/openai-provider";
+import { openai, cleaned, type OpenAIRequest } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
@@ -28,7 +28,7 @@ const tidyGpt = (request: OpenAIRequest) =>
 
 - **Pure and idempotent:** `cleaned(messages)` returns a new array without mutating `messages`, returns clean histories unchanged, and is idempotent (`cleaned(cleaned(messages))` equals `cleaned(messages)`).
 - **Empty turns preserved:** A model turn that becomes empty after stripping foreign `native` parts is kept in the array; it serializes to zero OpenAI input items, which OpenAI accepts.
-- **Composable primitives:** `@ai-patterns/openai-provider` exports `notRun`, `fitsId`, and `freshId` for use with `answerToolCalls()` and `fitToolIds()` from `@ai-patterns/conversation` (for example, `answerToolCalls(messages, notRun)`).
+- **Composable primitives:** `@ai-patterns/provider-openai` exports `notRun`, `fitsId`, and `freshId` for use with `answerToolCalls()` and `fitToolIds()` from `@ai-patterns/conversation` (for example, `answerToolCalls(messages, notRun)`).
 - **Scoped cleanup for `named()`:** `named("acme").cleaned` retains `"acme"` `native` parts and strips all others.
 - **Fallback usage:** When using [`@ai-patterns/fallback`](/packages/fallback), place each provider's `cleaned()` directly before that provider.
 - **Dialect mapping (always performed by the provider):** Even without `cleaned()`, `openai()` always omits display-only `reasoning` and `tool_input` parts and serializes foreign `tool_call` parts as standard function calls.
@@ -40,7 +40,7 @@ const tidyGpt = (request: OpenAIRequest) =>
 ```ts
 import OpenAI, { AzureOpenAI } from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const endpoint = process.env.AZURE_OPENAI_ENDPOINT!;
 const apiKey = process.env.AZURE_OPENAI_API_KEY!;
@@ -72,7 +72,7 @@ For third-party vendors that implement OpenAI's Responses API dialect, create a 
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/openai-provider";
+import { named } from "@ai-patterns/provider-openai";
 
 const { provider, params, read, cleaned } = named("acme");
 const acme = provider(
@@ -95,7 +95,7 @@ const answer = await text(
 - **Literal vs. dynamic names:** String literals preserve strict typing for hints and `details`; dynamic `string` names relax those checks.
 - **One name per API dialect:** `cleaned()` matches `native` parts purely by namespace name. If a single vendor serves both Responses and another API dialect in one history, assign each dialect its own name.
 - **Cross-vendor history:** Pass `named("acme").cleaned(messages)` before calling `acme` and `cleaned(messages)` before calling `openai` so each strips the other's reasoning `native` parts while carrying forward text and tool calls.
-- **Responses API only:** Vendors that only serve Chat Completions require [`@ai-patterns/chat-completions-provider`](/providers/chat-completions/).
+- **Responses API only:** Vendors that only serve Chat Completions require [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/).
 
 ### Ollama (Local Responses Endpoint)
 
@@ -109,7 +109,7 @@ ollama serve
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { named } from "@ai-patterns/openai-provider";
+import { named } from "@ai-patterns/provider-openai";
 
 // Ollama requires no API key, but the openai SDK requires a non-empty string.
 const ollama = named("ollama").provider(
@@ -144,7 +144,7 @@ const answer = await text(
 ```ts
 import OpenAI from "openai";
 import { collect, textPart, user } from "@ai-patterns/conversation";
-import { params, read, type OpenAIRequest, type OpenAIStream } from "@ai-patterns/openai-provider";
+import { params, read, type OpenAIRequest, type OpenAIStream } from "@ai-patterns/provider-openai";
 
 const client = new OpenAI();
 

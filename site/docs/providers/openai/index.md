@@ -1,18 +1,18 @@
 # OpenAI Provider (Responses API)
 
-`@ai-patterns/openai-provider` adapts OpenAI's Responses API (`client.responses.create`) into a `@ai-patterns/conversation` provider. It supports the direct OpenAI API, Azure OpenAI, and third-party endpoints that implement the Responses API dialect (such as Ollama).
+`@ai-patterns/provider-openai` adapts OpenAI's Responses API (`client.responses.create`) into a `@ai-patterns/conversation` provider. It supports the direct OpenAI API, Azure OpenAI, and third-party endpoints that implement the Responses API dialect (such as Ollama).
 
 ## API Selection & Installation
 
 OpenAI offers two text-generation APIs:
 
-- **Responses API (`@ai-patterns/openai-provider`):** OpenAI's recommended API for new projects, providing full access to reasoning items, server-run tools, computer use, programmatic tool calling, and image generation. Calls `client.responses.create` with streaming enabled.
-- **Chat Completions API ([`@ai-patterns/chat-completions-provider`](/providers/chat-completions/)):** The older dialect served by most third-party "OpenAI-compatible" vendors. Use that package for vendors that only implement Chat Completions.
+- **Responses API (`@ai-patterns/provider-openai`):** OpenAI's recommended API for new projects, providing full access to reasoning items, server-run tools, computer use, programmatic tool calling, and image generation. Calls `client.responses.create` with streaming enabled.
+- **Chat Completions API ([`@ai-patterns/provider-chat-completions`](/providers/chat-completions/)):** The older dialect served by most third-party "OpenAI-compatible" vendors. Use that package for vendors that only implement Chat Completions.
 
-Install `@ai-patterns/conversation`, `@ai-patterns/openai-provider`, and the `openai` SDK:
+Install `@ai-patterns/conversation`, `@ai-patterns/provider-openai`, and the `openai` SDK:
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/openai-provider openai
+npm install @ai-patterns/conversation @ai-patterns/provider-openai openai
 ```
 
 ```ts
@@ -25,7 +25,7 @@ import {
   user,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { openai, type OpenAIMessage } from "@ai-patterns/openai-provider";
+import { openai, type OpenAIMessage } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 const settings = { model: "gpt-5.5" };
@@ -58,7 +58,7 @@ Standard streaming, tool loops, structured outputs, files, sources, and cancella
 ```ts
 import OpenAI from "openai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
@@ -87,7 +87,7 @@ const answer = await text(
 Define application tools in `request.tools`. Attach OpenAI-specific function options (such as `strict` and `defer_loading`) under `tool.settings.openai`:
 
 ```ts
-import type { OpenAITool } from "@ai-patterns/openai-provider";
+import type { OpenAITool } from "@ai-patterns/provider-openai";
 
 const readFileTool = {
   name: "read_file",
@@ -112,7 +112,7 @@ const readFileTool = {
 Pass OpenAI's built-in tools in `request.settings.tools`. They are forwarded verbatim before `request.tools`:
 
 ```ts
-import type { OpenAISettings } from "@ai-patterns/openai-provider";
+import type { OpenAISettings } from "@ai-patterns/provider-openai";
 
 const searching = {
   model: "gpt-5.5",
@@ -162,7 +162,7 @@ Models that support `{ type: "programmatic_tool_calling" }` can write and execut
 ```ts
 import OpenAI from "openai";
 import { textPart, user, type ToolSpec } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
@@ -193,7 +193,7 @@ const reply = gpt({
 ```ts
 import OpenAI from "openai";
 import { parse, text, textPart, user } from "@ai-patterns/conversation";
-import { openai } from "@ai-patterns/openai-provider";
+import { openai } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
@@ -234,7 +234,7 @@ const ticket = parse(triage, JSON.parse(await text(reply)));
 ```ts
 import OpenAI from "openai";
 import type { PortableMessage, Provider } from "@ai-patterns/conversation";
-import { openai, type OpenAIOut } from "@ai-patterns/openai-provider";
+import { openai, type OpenAIOut } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 

@@ -7,7 +7,7 @@ Request JSON conforming to a schema by passing `shape: { schema }` on a `Request
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { parse, text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic } from "@ai-patterns/anthropic-provider";
+import { anthropic } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -64,12 +64,12 @@ Every provider forwards your schema verbatim without silent rewriting. To write 
 | Open objects (`additionalProperties` omitted) | **Refused** | **Refused** unless `strict: false` | Accepted unless `strict: true` |
 
 - Anthropic accepts `minLength` and `maxLength`, though models may still exceed them—keep calling `parse()` to enforce bounds at runtime.
-- For Anthropic, use `fitted(schema)` from `@ai-patterns/anthropic-provider` to strip unsupported bounds into property descriptions and close open objects while still validating the response against your original schema:
+- For Anthropic, use `fitted(schema)` from `@ai-patterns/provider-anthropic` to strip unsupported bounds into property descriptions and close open objects while still validating the response against your original schema:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
 import { parse, text, textPart, user } from "@ai-patterns/conversation";
-import { anthropic, fitted } from "@ai-patterns/anthropic-provider";
+import { anthropic, fitted } from "@ai-patterns/provider-anthropic";
 
 const claude = anthropic(new Anthropic());
 const settings = { model: "claude-opus-5-5", max_tokens: 64000 };
@@ -127,7 +127,7 @@ Fold chunks with `append()` and pass the growing `ToolInputPart.text` to `partia
 
 ```ts
 import { append, isToolInput, partial, type Reply } from "@ai-patterns/conversation";
-import type { AnthropicOut } from "@ai-patterns/anthropic-provider";
+import type { AnthropicOut } from "@ai-patterns/provider-anthropic";
 
 let reply: Reply<AnthropicOut> = [];
 for await (const chunk of provider({ messages, tools })) {

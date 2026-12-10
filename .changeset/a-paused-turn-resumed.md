@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 `resumed` changes a request so that Google carries on a turn it paused, and the Gemini provider's README says how a paused turn is carried on.

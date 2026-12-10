@@ -26,7 +26,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   append,
   text,
@@ -118,7 +118,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { textPart } from "@ai-patterns/conversation";
 import {
   answering,
@@ -272,7 +272,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { textPart, toolResult } from "@ai-patterns/conversation";
 import { looping, type Answer } from "@ai-patterns/agent";
 
@@ -348,7 +348,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import { textPart } from "@ai-patterns/conversation";
 import { agent } from "@ai-patterns/agent";
 
@@ -377,7 +377,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropic,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   append,
   pendingToolCalls,

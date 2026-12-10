@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": minor
+"@ai-patterns/provider-gemini": minor
 ---
 
 The Gemini provider exports `joined`: a stream of Google's events and the streams it is picked up with, as one stream with no break in it. `read` refuses a stream picked up part way, and this is what puts that right. It was thirty lines in the README to copy.

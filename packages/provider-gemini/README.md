@@ -1,4 +1,4 @@
-# @ai-patterns/gemini-provider
+# @ai-patterns/provider-gemini
 
 Google Gemini Interactions API provider (API key or Vertex AI) for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Bring your own `@google/genai` SDK.
 
@@ -7,7 +7,7 @@ Google Gemini Interactions API provider (API key or Vertex AI) for [`@ai-pattern
 ## Install
 
 ```sh
-npm install @ai-patterns/conversation @ai-patterns/gemini-provider @google/genai
+npm install @ai-patterns/conversation @ai-patterns/provider-gemini @google/genai
 ```
 
 ## Quick Example
@@ -15,7 +15,7 @@ npm install @ai-patterns/conversation @ai-patterns/gemini-provider @google/genai
 ```ts
 import { GoogleGenAI } from "@google/genai";
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { gemini } from "@ai-patterns/gemini-provider";
+import { gemini } from "@ai-patterns/provider-gemini";
 
 const flash = gemini(new GoogleGenAI());
 

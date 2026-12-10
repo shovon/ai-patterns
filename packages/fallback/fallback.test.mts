@@ -21,8 +21,8 @@ import {
   cleaned as forClaude,
   type AnthropicOut,
   type AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
-import { cleaned as forGpt, type OpenAIOut, type OpenAIRequest } from "@ai-patterns/openai-provider";
+} from "@ai-patterns/provider-anthropic";
+import { cleaned as forGpt, type OpenAIOut, type OpenAIRequest } from "@ai-patterns/provider-openai";
 import { fallback, unlessRefused } from "./fallback.ts";
 
 // ── Stand-ins ───────────────────────────────────────────────────────────────

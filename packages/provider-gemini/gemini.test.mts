@@ -5,12 +5,12 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
   cleaned as forClaude,
   params as claudeParams,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   cleaned as forGpt,
   params as gptParams,
-} from "@ai-patterns/openai-provider";
-import { named as chatNamed } from "@ai-patterns/chat-completions-provider";
+} from "@ai-patterns/provider-openai";
+import { named as chatNamed } from "@ai-patterns/provider-chat-completions";
 import {
   cleaned,
   gemini,

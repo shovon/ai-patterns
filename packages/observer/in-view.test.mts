@@ -24,7 +24,7 @@ import { agent, tool } from "@ai-patterns/agent";
 import type {
   AnthropicOut,
   AnthropicRequest,
-} from "@ai-patterns/anthropic-provider";
+} from "@ai-patterns/provider-anthropic";
 import {
   heard,
   inView,

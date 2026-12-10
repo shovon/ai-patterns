@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/anthropic-provider": patch
+"@ai-patterns/provider-anthropic": patch
 ---
 
 New: `named`, for another vendor's API that works like Anthropic's. `named("deepseek")` gives `params`, `read` and `provider`, under that vendor's name. `anthropic`, `params` and `read` are what `named("anthropic")` gives.

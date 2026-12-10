@@ -1,5 +1,5 @@
 ---
-"@ai-patterns/gemini-provider": patch
+"@ai-patterns/provider-gemini": patch
 ---
 
 A tool result can name its function in its `settings` under `gemini`, for going on from a kept interaction with `previous_interaction_id`, and the README reflects what the small live checks found.
