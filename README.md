@@ -44,7 +44,7 @@ for (;;) {
 
 ## Packages
 
-All eleven packages ship as ES modules with TypeScript types included.
+All twelve packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Docs | Published |
 | --- | --- | --- | --- |
@@ -59,6 +59,7 @@ All eleven packages ship as ES modules with TypeScript types included.
 | [`@ai-patterns/endpoint-anthropic`](packages/endpoint-anthropic/README.md) | Expose any provider or agent as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/anthropic/) | Not yet |
 | [`@ai-patterns/endpoint-openai`](packages/endpoint-openai/README.md) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/openai/) | Not yet |
 | [`@ai-patterns/endpoint-chat-completions`](packages/endpoint-chat-completions/README.md) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/chat-completions/) | Not yet |
+| [`@ai-patterns/endpoint-vercel-ui`](packages/endpoint-vercel-ui/README.md) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/vercel-ui/) | Not yet |
 
 ## Development
 
