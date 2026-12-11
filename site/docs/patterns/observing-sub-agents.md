@@ -96,3 +96,5 @@ In this run, `totalUsage(own).output` captures only the lead's 10 output tokens;
 | Unbounded buffering | `inView()` queues `Work` events in memory (`said`) without backpressure if the consumer reads slowly. |
 | Post-completion emissions | Any `Work` reported after the parent provider finishes is ignored. |
 | Wire-level traffic | `inView()` observes normalized chunks only, not HTTP requests or response headers (see [Transport and Wire Limitations](/patterns/tracing#transport-and-wire-limitations)). |
+
+For the general pattern of passing capabilities explicitly without globals or `AsyncLocalStorage`, see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring).

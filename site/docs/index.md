@@ -67,5 +67,6 @@ All twelve packages ship as ES modules with TypeScript types included.
 - **[Packages](/packages/agent):** API reference, rules, and invariants for `@ai-patterns/agent`, `@ai-patterns/observer`, and `@ai-patterns/fallback`.
 - **[Providers](/providers/anthropic/):** Setup, capabilities, and vendor-specific helpers for Anthropic, OpenAI, Chat Completions, and Gemini.
 - **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, and Vercel AI SDK `useChat`).
+- **[Functional Foundations](/foundations/):** Practical JavaScript/TypeScript functional programming patterns—decorators, combinators, deferred wiring, functional core/imperative shell, inversion of control, and errors as values—for extending agentic flows without classes or options bags.
 - **[Patterns & Idioms](/patterns/):** Test-backed recipes for custom agent loops, sharing agents, middleware, sub-agents, pipelines, routers, fallbacks, and tracing.
 - **[Writing a Custom Provider](/guide/custom-provider):** The full contract for implementing a custom provider or a 4-line test fake.

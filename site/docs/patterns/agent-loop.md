@@ -68,4 +68,4 @@ Copy `looping()` into your codebase when you need custom loop-level control flow
 - **Sequential tool execution:** Replace `Promise.all()` with a `for ... of` loop that awaits each `answer(call, signal)` call in order.
 - **Inline approval checks:** Gate tool execution inside `answer` before invoking the underlying runner.
 
-[Tools & Loop](/guide/tools-and-loop) demonstrates these modifications on the imperative loop, and they apply directly here. When using `agent()`, however, most of these policies do not require copying `looping()`—see [Middleware Around an Agent](/patterns/middleware) for composable wrappers around the model, tools, and outer stream.
+[Tools & Loop](/guide/tools-and-loop) demonstrates these modifications on the imperative loop, and they apply directly here. When using `agent()`, however, most of these policies do not require copying `looping()`—see [Middleware Around an Agent](/patterns/middleware) for composable wrappers around the model, tools, and outer stream, or [Inversion of Control with Functions](/foundations/inversion-of-control) and [Combinators](/foundations/combinators) for the underlying function patterns.

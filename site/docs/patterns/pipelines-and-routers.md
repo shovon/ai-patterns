@@ -52,3 +52,5 @@ Operational rules for model-based routing:
 - **Classification latency:** `sorter` runs to completion before any chunk streams from the selected desk provider.
 - **Cancellation forwarding:** Pass `signal` to `sorter({ messages, signal })` so aborting the request cancels classification as well.
 - **Safe default:** Always provide a fallback branch (`desks[kind] ?? desks.other!`) in case the classifier outputs an unexpected label.
+
+For the broader pattern behind closed-under-composition operators and single-function contracts, see [Combinators](/foundations/combinators) and [Inversion of Control with Functions](/foundations/inversion-of-control).

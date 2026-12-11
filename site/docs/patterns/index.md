@@ -1,6 +1,6 @@
 # Patterns & Idioms
 
-Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts a `Request` and returns an async iterable of `Part | End` chunks. Higher-order functions can wrap or combine providers and return a new `Provider`, enabling agent loops, middleware, delegation, routing, fallbacks, and tracing without extra abstractions.
+Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts a `Request` and returns an async iterable of `Part | End` chunks. Higher-order functions can wrap or combine providers and return a new `Provider`, enabling agent loops, middleware, delegation, routing, fallbacks, and tracing without extra abstractions. For the general JavaScript/TypeScript functional programming principles behind these recipes, see [Functional Foundations](/foundations/).
 
 ## Pattern Catalog
 

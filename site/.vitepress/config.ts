@@ -14,6 +14,7 @@ export default defineConfig({
       { text: "Packages", link: "/packages/agent" },
       { text: "Providers", link: "/providers/anthropic/" },
       { text: "Endpoints", link: "/endpoints/anthropic/" },
+      { text: "Foundations", link: "/foundations/" },
       { text: "Patterns", link: "/patterns/" },
     ],
     sidebar: [
@@ -90,6 +91,19 @@ export default defineConfig({
           { text: "OpenAI (/v1/responses)", link: "/endpoints/openai/" },
           { text: "Chat Completions (/v1/chat/completions)", link: "/endpoints/chat-completions/" },
           { text: "Vercel AI SDK useChat", link: "/endpoints/vercel-ui/" },
+        ],
+      },
+      {
+        text: "Functional Foundations",
+        collapsed: false,
+        items: [
+          { text: "Overview: Plain Data & Functions", link: "/foundations/" },
+          { text: "Decorators & Middleware", link: "/foundations/decorators-and-middleware" },
+          { text: "Combinators", link: "/foundations/combinators" },
+          { text: "Deferred Wiring & Capability Passing", link: "/foundations/deferred-wiring" },
+          { text: "Functional Core, Imperative Shell", link: "/foundations/functional-core" },
+          { text: "Inversion of Control with Functions", link: "/foundations/inversion-of-control" },
+          { text: "Errors as Values & Boundary Parsing", link: "/foundations/errors-as-values" },
         ],
       },
       {

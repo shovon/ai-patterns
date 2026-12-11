@@ -48,3 +48,5 @@ Because every traced run emits one `asked` event and one terminal event (`finish
 ## Transport and Wire Limitations
 
 `traced()` operates on normalized `Request` and `Part | End` values. It does not expose raw HTTP request bodies, response headers, or vendor wire frames. To inspect raw HTTP traffic, wrap the vendor transport or build a custom client—see [Anthropic Provider](/providers/anthropic/) and [Custom Providers](/guide/custom-provider).
+
+For wrapper ordering with `traced()` and modeling lifecycle states as discriminated unions, see [Decorators & Middleware](/foundations/decorators-and-middleware) and [Errors as Values & Boundary Parsing](/foundations/errors-as-values).
