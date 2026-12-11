@@ -6,6 +6,19 @@ export default defineConfig({
   // GitHub Pages serves a repo's site under the repo's name.
   base: "/ai-patterns/",
   srcDir: "docs",
+  markdown: {
+    config(md) {
+      const fence = md.renderer.rules.fence!;
+      md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+        const token = tokens[idx]!;
+        if (token.info.trim() === "mermaid") {
+          const code = encodeURIComponent(token.content.trim());
+          return `<Mermaid code="${code}" />`;
+        }
+        return fence(tokens, idx, options, env, self);
+      };
+    },
+  },
   themeConfig: {
     search: { provider: "local" },
     outline: [2, 3],
@@ -26,6 +39,7 @@ export default defineConfig({
           { text: "Overview & Core Model", link: "/guide/" },
           { text: "Quickstart & Setup", link: "/guide/quickstart" },
           { text: "Streaming & Folding", link: "/guide/streaming" },
+          { text: "Agent Loop from First Principles", link: "/guide/loop-from-first-principles" },
           { text: "Tool Calling & Agent Loop", link: "/guide/tools-and-loop" },
           { text: "Pending Tool Calls", link: "/guide/pending-tool-calls" },
           { text: "Structured Outputs & Partial JSON", link: "/guide/structured-outputs" },
