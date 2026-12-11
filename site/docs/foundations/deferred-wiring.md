@@ -56,3 +56,4 @@ Neither `agent()` nor the intermediate `delegate` tool needs to know whether any
 - [Sharing Agents as Plain Data](/patterns/sharing-an-agent) — Full walkthrough of exporting `{ system, tools }` across packages.
 - [Observing Sub-Agents](/patterns/observing-sub-agents) — Complete implementation and rules for `open()`, `heard()`, and `inView()`.
 - [Sub-Agents](/patterns/sub-agents) — Delegating work from one agent to another `Provider` inside a tool runner.
+- [Freehand Agent Harness: Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) — Parameterizing `bashIn(cwd)` and `run()` so all Claude, tool, and meter wiring stays in `if (import.meta.main)`.

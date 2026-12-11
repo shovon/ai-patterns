@@ -1,0 +1,61 @@
+# Freehand Agent Harness: Single-Turn Call
+
+This seven-part walkthrough builds a complete **Freehand** agent harness (inspired by *Freehand: The Bitter Lesson Comes to Agent Harnesses*, arXiv:2612.02442) from first principles on top of `@ai-patterns/conversation`, `@ai-patterns/agent`, and `@ai-patterns/provider-anthropic`.
+
+Rather than locking a frontier model into fixed workflows, specialized tool suites, and hardcoded compaction thresholds, a Freehand harness gives the model three primitives:
+
+1. **A single shell tool (`bash`)** with model-chosen command timeouts.
+2. **An editable transcript on disk (`transcript.json`)** that is re-read before every model turn, with automatic rollback on invalid edits.
+3. **A factual resource meter (`[harness] ...`)** appended after each command showing turn count, context tokens, cache share, dollar spend, and elapsed time.
+
+Every chapter starts from the previous working program, hits one concrete limitation, and adds the smallest clean fix. Each stage keeps its helpers exported and testable with plain [`standIn()`](/patterns/#test-stand-ins-standin) fakes so you can verify edge cases (corrupt JSON, HTTP `400` rollback, paused turns, token budgets) deterministically without spending API credits.
+
+## Chapter Map
+
+| Chapter | Focus | Key Addition |
+|---|---|---|
+| **1. Single-Turn Call** *(this page)* | Baseline setup and one-shot completion | `text(claude(...))` |
+| [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashIn()`, `specsOf()`, `answering()`, `run()` |
+| [3. Disk-Backed History](/patterns/freehand/disk-history) | Strict disk persistence per step | `readNaive()`, `writeNaive()`, self-editing for free |
+| [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseHistory()`, `cleaned()`, `params()`, `checkToolPairs()`, `revert()` |
+| [5. Hardening the Transcript](/patterns/freehand/hardening) | Production transcript edge cases | In-flight `reply`, `stripForDisc()`, `end === "pause"`, `isHttp400()` |
+| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry and spend caps | `meter.ts` (`addUsage`, `createMeter`), `cache_control`, `timeout_s`, `checkBudget` |
+| [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full listing, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, microVM isolation, benchmark link |
+
+## Project Setup
+
+Install the core package, the agent utilities, and the Anthropic provider plus SDK (targeting Node 26+ with native TypeScript execution):
+
+```sh
+npm install @ai-patterns/conversation @ai-patterns/agent @ai-patterns/provider-anthropic @anthropic-ai/sdk
+```
+
+Set `ANTHROPIC_API_KEY` in your environment before running live calls.
+
+## Baseline: One Model Hit
+
+Start with the simplest possible single-turn call in `main.ts`—no tools, no loop, and no persistence:
+
+```ts
+// main.ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { anthropic } from "@ai-patterns/provider-anthropic";
+
+const claude = anthropic(new Anthropic());
+const settings = { model: "claude-opus-5-5", max_tokens: 1024 };
+
+const answer = await text(
+  claude({
+    system: [textPart("Answer concisely.")],
+    messages: [user(textPart("Why is the sky blue?"))],
+    settings,
+  }),
+);
+
+console.log(answer);
+```
+
+Run it with `node main.ts`. Every provider in `ai-patterns` shares the exact same `(request) => AsyncIterable<Part | End>` contract, so swapping Anthropic for OpenAI or Gemini only changes the client constructor and `settings`.
+
+Next: [Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop).
