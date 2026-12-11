@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shovon.github.io/ai-patterns/schemas/models.schema.json",
+  "title": "ai-patterns Model Catalog",
+  "description": "Storage-agnostic JSON shape for declaring model providers, pass-through SDK settings, named variants, and UI/harness metadata.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["providers"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema URI for editor validation and autocomplete."
+    },
+    "default": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Default model reference formatted as '<provider>/<model>' or '<provider>/<model>:<variant>'."
+    },
+    "providers": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "models"],
+      "properties": {
+        "api": {
+          "type": "string",
+          "enum": ["anthropic", "openai", "chat-completions", "gemini"],
+          "description": "Wire protocol matching one of the @ai-patterns/provider-* packages."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Display name shown in UI pickers (defaults to the provider key)."
+        },
+        "client": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Options passed to the underlying SDK constructor after resolving $ENV_VAR strings."
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Default request.settings merged into every model under this provider."
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/model" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "api": { "const": "anthropic" } } },
+          "then": {
+            "properties": {
+              "client": {
+                "properties": {
+                  "apiKey": { "type": "string" },
+                  "authToken": { "type": "string" },
+                  "baseURL": { "type": "string" },
+                  "defaultHeaders": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  }
+                }
+              },
+              "settings": {
+                "properties": {
+                  "max_tokens": { "type": "integer", "minimum": 1 },
+                  "thinking": { "type": "object" },
+                  "betas": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "api": { "enum": ["openai", "chat-completions"] }
+            }
+          },
+          "then": {
+            "properties": {
+              "client": {
+                "properties": {
+                  "apiKey": { "type": "string" },
+                  "baseURL": { "type": "string" },
+                  "defaultHeaders": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "api": { "const": "gemini" } } },
+          "then": {
+            "properties": {
+              "client": {
+                "properties": {
+                  "apiKey": { "type": "string" },
+                  "vertexai": { "type": "boolean" },
+                  "project": { "type": "string" },
+                  "location": { "type": "string" },
+                  "httpOptions": { "type": "object" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Local model identifier (also used as settings.model unless overridden)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Friendly display name (defaults to id)."
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Merged over provider.settings and forwarded directly as request.settings."
+        },
+        "variants": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "Named partial settings patches (for example, 'low', 'high', or 'thinking')."
+        },
+        "meta": { "$ref": "#/$defs/meta" }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "UI and harness metadata; never forwarded to the model API.",
+      "properties": {
+        "contextWindow": { "type": "integer", "minimum": 1 },
+        "input": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["text", "image", "audio", "video", "pdf"]
+          }
+        },
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "USD per 1M tokens.",
+          "properties": {
+            "input": { "type": "number", "minimum": 0 },
+            "output": { "type": "number", "minimum": 0 },
+            "cacheRead": { "type": "number", "minimum": 0 },
+            "cacheWrite": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}
