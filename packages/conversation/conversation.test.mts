@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import {
   answerToolCalls,
   append,
-  appending,
+  appendWith,
   collect,
-  collecting,
+  collectWith,
   toolFailure,
   file,
   fitSchema,
@@ -784,7 +784,7 @@ const streamed = async function* <C>(...chunks: C[]) {
   yield* chunks;
 };
 // The rule for it: audio joins the audio directly before it, and every other part goes by `join`.
-const withAudio: Join<TextPart | Audio> = (parts, part) => {
+const audioToo: Join<TextPart | Audio> = (parts, part) => {
   const last = parts.at(-1);
   return last && isAudio(last) && isAudio(part)
     ? [
@@ -794,7 +794,7 @@ const withAudio: Join<TextPart | Audio> = (parts, part) => {
     : join(parts, part);
 };
 
-test("append() is appending(join) and collect() is collecting(join): the rule is the only difference", async () => {
+test("append() is appendWith(join) and collect() is collectWith(join): the rule is the only difference", async () => {
   const chunks = [
     textPart("Check"),
     textPart("ing."),
@@ -814,8 +814,8 @@ test("append() is appending(join) and collect() is collecting(join): the rule is
     { from: "tool", content: [answer] },
     { from: "model", content: [textPart("Sunny.")], end: "stop" },
   ]);
-  assert.deepEqual(chunks.reduce(appending<Out>(join), empty), reply);
-  assert.deepEqual(await collecting(join)(played(...chunks)), reply);
+  assert.deepEqual(chunks.reduce(appendWith<Out>(join), empty), reply);
+  assert.deepEqual(await collectWith(join)(played(...chunks)), reply);
   assert.deepEqual(await collect(played(...chunks)), reply);
 });
 
@@ -838,8 +838,8 @@ test("a kind of part of your own arrives in pieces by a rule of your own", async
     },
   ];
   // The rule joins its own kind, and text still joins as `join` says.
-  assert.deepEqual(chunks.reduce(appending(withAudio), empty), heard);
-  assert.deepEqual(await collecting(withAudio)(streamed(...chunks)), heard);
+  assert.deepEqual(chunks.reduce(appendWith(audioToo), empty), heard);
+  assert.deepEqual(await collectWith(audioToo)(streamed(...chunks)), heard);
   // Without the rule each piece is a part by itself: nothing is lost, and nothing is joined.
   assert.deepEqual(chunks.reduce(append<TextPart | Audio>, empty), [
     {
@@ -861,7 +861,7 @@ test("a kind of part of your own arrives in pieces by a rule of your own", async
 
 test("a rule keeps one law: however a part is cut into pieces, the turn comes out the same", () => {
   const empty: Reply<TextPart | Audio> = [];
-  const add = appending(withAudio);
+  const add = appendWith(audioToo);
   const whole = [sound("AAAA", "BBBB", "CC==")].reduce(add, empty);
   for (const cut of [
     [sound("AAAA"), sound("BBBB"), sound("CC==")],
@@ -902,7 +902,7 @@ test("a rule is given the whole turn, so a piece may join a part that is not the
     writes("1", "a", "1}"),
     writes("2", "b", "2}"),
   ];
-  assert.deepEqual(pieces.reduce(appending(byCall), empty), [
+  assert.deepEqual(pieces.reduce(appendWith(byCall), empty), [
     {
       from: "model",
       content: [writes("1", "a", '{"x":1}'), writes("2", "b", '{"y":2}')],
@@ -914,7 +914,7 @@ test("a rule is given the whole turn, so a piece may join a part that is not the
   ]);
 });
 
-test("appending() takes every part of a turn through the rule, the first one too, and nothing else", () => {
+test("appendWith() takes every part of a turn through the rule, the first one too, and nothing else", () => {
   const seen: [readonly Part[], Part][] = [];
   const watched: Join<TextPart> = (parts, part) => {
     seen.push([parts, part]);
@@ -922,7 +922,7 @@ test("appending() takes every part of a turn through the rule, the first one too
   };
   const empty: Reply<TextPart> = [];
   const reply = [textPart("a"), textPart("b"), stop, answer, textPart("c"), stop].reduce(
-    appending(watched),
+    appendWith(watched),
     empty,
   );
   // Neither an End nor a tool result is the rule's to join, and each turn starts from no parts.
@@ -938,13 +938,13 @@ test("appending() takes every part of a turn through the rule, the first one too
   ]);
 });
 
-test("collecting() throws, as collect() does, if the stream stops in the middle of a turn", async () => {
+test("collectWith() throws, as collect() does, if the stream stops in the middle of a turn", async () => {
   await assert.rejects(
-    collecting(withAudio)(streamed(sound("AAAA"))),
+    collectWith(audioToo)(streamed(sound("AAAA"))),
     /without an end chunk/,
   );
   await assert.rejects(
-    collecting(withAudio)(streamed<Audio>()),
+    collectWith(audioToo)(streamed<Audio>()),
     /without an end chunk/,
   );
 });

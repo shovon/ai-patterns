@@ -285,8 +285,8 @@ export type Request<
 // input arrive in pieces, and every other one is emitted whole.
 //
 // A provider may emit a kind of part of its own in pieces too. How its pieces
-// join is then a rule (Join) the provider gives beside itself, for `appending`
-// and `collecting`. Folded without the rule, each piece is a part by itself:
+// join is then a rule (Join) the provider gives beside itself, for `appendWith`
+// and `collectWith`. Folded without the rule, each piece is a part by itself:
 // nothing is lost, and nothing is joined.
 //
 // A provider whose model says where its words came from emits a source
@@ -519,7 +519,7 @@ type Said<M> = M extends { from: "model"; content: readonly (infer P)[] }
   ? P
   : never;
 
-// The one fold behind `append` and `appending`. Only the last message is ever
+// The one fold behind `append` and `appendWith`. Only the last message is ever
 // read, so what comes before it may be anything a history holds.
 const add = <P extends Part, M extends Holding<P>>(
   rule: Join<P>,
@@ -554,9 +554,9 @@ const add = <P extends Part, M extends Holding<P>>(
  * Like `append`, it adds to a reply or to a whole history. A model turn among
  * the messages must hold only parts the rule takes.
  *
- * `append` is `appending(join)`.
+ * `append` is `appendWith(join)`.
  */
-export const appending =
+export const appendWith =
   <Out extends Part>(rule: Join<Out>) =>
   <M extends Holding<Out> = ModelMessage<Out> | ToolMessage>(
     messages: readonly M[],
@@ -580,7 +580,7 @@ export const appending =
  * comes to the same reply as one that does not.
  *
  * The parts of a turn are joined as `join` says. For a kind of part of your
- * own that arrives in pieces, `appending` makes this fold from your rule.
+ * own that arrives in pieces, `appendWith` makes this fold from your rule.
  *
  * `Out` is the kind of part added. A turn that comes back may hold that kind
  * and whatever the turns among the messages held.
@@ -607,16 +607,16 @@ export const append = <
 
 /**
  * `collect` with a rule of your own for joining the parts of a turn: every
- * message a stream produced, folded by `appending(rule)`.
+ * message a stream produced, folded by `appendWith(rule)`.
  *
- * `collect` is `collecting(join)`.
+ * `collect` is `collectWith(join)`.
  */
-export const collecting =
+export const collectWith =
   <Out extends Part>(rule: Join<Out>) =>
   async (
     stream: AsyncIterable<Out | ToolResult | End>,
   ): Promise<Reply<Out>> => {
-    const add = appending(rule);
+    const add = appendWith(rule);
     let reply: Reply<Out> = [];
     for await (const chunk of stream) reply = add(reply, chunk);
     const last = reply.at(-1);
@@ -628,7 +628,7 @@ export const collecting =
 /** Every message a stream produced. Throws if it stops in the middle of a turn. */
 export const collect: <Out extends Part>(
   stream: AsyncIterable<Out | ToolResult | End>,
-) => Promise<Reply<Out>> = collecting(join);
+) => Promise<Reply<Out>> = collectWith(join);
 
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";

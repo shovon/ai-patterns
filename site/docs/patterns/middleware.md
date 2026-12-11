@@ -74,7 +74,7 @@ Four requirements fall outside these three middleware seams:
 | Correlating a tool `run` to its `ToolCall.id` | A tool's `run(input, signal)` receives parsed arguments, not the `ToolCall` object; the stream exposes call IDs, while tool middleware sees runs. | Write a custom `Answer` callback for [`looping()`](/patterns/agent-loop). |
 | Streaming intermediate events during a tool run | `run` resolves to a single `Output` array upon completion and cannot yield chunks mid-execution. This is also why sub-agent turns do not appear in a parent stream. | Use [Observing Sub-Agents](/patterns/observing-sub-agents) for nested providers. |
 | Returning tool failures with files or vendor settings | `tool()` converts thrown values to text-only `toolFailure()` results. | Write a custom `Answer` callback for [`looping()`](/patterns/agent-loop). |
-| Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agent()` itself. | Compose `looping()`, `answering()`, and `joined()` directly (see [`@ai-patterns/agent`](/packages/agent)). |
+| Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agent()` itself. | Compose `looping()`, `answerWith()`, and `joined()` directly (see [`@ai-patterns/agent`](/packages/agent)). |
 
 The first three limitations share one cause: a tool runner communicates with the loop through a single resolved return value.
 

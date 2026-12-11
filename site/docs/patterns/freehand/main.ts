@@ -35,7 +35,7 @@ import {
   type AnthropicSettings,
 } from "@ai-patterns/provider-anthropic";
 import {
-  answering,
+  answerWith,
   runnersOf,
   specsOf,
   tool,
@@ -569,7 +569,7 @@ if (import.meta.main) {
   const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
   const tools = [meter.wrap(bashIn(cwd))];
   const specs = specsOf(tools);
-  const answer = answering(specs, runnersOf(tools));
+  const answer = answerWith(specs, runnersOf(tools));
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
 

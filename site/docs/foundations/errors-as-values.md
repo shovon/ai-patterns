@@ -19,10 +19,10 @@ Draw a hard boundary between expected outcomes returned as values and unrecovera
 
 ## Separating Values from Exceptions at the Tool Boundary
 
-`answering()` in `@ai-patterns/agent` enforces this boundary automatically:
+`answerWith()` in `@ai-patterns/agent` enforces this boundary automatically:
 
-- Arguments from the model are parsed with `parse(spec.schema, call.input)`. If the model sends wrong argument types or the runner throws a normal runtime error, `answering()` catches it and returns `toolFailure(call, error)` as a plain value so the model can recover.
-- If `spec.schema` itself is malformed (`isSchemaError(error)`) or `signal` was aborted (`signal?.throwIfAborted()`), `answering()` rethrows instead of hiding the fault inside conversation history.
+- Arguments from the model are parsed with `parse(spec.schema, call.input)`. If the model sends wrong argument types or the runner throws a normal runtime error, `answerWith()` catches it and returns `toolFailure(call, error)` as a plain value so the model can recover.
+- If `spec.schema` itself is malformed (`isSchemaError(error)`) or `signal` was aborted (`signal?.throwIfAborted()`), `answerWith()` rethrows instead of hiding the fault inside conversation history.
 
 <<< ./errors-as-values.test.ts#error-boundary
 
@@ -46,7 +46,7 @@ When `parseHistory()` returns `{ ok: false, reason }`, the imperative shell can 
 
 ## Related Recipes
 
-- [`@ai-patterns/agent` Reference](/packages/agent) — Exact rules for `answering()`, `parse()`, `isSchemaError()`, and `toolFailure()`.
+- [`@ai-patterns/agent` Reference](/packages/agent) — Exact rules for `answerWith()`, `parse()`, `isSchemaError()`, and `toolFailure()`.
 - [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — Handling thrown pre-stream failures (`fallback`) vs. `reason: "refusal"` values (`unlessRefused`).
 - [Tracing Providers](/patterns/tracing) — Observing the `Seen` discriminated union (`asked`, `chunk`, `finished`, `failed`, `left`).
 - [Structured Outputs & Partial JSON](/guide/structured-outputs) — Parsing model responses against JSON Schema at the output boundary.

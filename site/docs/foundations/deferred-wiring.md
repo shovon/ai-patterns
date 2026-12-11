@@ -24,7 +24,7 @@ Because `def.system` and `def.tools` remain plain arrays until the final `agent(
 
 ## Closure-Based Dependency Injection & Partial Application
 
-When a tool or helper needs a collaborator—a working directory, a database pool, a lookup table, or an SDK client—bind it through partial application (`lookUpIn(capitals)`, `anthropic(client)`, `answering(specs, runners)`) instead of attaching it to `this` or reading module globals.
+When a tool or helper needs a collaborator—a working directory, a database pool, a lookup table, or an SDK client—bind it through partial application (`lookUpIn(capitals)`, `anthropic(client)`, `answerWith(specs, runners)`) instead of attaching it to `this` or reading module globals.
 
 Apply the same rule to application entrypoints: accept `model` and environment dependencies as explicit parameters (and guard CLI execution behind `if (import.meta.main)`). That turns end-to-end agent flows into deterministic, zero-cost tests:
 

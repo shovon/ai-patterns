@@ -37,7 +37,7 @@ const summarize = (provider: Provider<UserMessage<TextPart>, Part>) => (doc: str
 
 ### 2. Chunk Granularity and Part Ordering
 - **Streamed vs. whole parts:** Only `text`, `reasoning`, and `tool_input` parts may be yielded incrementally. Yield every other built-in part (`tool_call`, `file`, `source`, `native`, `end`) whole.
-- **Custom incremental parts:** If your provider streams a custom part type in chunks, export a matching `Join` reducer beside the provider (see [Custom Streaming Part Types](/guide/streaming#custom-streaming-part-types-appending-collecting)).
+- **Custom incremental parts:** If your provider streams a custom part type in chunks, export a matching `Join` reducer beside the provider (see [Custom Streaming Part Types](/guide/streaming#custom-streaming-part-types-appendwith-collectwith)).
 - **Tool inputs and tool calls:** If streaming tool inputs, yield `tool_input` chunks consecutively and yield the complete `tool_call` immediately after them (so `append()` replaces the chunks with the call). If the API only emits deltas, assemble the complete `tool_call` before starting the next call.
 - **Malformed tool input JSON:** If the model produces invalid JSON or gets cut off, still yield the `tool_call` with the raw string as `input` so the caller can inspect or report the error.
 - **Incomplete `tool_input` in history:** Skip any `tool_input` and `reasoning` parts when serializing outgoing requests.

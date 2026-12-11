@@ -30,7 +30,7 @@ import type {
 } from "@ai-patterns/provider-anthropic";
 import {
   agent,
-  answering,
+  answerWith,
   joined,
   looping,
   runnersOf,
@@ -344,12 +344,12 @@ test("`joined` is the same whichever pair is joined first, and what says nothing
   }
 });
 
-test("`agent` is `looping` over `answering`, with the request added to its own", async () => {
+test("`agent` is `looping` over `answerWith`, with the request added to its own", async () => {
   const tools = [named("x"), named("y")] as const;
   const request = { messages: question, system: CALLER, tools: [outside] };
   const byHand = looping(
     calling([x, y]),
-    answering(specsOf(tools), runnersOf(tools)),
+    answerWith(specsOf(tools), runnersOf(tools)),
   );
   assert.deepEqual(
     await read(agent(calling([x, y]), INNER, tools), request),

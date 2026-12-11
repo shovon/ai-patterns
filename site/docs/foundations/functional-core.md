@@ -47,7 +47,7 @@ Because the shell accepts `model` and `runTool` as plain functions, testing the 
 
 | Responsibility | Belongs In | Examples |
 |---|---|---|
-| Folding streamed chunks into messages | Functional core | `append()`, `appending()`, `collect()` |
+| Folding streamed chunks into messages | Functional core | `append()`, `appendWith()`, `collect()` |
 | History cleanup, compaction, and windowing | Functional core | `cleaned()`, `fitToolIds()`, `stripReasoning()` |
 | Budget, routing, and stopping predicates | Functional core | `totalUsage()`, `pendingToolCalls()`, `overBudget()` |
 | Model streaming, disk persistence, and tool execution | Imperative shell | `for await` loops, `fs.writeFileSync`, `execFile` |
