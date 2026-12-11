@@ -1,21 +1,21 @@
 # Hardening the Transcript
 
-Chapter 4 handles corrupt JSON, malformed shapes, and orphaned tool results locally. Four real production edge cases remain before the transcript loop is truly resilient:
+Chapter 4 handles corrupt JSON, malformed shapes, and orphaned tool pairs locally. Four real production edge cases remain before the transcript loop is truly resilient:
 
 1. **Appending new `user` messages during `bash`:** In desktop/multimodal workflows, a `bash` command often appends a new `user` message (such as a base64 screenshot) to the end of `transcript.json`. If the active `model(tool_call)` turn is already at the tail of `transcript.json`, that appended `user` message splits the `tool_call` from its upcoming `tool_result`.
-2. **Thinking blocks and bulky metadata:** When extended/adaptive thinking is enabled, signed Anthropic `thinking` blocks break if earlier turns are edited and bloat `transcript.json` with unreadable signatures.
-3. **Paused turns (`end === "pause"`):** A model turn that pauses mid-work has no pending tool calls (`pendingToolCalls` checks `end === "stop"`), so the Chapter 4 loop would exit early instead of resending history to continue.
-4. **Server-side HTTP `400` rejections:** Valid JSON that passes local checks can still violate vendor-specific rules (for example, emptying `transcript.json` to `[]` so the next request starts with a `"model"` turn).
+2. **Thinking blocks, bulky metadata, and crash-safe writes:** When extended/adaptive thinking is enabled, signed Anthropic `thinking` blocks break if earlier turns are edited and bloat `transcript.json` with unreadable signatures. Per-message `details`/`usage` and `tool_call.details` add kilobytes of noise, and non-atomic `writeFileSync` can leave half-written JSON if a process is killed mid-write.
+3. **Paused and truncated turns (`end === "pause"` and `end === "length"`):** Neither a paused turn nor a turn truncated at `max_tokens` has pending tool calls (`pendingToolCalls` requires `end === "stop"`), so the Chapter 4 loop would exit early instead of continuing. If a turn was truncated mid-`tool_call`, those unexecuted calls must also be answered with a `toolFailure` so the next request stays valid.
+4. **Server-side HTTP `400` and provider validation rejections:** Valid JSON that passes local checks can still violate vendor-specific rules (for example, emptying `transcript.json` to `[]` so the next request starts with a `"model"` turn), or trigger a provider serialization error on the combined history.
 
-## Stripping Thinking & Metadata (`stripForDisc`)
+## Stripping Thinking, Metadata & Atomic Writes (`stripForDisc`, `write`)
 
-Providers only read `content` when resending previous turns—`details` and `usage` on `ModelMessage` are never sent back. Filtering out `reasoning` parts, vendor thinking `native` parts, and non-sent metadata inside `write()` keeps `transcript.json` compact and editable across Anthropic, OpenAI, and Gemini (see [Functional Core, Imperative Shell](/foundations/functional-core)):
+Providers only read `content` when resending previous turns—`details` and `usage` on `ModelMessage` (and `details` on `tool_call` parts) are not needed in the editable transcript. Filtering them out alongside `reasoning` and vendor thinking `native` parts, then writing to `${file}.tmp` and renaming into place, keeps `transcript.json` compact, editable, and crash-atomic across Anthropic, OpenAI, and Gemini (see [Functional Core, Imperative Shell](/foundations/functional-core)):
 
 <<< ./transcript.ts#strip-for-disc
 
-## Detecting Vendor HTTP `400` Rejections (`isHttp400`)
+## Detecting Revertable Rejections (`isHttp400` & `isRevertable`)
 
-Only roll back on client/request-shape rejections (`400`)—never swallow transient `429` rate limits, `5xx` outages, or network errors as bad edits. `isHttp400()` handles Anthropic/OpenAI (`status`), proxies (`statusCode`), and Gemini (`INVALID_ARGUMENT` in `err.message`):
+Only roll back on bad-edit rejections—never swallow transient `429` rate limits, `5xx` outages, or network errors as bad edits. `isHttp400()` handles Anthropic/OpenAI (`status`), proxies (`statusCode`), and Gemini (`INVALID_ARGUMENT` in `err.message`), and `isRevertable()` additionally catches local `TypeError` and provider serializer errors (`anthropic:`, `openai:`, `gemini:`):
 
 <<< ./transcript.ts#is-http-400
 
@@ -23,10 +23,10 @@ Only roll back on client/request-shape rejections (`400`)—never swallow transi
 
 Four strictly additive changes harden the loop:
 
-1. **Keep the active `reply` off disk while tools run:** Write `reply` immediately only when the turn is finished (`calls.length === 0`) or paused. While tools execute, `transcript.json` holds only completed turns; afterward, re-attach `[...edited, ...reply, { from: "tool", content: results }]`. This also removes the need for the *"never edit the last message"* rule in `system`.
-2. **Switch to `write()`** so every save runs `stripForDisc()`.
-3. **Continue on `end === "pause"`** and collect final answer text across all trailing `"model"` turns (matching `text()`).
-4. **Track `fallback` across one model call:** Save `{ before: [...before, ...reply], results }` only when `edited` differs from `before`. If `collect(model(...))` throws `isHttp400(err)` while `fallback` is set, call `revert(...)`, clear `fallback`, and `continue` to retry once.
+1. **Keep the active `reply` off disk while tools run:** Write `reply` immediately only when the turn is finished (`calls.length === 0`) or continuing (`pause` / `length`). While tools execute, `transcript.json` holds only completed turns; afterward, read with `required = true` (catching `rm transcript.json` locally), validate the combined `[...edited, ...reply, { from: "tool", content: results }]` array via `validateHistory()`, and save atomically. This also removes the need for the *"never edit the last message"* rule in `system`.
+2. **Switch to `write()`** so every save runs `stripForDisc()` and atomic `renameSync`.
+3. **Continue on `end === "pause"` and `end === "length"`:** Collect final answer text across all trailing `"model"` turns (matching `text()`), and if a `length`-truncated turn contained any unexecuted `tool_call` parts, attach a `toolFailure` notice before continuing so the next turn remains structurally valid.
+4. **Track `fallback` across one model call:** Save `{ before: [...before, ...reply], results }` only when `edited` differs from `before`. If `collect(model(...))` throws `isRevertable(err)` while `fallback` is set, call `revert(...)`, clear `fallback`, and `continue` to retry once.
 
 <<< ./step-5.ts#run
 

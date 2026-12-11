@@ -19,15 +19,18 @@ Split the meter into a **pure functional core** (`addUsage` and `defaultLine`) a
 
 <<< ./meter.ts#meter
 
-## Model-Chosen Timeouts & Full Error Output (`bash.ts`)
+## Model-Chosen Timeouts, Output Clipping & Clean Env (`bash.ts`)
 
-Upgrade `bashIn(cwd)` to accept an optional `timeout_s` parameter (clamped to `1..86400` seconds, default `120`) and include full `stdout` + `stderr` on non-zero exit codes or timeouts so the model can debug failed commands directly:
+Upgrade `bashIn(cwd)` with three production guardrails:
+- **Model-chosen `timeout_s`** (clamped to `1..86400` seconds, default `120`) plus full `stdout` + `stderr` on non-zero exit codes or timeouts so the model can debug failed commands directly.
+- **`clipOutput()`** (250k-character head+tail cap) so one noisy command cannot dump megabytes of output into `transcript.json` and blow the context window.
+- **`cleanEnv(cwd)`** (explicit `PATH`, `HOME`, `TMPDIR`) so secrets such as `ANTHROPIC_API_KEY` in `process.env` are never inherited by child shell commands (callers can still pass a custom `env`, e.g. adding `DISPLAY: ":99"` for desktop tasks).
 
 <<< ./bash.ts#bash
 
 ## Updated System Prompt (`freehandSystem`)
 
-Remove the obsolete *"never edit the last message"* rule (fixed by Chapter 5's in-flight `reply` protection) and add one sentence describing the `[harness]` footer:
+Remove the obsolete *"never edit the last message"* rule (fixed by Chapter 5's in-flight `reply` protection), document the `file` part format for injecting images/screenshots into `transcript.json`, and add one sentence describing the `[harness]` footer:
 
 <<< ./transcript.ts#freehand-system
 

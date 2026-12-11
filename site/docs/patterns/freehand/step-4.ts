@@ -17,11 +17,11 @@ import {
 } from "@ai-patterns/conversation";
 import type { Answer } from "@ai-patterns/agent";
 import {
-  checkToolPairs,
   read,
   revert,
+  validateHistory,
   writeNaive,
-  type Prepare,
+  type Validate,
 } from "./transcript.ts";
 
 export type Step4Input = {
@@ -31,7 +31,7 @@ export type Step4Input = {
   answer: Answer;
   file: string;
   prompt: string;
-  prepare?: Prepare;
+  validate?: Validate;
   signal?: AbortSignal;
 };
 
@@ -42,12 +42,12 @@ export async function run({
   answer,
   file,
   prompt,
-  prepare,
+  validate,
   signal,
 }: Step4Input): Promise<string> {
-  const check = prepare
+  const check = validate
     ? (messages: readonly AnyMessage[]) =>
-        prepare({ system, messages, tools: specs })
+        validate({ system, messages, tools: specs })
     : undefined;
 
   writeNaive(file, [...read(file, check), user(textPart(prompt))]);
@@ -73,17 +73,11 @@ export async function run({
 
     try {
       const next: AnyMessage[] = [
-        ...read(file, check),
+        ...read(file, check, true),
         { from: "tool", content: results },
       ];
       // Verify the combined array (catches deleting the active tool_call turn).
-      const ready = check ? check(next) : next;
-      if (!checkToolPairs(ready)) {
-        throw new Error(
-          "orphaned or duplicate tool_result without matching tool_call",
-        );
-      }
-      writeNaive(file, ready);
+      writeNaive(file, validateHistory(next, check));
     } catch (err) {
       revert(file, before, results, err, writeNaive);
     }

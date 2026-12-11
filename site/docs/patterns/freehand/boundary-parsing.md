@@ -15,34 +15,26 @@ Document the file location and exact editing rules directly in `system` so the m
 
 ## Pure Tool-Pair Validation (`checkToolPairs`)
 
-Anthropic, OpenAI, and Gemini all reject histories where a `"tool"` message does not immediately follow a `"model"` turn or contains a `tool_result` whose `id` does not match a distinct `tool_call.id` in that preceding turn.
+Anthropic, OpenAI, and Gemini all reject histories where a `"tool"` message does not immediately follow a `"model"` turn, contains a `tool_result` whose `id` does not match a distinct `tool_call.id` in that preceding turn, or leaves an earlier `"model"` turn's `tool_call` unanswered.
 
-`checkToolPairs()` checks this invariant across any vendor's history using `Set.delete(r.id)`—which returns `false` for both missing IDs (orphans) and repeated IDs (duplicates), and also catches consecutive `"tool"` messages:
+`checkToolPairs()` checks both directions across any vendor's history:
+- Every `"tool"` message's `tool_result` IDs must delete a distinct `tool_call.id` from `messages[i - 1]` (catching orphans, duplicates, and consecutive `"tool"` messages).
+- Every non-trailing `"model"` message containing `tool_call` parts must be immediately followed by a `"tool"` message answering all of them.
 
 <<< ./transcript.ts#check-tool-pairs
 
 ## Boundary Parsing (`parseHistory` & `read`)
 
-Instead of letting `read()` blindly cast `JSON.parse(...) as AnyMessage[]` and validating scattered places later, run all local checks at the read boundary (see [Errors as Values & Boundary Parsing](/foundations/errors-as-values)):
+Instead of letting `read()` blindly cast `JSON.parse(...) as AnyMessage[]` and validating scattered places later, run all local checks at the read boundary (see [Errors as Values & Boundary Parsing](/foundations/errors-as-values)). Pass `required = true` on post-tool reads so deleting `transcript.json` (`rm transcript.json`) fails immediately instead of silently reading as `[]`:
 
 <<< ./transcript.ts#parse-history
 
-When wired with `@ai-patterns/provider-anthropic`, pass a `prepare` callback that runs both built-in provider helpers:
-- **`cleaned(messages)`** drops empty turns, fills unanswered `tool_call`s with a synthetic `"not run"` result, and normalizes tool call IDs.
-- **`params({ system, messages: ready, tools, settings })`** executes Anthropic's serializer synchronously without sending an HTTP request, catching malformed roles, missing `content` arrays, and invalid parts locally.
+When wired with `@ai-patterns/provider-anthropic`, pass a `validate` callback that runs Anthropic's `params()` serializer synchronously without sending an HTTP request—catching malformed roles, missing `content` arrays, and invalid parts locally with clear named errors (and without silently auto-repairing edits):
 
 ```ts
 // Inside `if (import.meta.main)` with `@ai-patterns/provider-anthropic`:
-prepare: (req) => {
-  const ready = cleaned(req.messages);
-  params({
-    system: req.system,
-    messages: ready,
-    tools: req.tools,
-    settings,
-  } as AnthropicRequest);
-  return ready;
-},
+validate: (req) =>
+  params({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
 ```
 
 ## Reverting Invalid Edits (`revert`)

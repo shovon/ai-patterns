@@ -1,7 +1,7 @@
 // Deterministic tests verifying every chapter of the Freehand Agent Harness guide.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,9 +16,10 @@ import {
   type Provider,
   type ReasoningPart,
 } from "@ai-patterns/conversation";
+import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 import { answering, runnersOf, specsOf } from "@ai-patterns/agent";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
-import { bashIn, bashSimpleIn } from "./bash.ts";
+import { bashIn, bashSimpleIn, clipOutput } from "./bash.ts";
 import {
   addUsage,
   createMeter,
@@ -31,15 +32,22 @@ import {
   editableSystem,
   freehandSystem,
   isHttp400,
+  isRevertable,
   parseHistory,
   read,
   stripForDisc,
+  write,
 } from "./transcript.ts";
 import { run as runStep2 } from "./step-2.ts";
 import { run as runStep3 } from "./step-3.ts";
 import { run as runStep4 } from "./step-4.ts";
 import { run as runStep5 } from "./step-5.ts";
 import { run as runStep6 } from "./step-6.ts";
+import {
+  bashIn as mainBashIn,
+  freehandSystem as mainSystem,
+  run as runMain,
+} from "./main.ts";
 
 const withTempDir = async (fn: (dir: string) => Promise<void>) => {
   const dir = mkdtempSync(join(tmpdir(), "ai-patterns-freehand-"));
@@ -164,6 +172,19 @@ const checkParseHistory = () => {
     ]),
     false,
   );
+
+  // Unanswered historical tool_call followed by another message
+  assert.equal(
+    checkToolPairs([
+      {
+        from: "model",
+        content: [calls("c1", "bash", { command: "ls" })],
+        end: "stop",
+      },
+      user(textPart("next turn without tool result")),
+    ]),
+    false,
+  );
 };
 // #endregion test-ch4-parse
 
@@ -267,7 +288,7 @@ test("Chapter 5: in-flight reply protection lets bash append a user message clea
   });
 });
 
-test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, and usage", () => {
+test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_call details, and usage", () => {
   const reasoning: ReasoningPart = {
     type: "reasoning",
     text: "internal scratchpad",
@@ -287,6 +308,10 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, and u
     provider: "gemini",
     value: { type: "thought", text: "..." },
   };
+  const callWithDetails = {
+    ...calls("c1", "bash", { command: "pwd" }),
+    details: { anthropic: { toolset_name: "computer" } },
+  };
   const raw: AnyMessage[] = [
     user(textPart("Think carefully.")),
     {
@@ -296,6 +321,7 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, and u
         anthropicThinking,
         openaiReasoning,
         geminiThought,
+        callWithDetails,
         textPart("Final answer."),
       ],
       end: "stop",
@@ -307,9 +333,13 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, and u
   const stripped = stripForDisc(raw);
   const turn = stripped[1]!;
   assert.equal(turn.from, "model");
-  assert.deepEqual(turn.content, [textPart("Final answer.")]);
+  assert.deepEqual(turn.content, [
+    calls("c1", "bash", { command: "pwd" }),
+    textPart("Final answer."),
+  ]);
   assert.equal("usage" in turn, false);
   assert.equal("details" in turn, false);
+  assert.equal("details" in turn.content[0]!, false);
 });
 
 // #region test-ch5-400
@@ -423,11 +453,117 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
     assert.equal(output, "Part one. Part two.");
   });
 
-  // Verify isHttp400 matches status, statusCode, and Gemini INVALID_ARGUMENT messages.
+  // Verify isHttp400 & isRevertable match 400s and provider/type validation errors, not 429/500.
   assert.equal(isHttp400({ status: 400 }), true);
   assert.equal(isHttp400({ statusCode: 400 }), true);
   assert.equal(isHttp400(new Error("INVALID_ARGUMENT: bad role")), true);
   assert.equal(isHttp400({ status: 429, message: "rate limit" }), false);
+  assert.equal(isRevertable(new Error("anthropic: cannot send a message from \"assistant\"")), true);
+  assert.equal(isRevertable(new TypeError("bad shape")), true);
+  assert.equal(isRevertable({ status: 500, message: "overloaded" }), false);
+
+  // Verify end === "length" continues (both mid-text and mid-tool_call without executing cut-off calls).
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    const tools = [bashSimpleIn(dir)];
+    const specs = specsOf(tools);
+    const answer = answering(specs, runnersOf(tools));
+
+    let hits = 0;
+    const truncatedText: Provider<AnyMessage, Part> = async function* () {
+      hits++;
+      if (hits === 1) {
+        yield textPart("First half. ");
+        yield { type: "end", reason: "length" } satisfies End;
+        return;
+      }
+      yield textPart("Second half.");
+      yield { type: "end", reason: "stop" } satisfies End;
+    };
+
+    const output = await runStep5({
+      model: truncatedText,
+      system: freehandSystem(file),
+      specs,
+      answer,
+      file,
+      prompt: "Continue after length cutoff.",
+    });
+
+    assert.equal(hits, 2);
+    assert.equal(output, "First half. Second half.");
+  });
+
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    let executed = false;
+    const tools = [bashSimpleIn(dir)];
+    const specs = specsOf(tools);
+    const answer = async () => {
+      executed = true;
+      return undefined;
+    };
+
+    let hits = 0;
+    const truncatedCall: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      hits++;
+      if (hits === 1) {
+        yield calls("cut1", "bash", { command: "echo should-not-run" });
+        yield { type: "end", reason: "length" } satisfies End;
+        return;
+      }
+      const outputs = toldSince(messages);
+      yield textPart(`Notified: ${outputs[0]}`);
+      yield { type: "end", reason: "stop" } satisfies End;
+    };
+
+    const output = await runStep5({
+      model: truncatedCall,
+      system: freehandSystem(file),
+      specs,
+      answer,
+      file,
+      prompt: "Cut off mid-tool-call.",
+    });
+
+    assert.equal(executed, false);
+    assert.equal(hits, 2);
+    assert.match(output, /turn reached max_tokens; command was not run/);
+  });
+
+  // Verify deleting transcript.json during bash reverts locally on the first try (no extra 400 hit).
+  await withTempDir(async (dir) => {
+    const file = join(dir, "session", "transcript.json");
+    const tools = [bashSimpleIn(dir)];
+    const specs = specsOf(tools);
+    const answer = answering(specs, runnersOf(tools));
+
+    let hits = 0;
+    const deleting: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      hits++;
+      if (hits === 1) {
+        yield calls("c1", "bash", { command: `rm ${file}` });
+        yield { type: "end", reason: "stop" } satisfies End;
+        return;
+      }
+      const outputs = toldSince(messages);
+      yield textPart(`Recovered: ${outputs[0]}`);
+      yield { type: "end", reason: "stop" } satisfies End;
+    };
+
+    const output = await runStep5({
+      model: deleting,
+      system: freehandSystem(file),
+      specs,
+      answer,
+      file,
+      prompt: "Delete the file.",
+    });
+
+    assert.equal(hits, 2);
+    assert.match(output, /\[harness\] edit to .* reverted:/);
+    assert.equal(existsSync(`${file}.tmp`), false);
+  });
 });
 
 // #region test-ch6-meter
@@ -529,5 +665,115 @@ test("Chapter 6: pure addUsage, paired createMeter decorators, bashIn errors, an
         }),
       /maxTurns \(2\) reached/,
     );
+  });
+});
+
+test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and standalone main.ts with real Anthropic params()", async () => {
+  // clipOutput preserves head + tail with truncation notice
+  const clipped = clipOutput("A".repeat(60) + "B".repeat(60), 20);
+  assert.match(clipped, /^A{10}\n\.\.\. \[truncated 100 chars\] \.\.\.\nB{10}$/);
+
+  // freehandSystem documents image/file part format
+  const sysText = freehandSystem("./session/transcript.json")[0]!.text;
+  assert.match(sysText, /type: "file", mediaType: "image\/png"/);
+
+  const settings = {
+    model: "claude-opus-5-5",
+    max_tokens: 1024,
+    cache_control: { type: "ephemeral" as const },
+  };
+  const anthropicCheck = (messages: readonly AnyMessage[]) =>
+    params({
+      system: freehandSystem("./session/transcript.json"),
+      messages,
+      tools: [],
+      settings,
+    } as AnthropicRequest);
+
+  // Real Anthropic params() produces clear named errors without raw TypeError crashes
+  for (const [label, bad, pattern] of [
+    ["string content", JSON.stringify([{ from: "user", content: "hello" }]), /^anthropic: a "user" message needs a content list$/],
+    ["null entry", JSON.stringify([null]), /^anthropic: each message has to be an object$/],
+    ["assistant role", JSON.stringify([{ from: "assistant", content: [{ type: "text", text: "hi" }] }]), /^anthropic: cannot send a message from "assistant"$/],
+    ["non-tool_result in tool", JSON.stringify([{ from: "tool", content: [{ type: "text", text: "hi" }] }]), /^anthropic: cannot send a "text" part in a tool message$/],
+  ] as const) {
+    assert.throws(() => parseHistory(bad, anthropicCheck), { message: pattern }, label);
+  }
+
+  // bashIn strips API secrets via cleanEnv() and standalone main.ts works end-to-end
+  await withTempDir(async (dir) => {
+    const prevKey = process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_API_KEY = "sk-ant-test-secret-do-not-leak";
+    try {
+      const out = await bashIn(dir).run({ command: 'printf "%s" "$ANTHROPIC_API_KEY"' });
+      assert.equal(out[0]?.type === "text" ? out[0].text : "", "(no output)");
+
+      // Atomic write creates nested session directory and leaves no .tmp file
+      const file = join(dir, "session", "transcript.json");
+      write(file, [user(textPart("seed"))]);
+      assert.equal(existsSync(file), true);
+      assert.equal(existsSync(`${file}.tmp`), false);
+
+      // End-to-end test of standalone main.ts with real Anthropic params()
+      const mainFile = join(dir, "main-session", "transcript.json");
+      const meter = createMeter({ input: 8, cached: 0.8, caching: 10, output: 40 });
+      const tools = [meter.wrap(mainBashIn(dir))];
+      const specs = specsOf(tools);
+      const answer = answering(specs, runnersOf(tools));
+      const validate = (req: {
+        system: readonly import("@ai-patterns/conversation").TextPart[];
+        messages: readonly AnyMessage[];
+        tools: readonly import("@ai-patterns/conversation").ToolSpec[];
+      }) => params({ ...(req as Omit<AnthropicRequest, "settings">), settings });
+
+      let hit = 0;
+      const fakeModel: Provider<AnyMessage, Part> = meter.counting(async function* ({ messages }) {
+        hit++;
+        if (hit === 1) {
+          // Invalid edit caught locally by Anthropic params()
+          yield calls("m1", "bash", {
+            command: `printf '[{"from":"assistant","content":[{"type":"text","text":"bad"}]}]' > ${mainFile}`,
+          });
+          yield { type: "end", reason: "stop", usage: { input: 1000, output: 40 } } satisfies End;
+          return;
+        }
+        if (hit === 2) {
+          const outputs = toldSince(messages);
+          assert.match(outputs[0]!, /anthropic: cannot send a message from "assistant"/);
+          // Valid multimodal screenshot append
+          yield calls("m2", "bash", {
+            command: `node -e 'const fs=require("fs"); const list=JSON.parse(fs.readFileSync(${JSON.stringify(mainFile)},"utf8")); list.push({from:"user",content:[{type:"file",mediaType:"image/png",data:"iVBORw0KGgo="}]}); fs.writeFileSync(${JSON.stringify(mainFile)},JSON.stringify(list,null,2));'`,
+          });
+          yield { type: "end", reason: "stop", usage: { input: 1500, cacheRead: 800, output: 50 } } satisfies End;
+          return;
+        }
+        // Verify screenshot survived and is accepted by Anthropic params()
+        validate({ system: mainSystem(mainFile), messages, tools: specs });
+        assert.equal(
+          messages.some((m) => m.from === "user" && m.content.some((p) => p.type === "file")),
+          true,
+        );
+        yield textPart("Verified main.ts!");
+        yield { type: "end", reason: "stop", usage: { input: 2000, cacheRead: 1400, output: 20 } } satisfies End;
+      });
+
+      const result = await runMain({
+        model: fakeModel,
+        system: mainSystem(mainFile),
+        specs,
+        answer,
+        file: mainFile,
+        prompt: "Test main.ts end-to-end.",
+        validate,
+        checkBudget: () => {
+          if (meter.stats().turn >= 10) throw new Error("budget");
+        },
+      });
+      assert.equal(result, "Verified main.ts!");
+      assert.equal(hit, 3);
+    } finally {
+      if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevKey;
+    }
   });
 });

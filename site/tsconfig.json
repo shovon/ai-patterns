@@ -3,6 +3,10 @@
   "compilerOptions": {
     // The library is read as source, as the tests read it.
     "customConditions": ["@ai-patterns/source"],
+    // Share the workspace's single `@anthropic-ai/sdk` copy with `../packages/provider-anthropic`.
+    "paths": {
+      "@anthropic-ai/sdk": ["../node_modules/@anthropic-ai/sdk/index.d.mts"]
+    },
     "target": "esnext",
     "module": "nodenext",
     "types": ["node"],
