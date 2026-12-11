@@ -17,9 +17,9 @@ Every chapter starts from the previous working program, hits one concrete limita
 | **1. Single-Turn Call** *(this page)* | Baseline setup and one-shot completion | `text(claude(...))` |
 | [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashIn()`, `specsOf()`, `answering()`, `run()` |
 | [3. Disk-Backed History](/patterns/freehand/disk-history) | Strict disk persistence per step | `readNaive()`, `writeNaive()`, self-editing for free |
-| [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseHistory()`, `cleaned()`, `params()`, `checkToolPairs()`, `revert()` |
-| [5. Hardening the Transcript](/patterns/freehand/hardening) | Production transcript edge cases | In-flight `reply`, `stripForDisc()`, `end === "pause"`, `isHttp400()` |
-| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry and spend caps | `meter.ts` (`addUsage`, `createMeter`), `cache_control`, `timeout_s`, `checkBudget` |
+| [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseHistory()`, `validateHistory()`, `params()`, `checkToolPairs()`, `revert()` |
+| [5. Hardening the Transcript](/patterns/freehand/hardening) | Production transcript edge cases | In-flight `reply`, `stripForDisc()`, atomic `write()`, `end === "pause" \| "length"`, `isRevertable()` |
+| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `clipOutput()`, `cleanEnv()`, `cache_control`, `timeout_s`, `checkBudget` |
 | [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full listing, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, microVM isolation, benchmark link |
 
 ## Project Setup

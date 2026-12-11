@@ -4,6 +4,7 @@
 import {
   collect,
   isText,
+  isToolCall,
   pendingToolCalls,
   textPart,
   toolFailure,
@@ -17,11 +18,12 @@ import {
 } from "@ai-patterns/conversation";
 import type { Answer } from "@ai-patterns/agent";
 import {
-  isHttp400,
+  isRevertable,
   read,
   revert,
+  validateHistory,
   write,
-  type Prepare,
+  type Validate,
 } from "./transcript.ts";
 
 export type RunInput = {
@@ -31,7 +33,7 @@ export type RunInput = {
   answer: Answer;
   file: string;
   prompt: string;
-  prepare?: Prepare;
+  validate?: Validate;
   checkBudget?: () => void;
   signal?: AbortSignal;
 };
@@ -43,13 +45,13 @@ export async function run({
   answer,
   file,
   prompt,
-  prepare,
+  validate,
   checkBudget,
   signal,
 }: RunInput): Promise<string> {
-  const check = prepare
+  const check = validate
     ? (messages: readonly AnyMessage[]) =>
-        prepare({ system, messages, tools: specs })
+        validate({ system, messages, tools: specs })
     : undefined;
 
   write(file, [...read(file, check), user(textPart(prompt))]);
@@ -66,7 +68,7 @@ export async function run({
       );
       fallback = undefined;
     } catch (err) {
-      if (fallback && isHttp400(err)) {
+      if (fallback && isRevertable(err)) {
         revert(file, fallback.before, fallback.results, err);
         fallback = undefined;
         continue;
@@ -76,16 +78,38 @@ export async function run({
 
     const tail = reply.at(-1);
     const paused = tail?.from === "model" && tail.end === "pause";
+    const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused) {
+    if (calls.length === 0 && !paused && !truncated) {
       write(file, [...read(file, check), ...reply]);
       break;
     }
 
     checkBudget?.();
 
-    if (paused) {
-      write(file, [...read(file, check), ...reply]);
+    if (paused || truncated) {
+      const cut = truncated
+        ? reply.flatMap((m) =>
+            m.from === "model" ? m.content.filter(isToolCall) : [],
+          )
+        : [];
+      const next: AnyMessage[] =
+        cut.length > 0
+          ? [
+              ...read(file, check),
+              ...reply,
+              {
+                from: "tool",
+                content: cut.map((c) =>
+                  toolFailure(
+                    c,
+                    new Error("turn reached max_tokens; command was not run"),
+                  ),
+                ),
+              },
+            ]
+          : [...read(file, check), ...reply];
+      write(file, next);
       continue;
     }
 
@@ -102,12 +126,18 @@ export async function run({
     }
 
     try {
-      const edited = read(file, check);
+      const edited = read(file, check, true);
+      const next: AnyMessage[] = [
+        ...edited,
+        ...reply,
+        { from: "tool", content: results },
+      ];
+      validateHistory(next, check);
       fallback =
         JSON.stringify(edited) !== JSON.stringify(before)
           ? { before: [...before, ...reply], results }
           : undefined;
-      write(file, [...edited, ...reply, { from: "tool", content: results }]);
+      write(file, next);
     } catch (err) {
       fallback = undefined;
       revert(file, [...before, ...reply], results, err);

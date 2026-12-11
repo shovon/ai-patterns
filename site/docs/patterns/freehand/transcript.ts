@@ -1,6 +1,13 @@
 // Pure transcript helpers and explicit-file I/O for the Freehand harness.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname } from "node:path";
 import {
   isToolCall,
   textPart,
@@ -29,7 +36,7 @@ export const freehandSystem = (file: string): readonly TextPart[] => [
 
 Rules for editing ${file}:
 - Never redirect directly into ${file} (> ${file}); write to a temp file and mv it into place, or use node/python3 to read then write.
-- Keep the message shape: { from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }.
+- Keep the message shape: { from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }. To inspect an image (such as a screenshot), add a "user" message with { type: "file", mediaType: "image/png", data: "<base64>" }.
 - Always remove a "model" message containing tool_call parts together with its following "tool" message (never leave one half behind).
 
 After each command, a line beginning [harness] reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.`),
@@ -47,44 +54,64 @@ export const writeNaive = (file: string, messages: readonly AnyMessage[]) =>
 // #region check-tool-pairs
 export const checkToolPairs = (messages: readonly AnyMessage[]): boolean =>
   messages.every((msg, i) => {
-    if (msg.from !== "tool") return true;
-    const prev = messages[i - 1];
-    const ids = new Set(
-      prev?.from === "model"
-        ? prev.content.filter(isToolCall).map((c) => c.id)
-        : [],
-    );
-    return msg.content.every((r) => ids.delete(r.id));
+    if (msg.from === "tool") {
+      const prev = messages[i - 1];
+      const ids = new Set(
+        prev?.from === "model"
+          ? prev.content.filter(isToolCall).map((c) => c.id)
+          : [],
+      );
+      return msg.content.every((r) => ids.delete(r.id));
+    }
+    if (msg.from === "model" && i < messages.length - 1) {
+      const callIds = msg.content.filter(isToolCall).map((c) => c.id);
+      if (callIds.length === 0) return true;
+      const next = messages[i + 1];
+      if (next?.from !== "tool") return false;
+      const answered = new Set(next.content.map((r) => r.id));
+      return callIds.every((id) => answered.has(id));
+    }
+    return true;
   });
 // #endregion check-tool-pairs
 
 // #region parse-history
-export type Prepare = (req: {
+export type Validate = (req: {
   system: readonly TextPart[];
   messages: readonly AnyMessage[];
   tools: readonly ToolSpec[];
-}) => readonly AnyMessage[];
+}) => void;
+
+export const validateHistory = (
+  messages: readonly AnyMessage[],
+  check?: (messages: readonly AnyMessage[]) => void,
+): readonly AnyMessage[] => {
+  check?.(messages);
+  if (!checkToolPairs(messages)) {
+    throw new Error(
+      "orphaned or duplicate tool_result, or unanswered tool_call",
+    );
+  }
+  return messages;
+};
 
 export const parseHistory = (
   json: string,
-  prepare?: (messages: readonly AnyMessage[]) => readonly AnyMessage[],
+  check?: (messages: readonly AnyMessage[]) => void,
 ): readonly AnyMessage[] => {
   const parsed: unknown = JSON.parse(json);
   if (!Array.isArray(parsed)) throw new Error("expected a JSON array");
-  const ready = prepare ? prepare(parsed as AnyMessage[]) : (parsed as AnyMessage[]);
-  if (!checkToolPairs(ready)) {
-    throw new Error(
-      "orphaned or duplicate tool_result without matching tool_call",
-    );
-  }
-  return ready;
+  return validateHistory(parsed as AnyMessage[], check);
 };
 
 export const read = (
   file: string,
-  prepare?: (messages: readonly AnyMessage[]) => readonly AnyMessage[],
-): readonly AnyMessage[] =>
-  existsSync(file) ? parseHistory(readFileSync(file, "utf8"), prepare) : [];
+  check?: (messages: readonly AnyMessage[]) => void,
+  required = false,
+): readonly AnyMessage[] => {
+  if (!required && !existsSync(file)) return [];
+  return parseHistory(readFileSync(file, "utf8"), check);
+};
 // #endregion parse-history
 
 // #region strip-for-disc
@@ -101,11 +128,26 @@ export const stripForDisc = (
   messages.map((m) => {
     if (m.from !== "model") return m;
     const { details: _d, usage: _u, ...rest } = m;
-    return { ...rest, content: m.content.filter((p) => !isThinking(p)) };
+    return {
+      ...rest,
+      content: m.content
+        .filter((p) => !isThinking(p))
+        .map((p) => {
+          if (isToolCall(p) && "details" in p) {
+            const { details: _td, ...partRest } = p as Record<string, unknown>;
+            return partRest as Part;
+          }
+          return p;
+        }),
+    };
   });
 
-export const write = (file: string, messages: readonly AnyMessage[]) =>
-  writeFileSync(file, JSON.stringify(stripForDisc(messages), null, 2));
+export const write = (file: string, messages: readonly AnyMessage[]) => {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2));
+  renameSync(tmp, file);
+};
 // #endregion strip-for-disc
 
 // #region is-http-400
@@ -120,6 +162,13 @@ export const isHttp400 = (err: unknown): boolean => {
     String(e?.message ?? ""),
   );
 };
+
+export const isRevertable = (err: unknown): boolean =>
+  isHttp400(err) ||
+  err instanceof TypeError ||
+  /^(anthropic|openai|gemini):/i.test(
+    String((err as { message?: string } | null)?.message ?? ""),
+  );
 // #endregion is-http-400
 
 // #region revert

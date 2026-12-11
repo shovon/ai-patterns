@@ -15,6 +15,8 @@
     "@ai-patterns/conversation": "file:../packages/conversation",
     "@ai-patterns/fallback": "file:../packages/fallback",
     "@ai-patterns/observer": "file:../packages/observer",
+    "@ai-patterns/provider-anthropic": "file:../packages/provider-anthropic",
+    "@anthropic-ai/sdk": "1.9.0",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2",
     "vitepress": "^1.6.4"

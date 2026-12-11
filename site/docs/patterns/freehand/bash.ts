@@ -30,7 +30,27 @@ export const bashSimpleIn = (cwd: string) =>
 // #endregion bash-simple
 
 // #region bash
-export const bashIn = (cwd: string) =>
+export const MAX_OUTPUT_CHARS = 250_000;
+
+export const clipOutput = (
+  text: string,
+  maxChars = MAX_OUTPUT_CHARS,
+): string => {
+  if (text.length <= maxChars) return text;
+  const half = Math.floor(maxChars / 2);
+  return `${text.slice(0, half)}\n... [truncated ${text.length - half * 2} chars] ...\n${text.slice(-half)}`;
+};
+
+export const cleanEnv = (cwd: string): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: cwd,
+  TMPDIR: cwd,
+});
+
+export const bashIn = (
+  cwd: string,
+  env: NodeJS.ProcessEnv = cleanEnv(cwd),
+) =>
   tool(
     {
       name: "bash",
@@ -51,11 +71,14 @@ export const bashIn = (cwd: string) =>
         // For untrusted workloads, isolate via a container or OS sandbox (e.g. `sandbox-exec`).
         const { stdout, stderr } = await exec("bash", ["-c", command], {
           cwd,
+          env,
           signal,
           timeout: wait * 1000,
           maxBuffer: 16 * 1024 * 1024,
         });
-        return [textPart(`${stdout}${stderr}`.trim() || "(no output)")];
+        return [
+          textPart(clipOutput(`${stdout}${stderr}`).trim() || "(no output)"),
+        ];
       } catch (err) {
         signal?.throwIfAborted();
         const { code, killed, stdout = "", stderr = "" } = err as {
@@ -67,7 +90,9 @@ export const bashIn = (cwd: string) =>
         const status = killed
           ? `stopped after ${wait}s`
           : `exit ${code ?? "unknown"}`;
-        throw new Error(`${stdout}${stderr}\n(${status})`.trim());
+        throw new Error(
+          `${clipOutput(`${stdout}${stderr}`)}\n(${status})`.trim(),
+        );
       }
     },
   );
