@@ -56,4 +56,4 @@ To combine two vendors safely:
 1. Wrap each vendor provider in a closure that binds its vendor-specific `settings` internally so the shared caller request carries no conflicting settings.
 2. Apply each vendor's history cleaner (`cleaned()`) inside its closure so each vendor receives only message parts it supports.
 
-See [`@ai-patterns/fallback`](/packages/fallback) for a complete runnable multi-vendor example and compatibility details.
+See [`@ai-patterns/fallback`](/packages/fallback) for a complete runnable multi-vendor example and compatibility details. For the broader design patterns behind `fallback()` and `unlessRefused()`, see [Combinators](/foundations/combinators) and [Errors as Values & Boundary Parsing](/foundations/errors-as-values).

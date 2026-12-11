@@ -77,3 +77,5 @@ Four requirements fall outside these three middleware seams:
 | Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agent()` itself. | Compose `looping()`, `answering()`, and `joined()` directly (see [`@ai-patterns/agent`](/packages/agent)). |
 
 The first three limitations share one cause: a tool runner communicates with the loop through a single resolved return value.
+
+For the underlying decorator pattern, onion middleware, wrapper ordering with `pipe()`, and guidelines on when to stop wrapping, see [Decorators & Middleware](/foundations/decorators-and-middleware).
