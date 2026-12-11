@@ -19,7 +19,12 @@ import {
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 import { answering, runnersOf, specsOf } from "@ai-patterns/agent";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
-import { bashIn, bashSimpleIn, clipOutput } from "./bash.ts";
+import {
+  bashIn,
+  bashSimpleIn,
+  cleanEnv,
+  clipOutput,
+} from "./bash.ts";
 import {
   addUsage,
   createMeter,
@@ -340,6 +345,23 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_
   assert.equal("usage" in turn, false);
   assert.equal("details" in turn, false);
   assert.equal("details" in turn.content[0]!, false);
+
+  // Thinking-only model turns are dropped instead of leaving empty content: [] turns.
+  const thinkingOnly: AnyMessage[] = [
+    user(textPart("Think.")),
+    {
+      from: "model",
+      content: [reasoning, anthropicThinking],
+      end: "length",
+    },
+    user(textPart("Continue.")),
+  ];
+  const strippedEmpty = stripForDisc(thinkingOnly);
+  assert.equal(strippedEmpty.length, 2);
+  assert.deepEqual(
+    strippedEmpty.map((m) => m.from),
+    ["user", "user"],
+  );
 });
 
 // #region test-ch5-400
@@ -462,7 +484,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   assert.equal(isRevertable(new TypeError("bad shape")), true);
   assert.equal(isRevertable({ status: 500, message: "overloaded" }), false);
 
-  // Verify end === "length" continues (both mid-text and mid-tool_call without executing cut-off calls).
+  // Verify end === "length" continues via user("Continue.") (no trailing assistant prefill),
+  // handles thinking-only cutoffs without empty turns, and answers cut-off tool calls without running them.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
@@ -470,13 +493,18 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
     const answer = answering(specs, runnersOf(tools));
 
     let hits = 0;
-    const truncatedText: Provider<AnyMessage, Part> = async function* () {
+    const truncatedText: Provider<AnyMessage, Part> = async function* ({ messages }) {
       hits++;
       if (hits === 1) {
         yield textPart("First half. ");
         yield { type: "end", reason: "length" } satisfies End;
         return;
       }
+      // Must NOT send trailing assistant prefill on length cutoff.
+      const last = messages.at(-1);
+      const part0 = last?.content[0];
+      assert.equal(last?.from, "user");
+      assert.equal(part0 && isText(part0) ? part0.text : "", "Continue.");
       yield textPart("Second half.");
       yield { type: "end", reason: "stop" } satisfies End;
     };
@@ -492,6 +520,72 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
 
     assert.equal(hits, 2);
     assert.equal(output, "First half. Second half.");
+  });
+
+  // Verify signed thinking blocks survive unedited tool turns in memory while staying stripped on disk,
+  // and thinking-only length cutoffs never write empty content: [] turns to disk.
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    const tools = [bashSimpleIn(dir)];
+    const specs = specsOf(tools);
+    const answer = answering(specs, runnersOf(tools));
+    const thinkingBlock: NativePart = {
+      type: "native",
+      provider: "anthropic",
+      value: { type: "thinking", thinking: "plan", signature: "sig_keep" },
+    };
+
+    let hits = 0;
+    const thinkingModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      hits++;
+      if (hits === 1) {
+        // Cutoff during thinking only.
+        yield { type: "reasoning", text: "plan" };
+        yield thinkingBlock;
+        yield { type: "end", reason: "length" } satisfies End;
+        return;
+      }
+      if (hits === 2) {
+        assert.equal(messages.at(-1)?.from, "user");
+        // Disk must not contain an empty model turn.
+        const onDisk = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
+        assert.equal(
+          onDisk.some((m) => m.from === "model" && m.content.length === 0),
+          false,
+        );
+        yield thinkingBlock;
+        yield calls("t1", "bash", { command: "echo ok" });
+        yield { type: "end", reason: "stop" } satisfies End;
+        return;
+      }
+      // Unedited tool turn: signed thinking block must survive in messages sent to the model,
+      // while remaining stripped in transcript.json on disk.
+      const prevModel = messages.at(-2);
+      assert.equal(prevModel?.from, "model");
+      assert.equal(
+        prevModel?.content.some((p) => p.type === "native"),
+        true,
+      );
+      const onDisk = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
+      assert.equal(
+        onDisk.some((m) => m.from === "model" && m.content.some((p) => p.type === "native")),
+        false,
+      );
+      yield textPart("Thinking preserved.");
+      yield { type: "end", reason: "stop" } satisfies End;
+    };
+
+    const output = await runStep5({
+      model: thinkingModel,
+      system: freehandSystem(file),
+      specs,
+      answer,
+      file,
+      prompt: "Think then run bash.",
+    });
+
+    assert.equal(hits, 3);
+    assert.equal(output, "Thinking preserved.");
   });
 
   await withTempDir(async (dir) => {
@@ -673,9 +767,11 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
   const clipped = clipOutput("A".repeat(60) + "B".repeat(60), 20);
   assert.match(clipped, /^A{10}\n\.\.\. \[truncated 100 chars\] \.\.\.\nB{10}$/);
 
-  // freehandSystem documents image/file part format
-  const sysText = freehandSystem("./session/transcript.json")[0]!.text;
+  // freehandSystem documents loop contract, cwd, auto-revert, and image/file part format
+  const sysText = freehandSystem("./session/transcript.json", "/work")[0]!.text;
   assert.match(sysText, /type: "file", mediaType: "image\/png"/);
+  assert.match(sysText, /Commands run in \/work\./);
+  assert.match(sysText, /automatically reverted/);
 
   const settings = {
     model: "claude-opus-5-5",
@@ -708,6 +804,26 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
       const out = await bashIn(dir).run({ command: 'printf "%s" "$ANTHROPIC_API_KEY"' });
       assert.equal(out[0]?.type === "text" ? out[0].text : "", "(no output)");
 
+      // cleanEnv defaults keep TMPDIR and HOME outside cwd so caches don't pollute workspaces
+      const env = cleanEnv();
+      assert.notEqual(env.TMPDIR, dir);
+      assert.notEqual(env.HOME, dir);
+      assert.equal("ANTHROPIC_API_KEY" in env, false);
+
+      // bashIn kills the whole process group on timeout (no surviving grandchild processes)
+      const pidFile = join(dir, "child.pid");
+      await assert.rejects(
+        () =>
+          bashIn(dir).run({
+            command: `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`,
+            timeout_s: 1,
+          }),
+        /stopped after 1s/,
+      );
+      const childPid = Number(readFileSync(pidFile, "utf8").trim());
+      assert.ok(Number.isInteger(childPid) && childPid > 0);
+      assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+
       // Atomic write creates nested session directory and leaves no .tmp file
       const file = join(dir, "session", "transcript.json");
       write(file, [user(textPart("seed"))]);
@@ -716,7 +832,7 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
 
       // End-to-end test of standalone main.ts with real Anthropic params()
       const mainFile = join(dir, "main-session", "transcript.json");
-      const meter = createMeter({ input: 8, cached: 0.8, caching: 10, output: 40 });
+      const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
       const tools = [meter.wrap(mainBashIn(dir))];
       const specs = specsOf(tools);
       const answer = answering(specs, runnersOf(tools));

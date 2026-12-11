@@ -22,9 +22,9 @@ Split the meter into a **pure functional core** (`addUsage` and `defaultLine`) a
 ## Model-Chosen Timeouts, Output Clipping & Clean Env (`bash.ts`)
 
 Upgrade `bashIn(cwd)` with three production guardrails:
-- **Model-chosen `timeout_s`** (clamped to `1..86400` seconds, default `120`) plus full `stdout` + `stderr` on non-zero exit codes or timeouts so the model can debug failed commands directly.
-- **`clipOutput()`** (250k-character head+tail cap) so one noisy command cannot dump megabytes of output into `transcript.json` and blow the context window.
-- **`cleanEnv(cwd)`** (explicit `PATH`, `HOME`, `TMPDIR`) so secrets such as `ANTHROPIC_API_KEY` in `process.env` are never inherited by child shell commands (callers can still pass a custom `env`, e.g. adding `DISPLAY: ":99"` for desktop tasks).
+- **Model-chosen `timeout_s` with process-group cleanup:** Clamped to `1..86400` seconds (default `120`), spawned with `detached: true` so timeouts and aborts signal `-pid` (`SIGTERM`, escalating to `SIGKILL`) and clean up grandchild processes (pipelines, background servers) instead of leaving orphans behind, while returning full `stdout` + `stderr` on non-zero exit codes or timeouts.
+- **`clipOutput()`** (250k-character head+tail cap, plus a 16 MiB buffer limit) so one noisy command cannot dump megabytes of output into `transcript.json` or blow memory.
+- **`cleanEnv()`** (explicit `PATH`, `HOME: homedir()`, `TMPDIR: tmpdir()`) so secrets such as `ANTHROPIC_API_KEY` in `process.env` are never inherited by child shell commands and temp/cache files never pollute `cwd` (callers can still pass a custom `env`, e.g. container paths or `DISPLAY: ":99"` for desktop tasks).
 
 <<< ./bash.ts#bash
 

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
+  isText,
   isToolCall,
   textPart,
   type AnyMessage,
@@ -31,8 +32,13 @@ Rules for editing ${file}:
 // #endregion system-ch4
 
 // #region freehand-system
-export const freehandSystem = (file: string): readonly TextPart[] => [
-  textPart(`Answer concisely. Your conversation history is stored in ${file} and re-read before every turn; you may edit it with bash to compact or reorganize context.
+export const freehandSystem = (
+  file: string,
+  cwd?: string,
+): readonly TextPart[] => [
+  textPart(`You work in a loop through one tool: bash(command, timeout_s?). A turn with no command ends the run and returns your final answer.${cwd ? ` Commands run in ${cwd}.` : ""}
+
+Your conversation history is stored in ${file} and re-read before every turn; you may edit it with bash to compact or reorganize context. Invalid edits or edits the API rejects are automatically reverted and reported back to you.
 
 Rules for editing ${file}:
 - Never redirect directly into ${file} (> ${file}); write to a temp file and mv it into place, or use node/python3 to read then write.
@@ -125,22 +131,59 @@ export const isThinking = (part: Part): boolean =>
 export const stripForDisc = (
   messages: readonly AnyMessage[],
 ): AnyMessage[] =>
-  messages.map((m) => {
-    if (m.from !== "model") return m;
+  messages.flatMap((m): AnyMessage[] => {
+    if (m.from !== "model") return [m];
     const { details: _d, usage: _u, ...rest } = m;
-    return {
-      ...rest,
-      content: m.content
-        .filter((p) => !isThinking(p))
-        .map((p) => {
-          if (isToolCall(p) && "details" in p) {
-            const { details: _td, ...partRest } = p as Record<string, unknown>;
-            return partRest as Part;
-          }
-          return p;
-        }),
-    };
+    const content = m.content
+      .filter((p) => !isThinking(p))
+      .map((p) => {
+        if (isToolCall(p) && "details" in p) {
+          const { details: _td, ...partRest } = p as Record<string, unknown>;
+          return partRest as Part;
+        }
+        return p;
+      });
+    return content.length > 0 ? [{ ...rest, content }] : [];
   });
+
+export const CONTINUE_PROMPT = "Continue.";
+
+export const keepSendable = (
+  messages: readonly AnyMessage[],
+): AnyMessage[] =>
+  messages.filter(
+    (m) =>
+      m.from !== "model" ||
+      m.content.some((p) => p.type !== "reasoning" && p.type !== "tool_input"),
+  );
+
+export const finalAnswer = (history: readonly AnyMessage[]): string => {
+  if (history.at(-1)?.from !== "model") return "";
+  let start = history.length - 1;
+  while (start > 0) {
+    const prev = history[start - 1];
+    const prior = history[start - 2];
+    if (prev?.from === "model" && prev.end === "pause") {
+      start--;
+    } else if (
+      prev?.from === "user" &&
+      prev.content.length === 1 &&
+      isText(prev.content[0]!) &&
+      prev.content[0]!.text === CONTINUE_PROMPT &&
+      prior?.from === "model" &&
+      prior.end === "length"
+    ) {
+      start -= 2;
+    } else {
+      break;
+    }
+  }
+  return history
+    .slice(start)
+    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
+    .map((p) => p.text)
+    .join("");
+};
 
 export const write = (file: string, messages: readonly AnyMessage[]) => {
   mkdirSync(dirname(file), { recursive: true });
@@ -178,13 +221,15 @@ export const revert = (
   results: readonly ToolResult[],
   err: unknown,
   save: (file: string, messages: readonly AnyMessage[]) => void = write,
-) => {
+): AnyMessage[] => {
   const last = results.at(-1)!;
   const note = `\n[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
   const annotated = [
     ...results.slice(0, -1),
     { ...last, content: [...last.content, textPart(note)] },
   ];
-  save(file, [...before, { from: "tool", content: annotated }]);
+  const restored: AnyMessage[] = [...before, { from: "tool", content: annotated }];
+  save(file, restored);
+  return restored;
 };
 // #endregion revert

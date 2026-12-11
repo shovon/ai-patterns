@@ -1,7 +1,7 @@
 // Chapter 7: Complete, standalone, copy-pasteable Freehand harness (`main.ts`).
 
 // #region main
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -9,8 +9,8 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { promisify } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
 import {
   collect,
@@ -41,16 +41,19 @@ import {
 } from "@ai-patterns/agent";
 import { createMeter } from "./meter.ts";
 
-const exec = promisify(execFile);
-
 export type Validate = (req: {
   system: readonly TextPart[];
   messages: readonly AnyMessage[];
   tools: readonly ToolSpec[];
 }) => void;
 
-export const freehandSystem = (file: string): readonly TextPart[] => [
-  textPart(`Answer concisely. Your conversation history is stored in ${file} and re-read before every turn; you may edit it with bash to compact or reorganize context.
+export const freehandSystem = (
+  file: string,
+  cwd?: string,
+): readonly TextPart[] => [
+  textPart(`You work in a loop through one tool: bash(command, timeout_s?). A turn with no command ends the run and returns your final answer.${cwd ? ` Commands run in ${cwd}.` : ""}
+
+Your conversation history is stored in ${file} and re-read before every turn; you may edit it with bash to compact or reorganize context. Invalid edits or edits the API rejects are automatically reverted and reported back to you.
 
 Rules for editing ${file}:
 - Never redirect directly into ${file} (> ${file}); write to a temp file and mv it into place, or use node/python3 to read then write.
@@ -61,6 +64,7 @@ After each command, a line beginning [harness] reports the turn, context size, c
 ];
 
 export const MAX_OUTPUT_CHARS = 250_000;
+const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
 export const clipOutput = (
   text: string,
@@ -71,15 +75,117 @@ export const clipOutput = (
   return `${text.slice(0, half)}\n... [truncated ${text.length - half * 2} chars] ...\n${text.slice(-half)}`;
 };
 
-export const cleanEnv = (cwd: string): NodeJS.ProcessEnv => ({
+export const cleanEnv = (
+  home: string = homedir(),
+  tmp: string = tmpdir(),
+): NodeJS.ProcessEnv => ({
   PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: cwd,
-  TMPDIR: cwd,
+  HOME: home,
+  TMPDIR: tmp,
 });
+
+const killProcessGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
+  if (!pid) return;
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    try {
+      process.kill(pid, sig);
+    } catch {
+      // Process already exited.
+    }
+  }
+};
+
+const runBash = (
+  command: string,
+  opts: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    wait: number;
+    signal?: AbortSignal;
+  },
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const child = spawn("bash", ["-c", command], {
+      cwd: opts.cwd,
+      env: opts.env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    let timedOut = false;
+    let overflowed = false;
+    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+
+    const terminate = () => {
+      killProcessGroup(child.pid, "SIGTERM");
+      killEscalation ??= setTimeout(
+        () => killProcessGroup(child.pid, "SIGKILL"),
+        1000,
+      );
+      killEscalation.unref();
+    };
+
+    const onChunk = (chunk: Buffer) => {
+      if (overflowed) return;
+      bytes += chunk.length;
+      if (bytes > MAX_BUFFER_BYTES) {
+        overflowed = true;
+        terminate();
+        return;
+      }
+      chunks.push(chunk);
+    };
+    child.stdout.on("data", onChunk);
+    child.stderr.on("data", onChunk);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
+    }, opts.wait * 1000);
+    const onAbort = () => terminate();
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killEscalation) clearTimeout(killEscalation);
+      opts.signal?.removeEventListener("abort", onAbort);
+    };
+
+    child.on("error", (err) => {
+      cleanup();
+      reject(err);
+    });
+    child.on("close", (code) => {
+      cleanup();
+      if (opts.signal?.aborted) {
+        reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      const out = clipOutput(Buffer.concat(chunks).toString("utf8"));
+      if (code === 0 && !timedOut && !overflowed) {
+        resolve(out.trim() || "(no output)");
+        return;
+      }
+      const status = timedOut
+        ? `stopped after ${opts.wait}s`
+        : overflowed
+          ? "output exceeded 16 MiB"
+          : `exit ${code ?? "unknown"}`;
+      reject(new Error(`${out}\n(${status})`.trim()));
+    });
+  });
 
 export const bashIn = (
   cwd: string,
-  env: NodeJS.ProcessEnv = cleanEnv(cwd),
+  env: NodeJS.ProcessEnv = cleanEnv(),
 ) =>
   tool(
     {
@@ -97,32 +203,8 @@ export const bashIn = (
     },
     async ({ command, timeout_s = 120 }, signal) => {
       const wait = Math.min(86_400, Math.max(1, timeout_s));
-      try {
-        const { stdout, stderr } = await exec("bash", ["-c", command], {
-          cwd,
-          env,
-          signal,
-          timeout: wait * 1000,
-          maxBuffer: 16 * 1024 * 1024,
-        });
-        return [
-          textPart(clipOutput(`${stdout}${stderr}`).trim() || "(no output)"),
-        ];
-      } catch (err) {
-        signal?.throwIfAborted();
-        const { code, killed, stdout = "", stderr = "" } = err as {
-          code?: number | string;
-          killed?: boolean;
-          stdout?: string;
-          stderr?: string;
-        };
-        const status = killed
-          ? `stopped after ${wait}s`
-          : `exit ${code ?? "unknown"}`;
-        throw new Error(
-          `${clipOutput(`${stdout}${stderr}`)}\n(${status})`.trim(),
-        );
-      }
+      const out = await runBash(command, { cwd, env, wait, signal });
+      return [textPart(out)];
     },
   );
 
@@ -136,22 +218,57 @@ export const isThinking = (part: Part): boolean =>
 export const stripForDisc = (
   messages: readonly AnyMessage[],
 ): AnyMessage[] =>
-  messages.map((m) => {
-    if (m.from !== "model") return m;
+  messages.flatMap((m): AnyMessage[] => {
+    if (m.from !== "model") return [m];
     const { details: _d, usage: _u, ...rest } = m;
-    return {
-      ...rest,
-      content: m.content
-        .filter((p) => !isThinking(p))
-        .map((p) => {
-          if (isToolCall(p) && "details" in p) {
-            const { details: _td, ...partRest } = p as Record<string, unknown>;
-            return partRest as Part;
-          }
-          return p;
-        }),
-    };
+    const content = m.content
+      .filter((p) => !isThinking(p))
+      .map((p) => {
+        if (isToolCall(p) && "details" in p) {
+          const { details: _td, ...partRest } = p as Record<string, unknown>;
+          return partRest as Part;
+        }
+        return p;
+      });
+    return content.length > 0 ? [{ ...rest, content }] : [];
   });
+
+export const CONTINUE_PROMPT = "Continue.";
+
+const keepSendable = (messages: readonly AnyMessage[]): AnyMessage[] =>
+  messages.filter(
+    (m) =>
+      m.from !== "model" ||
+      m.content.some((p) => p.type !== "reasoning" && p.type !== "tool_input"),
+  );
+
+export const finalAnswer = (history: readonly AnyMessage[]): string => {
+  if (history.at(-1)?.from !== "model") return "";
+  let start = history.length - 1;
+  while (start > 0) {
+    const prev = history[start - 1];
+    const prior = history[start - 2];
+    if (prev?.from === "model" && prev.end === "pause") {
+      start--;
+    } else if (
+      prev?.from === "user" &&
+      prev.content.length === 1 &&
+      isText(prev.content[0]!) &&
+      prev.content[0]!.text === CONTINUE_PROMPT &&
+      prior?.from === "model" &&
+      prior.end === "length"
+    ) {
+      start -= 2;
+    } else {
+      break;
+    }
+  }
+  return history
+    .slice(start)
+    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
+    .map((p) => p.text)
+    .join("");
+};
 
 export const checkToolPairs = (messages: readonly AnyMessage[]): boolean =>
   messages.every((msg, i) => {
@@ -237,14 +354,16 @@ const revert = (
   before: readonly AnyMessage[],
   results: ToolResult[],
   err: unknown,
-) => {
+): AnyMessage[] => {
   const last = results.at(-1)!;
   const note = `\n[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
   const annotated = [
     ...results.slice(0, -1),
     { ...last, content: [...last.content, textPart(note)] },
   ];
-  write(file, [...before, { from: "tool", content: annotated }]);
+  const restored: AnyMessage[] = [...before, { from: "tool", content: annotated }];
+  write(file, restored);
+  return restored;
 };
 
 export type RunInput = {
@@ -275,7 +394,11 @@ export async function run({
         validate({ system, messages, tools: specs })
     : undefined;
 
-  write(file, [...read(file, check), user(textPart(prompt))]);
+  let history: readonly AnyMessage[] = [
+    ...read(file, check),
+    user(textPart(prompt)),
+  ];
+  write(file, history);
 
   let fallback:
     | { before: readonly AnyMessage[]; results: ToolResult[] }
@@ -285,12 +408,12 @@ export async function run({
     let reply: readonly AnyMessage[];
     try {
       reply = await collect(
-        model({ system, messages: read(file, check), tools: specs, signal }),
+        model({ system, messages: history, tools: specs, signal }),
       );
       fallback = undefined;
     } catch (err) {
       if (fallback && isRevertable(err)) {
-        revert(file, fallback.before, fallback.results, err);
+        history = revert(file, fallback.before, fallback.results, err);
         fallback = undefined;
         continue;
       }
@@ -302,7 +425,8 @@ export async function run({
     const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
     if (calls.length === 0 && !paused && !truncated) {
-      write(file, [...read(file, check), ...reply]);
+      history = [...history, ...reply];
+      write(file, history);
       break;
     }
 
@@ -314,10 +438,10 @@ export async function run({
             m.from === "model" ? m.content.filter(isToolCall) : [],
           )
         : [];
-      const next: AnyMessage[] =
+      history =
         cut.length > 0
           ? [
-              ...read(file, check),
+              ...history,
               ...reply,
               {
                 from: "tool",
@@ -329,12 +453,19 @@ export async function run({
                 ),
               },
             ]
-          : [...read(file, check), ...reply];
-      write(file, next);
+          : truncated
+            ? [
+                ...history,
+                ...keepSendable(reply),
+                user(textPart(CONTINUE_PROMPT)),
+              ]
+            : [...history, ...keepSendable(reply)];
+      write(file, history);
       continue;
     }
 
-    const before = read(file, check);
+    const beforeDisk = read(file, check);
+    const beforeLive = history;
 
     const results: ToolResult[] = [];
     for (const call of calls) {
@@ -346,34 +477,29 @@ export async function run({
 
     try {
       const edited = read(file, check, true);
+      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...edited,
+        ...(changed ? edited : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];
-      validateHistory(next, check);
-      fallback =
-        JSON.stringify(edited) !== JSON.stringify(before)
-          ? { before: [...before, ...reply], results }
-          : undefined;
-      write(file, next);
+      if (changed) validateHistory(next, check);
+      fallback = changed
+        ? { before: [...beforeLive, ...reply], results }
+        : undefined;
+      history = next;
+      write(file, history);
     } catch (err) {
       fallback = undefined;
-      revert(file, [...before, ...reply], results, err);
+      history = revert(file, [...beforeLive, ...reply], results, err);
     }
   }
 
-  const history = read(file, check);
-  const answerTurns = history.slice(
-    history.findLastIndex((m) => m.from !== "model") + 1,
-  );
-  return answerTurns
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+  return finalAnswer(history);
 }
 
 if (import.meta.main) {
+  const cwd = process.cwd();
   const file = resolve("./session/transcript.json");
   const claude = anthropic(new Anthropic());
   const settings = {
@@ -381,8 +507,8 @@ if (import.meta.main) {
     max_tokens: 64000,
     cache_control: { type: "ephemeral" as const },
   };
-  const meter = createMeter({ input: 8, cached: 0.8, caching: 10, output: 40 });
-  const tools = [meter.wrap(bashIn(process.cwd()))];
+  const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+  const tools = [meter.wrap(bashIn(cwd))];
   const specs = specsOf(tools);
   const answer = answering(specs, runnersOf(tools));
   const prompt =
@@ -392,7 +518,7 @@ if (import.meta.main) {
     model: meter.counting((req) =>
       claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
     ),
-    system: freehandSystem(file),
+    system: freehandSystem(file, cwd),
     specs,
     answer,
     file,

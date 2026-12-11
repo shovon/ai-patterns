@@ -4,7 +4,6 @@
 // #region run
 import {
   collect,
-  isText,
   isToolCall,
   pendingToolCalls,
   textPart,
@@ -19,7 +18,10 @@ import {
 } from "@ai-patterns/conversation";
 import type { Answer } from "@ai-patterns/agent";
 import {
+  CONTINUE_PROMPT,
+  finalAnswer,
   isRevertable,
+  keepSendable,
   read,
   revert,
   validateHistory,
@@ -53,7 +55,13 @@ export async function run({
         validate({ system, messages, tools: specs })
     : undefined;
 
-  write(file, [...read(file, check), user(textPart(prompt))]);
+  // Keep unstripped history in memory across unedited turns so signed thinking
+  // blocks survive tool loops and `pause_turn`; adopt disk whenever `file` changes.
+  let history: readonly AnyMessage[] = [
+    ...read(file, check),
+    user(textPart(prompt)),
+  ];
+  write(file, history);
 
   let fallback:
     | { before: readonly AnyMessage[]; results: ToolResult[] }
@@ -63,12 +71,12 @@ export async function run({
     let reply: readonly AnyMessage[];
     try {
       reply = await collect(
-        model({ system, messages: read(file, check), tools: specs, signal }),
+        model({ system, messages: history, tools: specs, signal }),
       );
       fallback = undefined;
     } catch (err) {
       if (fallback && isRevertable(err)) {
-        revert(file, fallback.before, fallback.results, err);
+        history = revert(file, fallback.before, fallback.results, err);
         fallback = undefined;
         continue;
       }
@@ -80,7 +88,8 @@ export async function run({
     const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
     if (calls.length === 0 && !paused && !truncated) {
-      write(file, [...read(file, check), ...reply]);
+      history = [...history, ...reply];
+      write(file, history);
       break;
     }
 
@@ -90,10 +99,10 @@ export async function run({
             m.from === "model" ? m.content.filter(isToolCall) : [],
           )
         : [];
-      const next: AnyMessage[] =
+      history =
         cut.length > 0
           ? [
-              ...read(file, check),
+              ...history,
               ...reply,
               {
                 from: "tool",
@@ -105,14 +114,21 @@ export async function run({
                 ),
               },
             ]
-          : [...read(file, check), ...reply];
-      write(file, next);
+          : truncated
+            ? [
+                ...history,
+                ...keepSendable(reply),
+                user(textPart(CONTINUE_PROMPT)),
+              ]
+            : [...history, ...keepSendable(reply)];
+      write(file, history);
       continue;
     }
 
     // `transcript.json` holds only completed turns while tools run;
     // `reply` (the active tool_call turn) stays in memory and is re-attached after.
-    const before = read(file, check);
+    const beforeDisk = read(file, check);
+    const beforeLive = history;
 
     const results: ToolResult[] = [];
     for (const call of calls) {
@@ -124,30 +140,24 @@ export async function run({
 
     try {
       const edited = read(file, check, true);
+      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...edited,
+        ...(changed ? edited : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];
-      validateHistory(next, check);
-      fallback =
-        JSON.stringify(edited) !== JSON.stringify(before)
-          ? { before: [...before, ...reply], results }
-          : undefined;
-      write(file, next);
+      if (changed) validateHistory(next, check);
+      fallback = changed
+        ? { before: [...beforeLive, ...reply], results }
+        : undefined;
+      history = next;
+      write(file, history);
     } catch (err) {
       fallback = undefined;
-      revert(file, [...before, ...reply], results, err);
+      history = revert(file, [...beforeLive, ...reply], results, err);
     }
   }
 
-  const history = read(file, check);
-  const answerTurns = history.slice(
-    history.findLastIndex((m) => m.from !== "model") + 1,
-  );
-  return answerTurns
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+  return finalAnswer(history);
 }
 // #endregion run
