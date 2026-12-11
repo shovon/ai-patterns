@@ -50,3 +50,4 @@ When `parseHistory()` returns `{ ok: false, reason }`, the imperative shell can 
 - [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — Handling thrown pre-stream failures (`fallback`) vs. `reason: "refusal"` values (`unlessRefused`).
 - [Tracing Providers](/patterns/tracing) — Observing the `Seen` discriminated union (`asked`, `chunk`, `finished`, `failed`, `left`).
 - [Structured Outputs & Partial JSON](/guide/structured-outputs) — Parsing model responses against JSON Schema at the output boundary.
+- [Freehand Agent Harness: Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) — Parsing and validating model-edited `transcript.json` files at the `read()` boundary and feeding revert notices back to the model.
