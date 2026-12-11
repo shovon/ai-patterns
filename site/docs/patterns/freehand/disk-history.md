@@ -6,6 +6,12 @@ In Chapter 2, `messages` lived in a local array that vanished when the process e
 
 Start with two four-line helpers taking `file` explicitly (no hidden module global):
 
+```ts
+// transcript.ts
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { AnyMessage } from "@ai-patterns/conversation";
+```
+
 <<< ./transcript.ts#naive-io
 
 Because `@ai-patterns/conversation` represents every message and part as plain JSON, `JSON.stringify` and `JSON.parse` round-trip conversation history losslessly with no custom serializer.

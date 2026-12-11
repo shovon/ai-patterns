@@ -12,11 +12,14 @@ Putting Chapters 1 through 6 together produces two small, copy-pasteable TypeScr
 
 <<< ./main.ts#main
 
-Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed here?"`.
+Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed here?"`. Each run writes a fresh transcript under `./session/`; pass `FREEHAND_TRANSCRIPT=./session/<file>.json` to resume a previous session.
+
+> [!TIP]
+> **Enabling adaptive thinking:** `main.ts` leaves thinking off by default to keep quick runs cheap and fast, while `microsoft/FreeHand` defaults to high reasoning effort. To enable it, add `thinking: { type: "adaptive" }` and `output_config: { effort: "high" }` to `settings` in `main.ts` (`max_tokens: 64000`, `stripForDisc()`, `restoreThinking()`, `keepSendable()`, and HTTP `400` rollback are already wired for it; Anthropic includes thinking tokens in `usage.output`, so `meter.ts` prices them automatically).
 
 ## Deployment & Isolation
 
-`main.ts` already passes a sanitized `env` to `bash` (hiding `ANTHROPIC_API_KEY`), writes `transcript.json` atomically via `renameSync`, and separates `./session/transcript.json` from `cwd`. The harness loop itself needs no changes to run safely in production—only the shell execution boundary changes:
+`main.ts` already passes a sanitized `env` to `bash` (hiding `ANTHROPIC_API_KEY`), writes its transcript atomically via `renameSync`, and stores per-run transcripts under `./session/` separate from `cwd`. The harness loop itself needs no changes to run safely in production—only the shell execution boundary changes:
 
 - **Inside a container or microVM:** Run `main.ts` inside the container as-is with `/work` as `cwd` and `/session/transcript.json` as `file`.
 - **Host-orchestrated container:** Keep `main.ts` and API keys on the host and swap only the `spawn("bash", ...)` call inside `runBash` for `spawn("docker", ["exec", containerId, "bash", "-c", command])` with `/session` bind-mounted between host and container.

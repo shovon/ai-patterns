@@ -15,11 +15,11 @@ Every chapter starts from the previous working program, hits one concrete limita
 | Chapter | Focus | Key Addition |
 |---|---|---|
 | **1. Single-Turn Call** *(this page)* | Baseline setup and one-shot completion | `text(claude(...))` |
-| [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashIn()`, `specsOf()`, `answering()`, `run()` |
+| [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashSimpleIn()`, `specsOf()`, `answering()`, `run()` |
 | [3. Disk-Backed History](/patterns/freehand/disk-history) | Strict disk persistence per step | `readNaive()`, `writeNaive()`, self-editing for free |
 | [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseHistory()`, `validateHistory()`, `params()`, `checkToolPairs()`, `revert()` |
 | [5. Hardening the Transcript](/patterns/freehand/hardening) | Production transcript edge cases | In-flight `reply`, `stripForDisc()`, atomic `write()`, `end === "pause" \| "length"`, `isRevertable()` |
-| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `clipOutput()`, `cleanEnv()`, `cache_control`, `timeout_s`, `checkBudget` |
+| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `bashIn()`, `clipOutput()`, `cleanEnv()`, `cache_control`, `timeout_s`, `checkBudget` |
 | [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full listing, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, microVM isolation, benchmark link |
 
 ## Project Setup
@@ -27,6 +27,7 @@ Every chapter starts from the previous working program, hits one concrete limita
 Install the core package, the agent utilities, and the Anthropic provider plus SDK (targeting Node 26+ with native TypeScript execution):
 
 ```sh
+npm init -y && npm pkg set type=module
 npm install @ai-patterns/conversation @ai-patterns/agent @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 

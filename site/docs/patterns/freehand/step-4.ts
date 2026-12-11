@@ -79,7 +79,7 @@ export async function run({
       // Verify the combined array (catches deleting the active tool_call turn).
       writeNaive(file, validateHistory(next, check));
     } catch (err) {
-      revert(file, before, results, err, writeNaive);
+      revert(file, before, results, err);
     }
   }
 

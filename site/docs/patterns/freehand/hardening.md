@@ -9,6 +9,10 @@ Chapter 4 handles corrupt JSON, malformed shapes, and orphaned tool pairs locall
 
 ## Stripping Thinking, Metadata & Atomic Writes (`stripForDisc`, `write`)
 
+Update the imports at the top of `transcript.ts` to add `mkdirSync`, `renameSync`, `dirname`, `isText`, and `Part`:
+
+<<< ./transcript.ts#imports
+
 Providers only read `content` when resending previous turns—`details` and `usage` on `ModelMessage` (and `details` on `tool_call` parts) are not needed in the editable transcript. Filtering them out alongside `reasoning` and vendor thinking `native` parts (and dropping any model turn whose `content` becomes empty, such as a turn truncated during thinking), then writing to `${file}.tmp` and renaming into place, keeps `transcript.json` compact, editable, and crash-atomic across Anthropic, OpenAI, and Gemini (see [Functional Core, Imperative Shell](/foundations/functional-core)):
 
 <<< ./transcript.ts#strip-for-disc
@@ -23,9 +27,9 @@ Only roll back on bad-edit rejections—never swallow transient `429` rate limit
 
 Four strictly additive changes harden the loop:
 
-1. **Keep the active `reply` off disk while tools run, and preserve unstripped `history` across unedited turns:** While tools execute, `transcript.json` holds only completed turns (`stripForDisc()`'d via `write()`); afterward, read with `required = true` (catching `rm transcript.json` locally). When `transcript.json` is unchanged, keep the in-memory `history` so signed `thinking` blocks survive tool loops and `pause_turn`; whenever `transcript.json` changes, adopt `[...edited, ...reply, { from: "tool", content: results }]`, validate it via `validateHistory()`, and save atomically. This also removes the need for the *"never edit the last message"* rule in `system`.
-2. **Switch to `write()`** so every save runs `stripForDisc()` (never writing empty `content: []` turns) and atomic `renameSync`.
-3. **Continue cleanly on `end === "pause"` and `end === "length"`:** Resume `pause` turns directly, answer any `length`-truncated `tool_call` parts with a `toolFailure`, and append `user(textPart("Continue."))` on text/thinking `length` cutoffs so newer models never receive a rejected trailing assistant prefill. `finalAnswer()` stitches text across `pause` turns and `"Continue."`-bridged `length` turns.
+1. **Keep the active `reply` off disk while tools run, and preserve signed `thinking` blocks across tool loops and mid-loop edits:** While tools execute, `transcript.json` holds only completed turns (`stripForDisc()`'d via `write()`); afterward, read with `required = true` (catching `rm transcript.json` locally). When `transcript.json` is unchanged, keep the in-memory `history`; when `transcript.json` changes, call `restoreThinking(edited, beforeLive)` to re-attach signed native thinking blocks onto surviving post-last-user `model` turns so mid-loop compaction edits (like trimming a verbose tool result) do not lose thinking signatures Anthropic requires in the active tool chain, then validate via `validateHistory()` and save atomically. This also removes the need for the *"never edit the last message"* rule in `system`.
+2. **Switch to `write()`** so every save runs `stripForDisc()` (never writing empty `content: []` turns) and atomic `renameSync`, and pass `write` to `revert()`.
+3. **Continue cleanly on `end === "pause"` and `max_tokens` (`end === "length"`):** Fail loudly on `isContextWindowExceeded(tail)` (so a full context window never loops into `"Continue."`), resume `pause` turns directly, answer any `length`-truncated `tool_call` parts with a `toolFailure`, and append `user(textPart("Continue."))` on text/thinking `max_tokens` cutoffs so newer models never receive a rejected trailing assistant prefill. `finalAnswer()` stitches text across `pause` turns and `"Continue."`-bridged `length` turns.
 4. **Track `fallback` across one model call:** Save `{ before: [...beforeLive, ...reply], results }` only when `edited` differs from `beforeDisk`. If `collect(model(...))` throws `isRevertable(err)` while `fallback` is set, restore both disk and `history` via `revert(...)`, clear `fallback`, and `continue` to retry once.
 
 <<< ./step-5.ts#run

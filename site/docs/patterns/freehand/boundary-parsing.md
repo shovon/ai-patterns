@@ -9,6 +9,21 @@ The fix splits cleanly into two halves: prevent most mistakes with short rules i
 
 ## Prompt Mitigations (`system`)
 
+First expand the imports at the top of `transcript.ts` for the validation and revert helpers added in this chapter:
+
+```ts
+// transcript.ts (updated imports)
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  isToolCall,
+  textPart,
+  type AnyMessage,
+  type TextPart,
+  type ToolResult,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+```
+
 Document the file location and exact editing rules directly in `system` so the model does not have to guess the schema or shell redirect traps:
 
 <<< ./transcript.ts#system-ch4

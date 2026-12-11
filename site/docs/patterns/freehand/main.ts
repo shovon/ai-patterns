@@ -2,6 +2,7 @@
 
 // #region main
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -31,6 +32,7 @@ import {
   anthropic,
   params,
   type AnthropicRequest,
+  type AnthropicSettings,
 } from "@ai-patterns/provider-anthropic";
 import {
   answering,
@@ -270,6 +272,55 @@ export const finalAnswer = (history: readonly AnyMessage[]): string => {
     .join("");
 };
 
+export const isContextWindowExceeded = (
+  msg: AnyMessage | undefined,
+): boolean => {
+  if (msg?.from !== "model" || msg.end !== "length") return false;
+  const anthropic = msg.details?.anthropic as
+    | { stop_reason?: string }
+    | undefined;
+  return anthropic?.stop_reason === "model_context_window_exceeded";
+};
+
+const callKey = (m: AnyMessage): string =>
+  m.from === "model"
+    ? m.content
+        .filter(isToolCall)
+        .map((c) => c.id)
+        .join("\0")
+    : "";
+
+export const restoreThinking = (
+  edited: readonly AnyMessage[],
+  live: readonly AnyMessage[],
+): readonly AnyMessage[] => {
+  const byCall = new Map<string, readonly Part[]>();
+  for (const m of live) {
+    if (m.from !== "model") continue;
+    const thinking = m.content.filter(
+      (p) => p.type === "native" && isThinking(p),
+    );
+    const key = callKey(m);
+    if (thinking.length > 0 && key) byCall.set(key, thinking);
+  }
+  if (byCall.size === 0) return edited;
+
+  let lastUser = -1;
+  for (let i = edited.length - 1; i >= 0; i--) {
+    if (edited[i]!.from === "user") {
+      lastUser = i;
+      break;
+    }
+  }
+  return edited.map((m, i) => {
+    if (i <= lastUser || m.from !== "model" || m.content.some(isThinking)) {
+      return m;
+    }
+    const thinking = byCall.get(callKey(m));
+    return thinking ? { ...m, content: [...thinking, ...m.content] } : m;
+  });
+};
+
 export const checkToolPairs = (messages: readonly AnyMessage[]): boolean =>
   messages.every((msg, i) => {
     if (msg.from === "tool") {
@@ -421,6 +472,11 @@ export async function run({
     }
 
     const tail = reply.at(-1);
+    if (isContextWindowExceeded(tail)) {
+      history = [...history, ...reply];
+      write(file, history);
+      throw new Error("model context window exceeded");
+    }
     const paused = tail?.from === "model" && tail.end === "pause";
     const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
@@ -479,7 +535,7 @@ export async function run({
       const edited = read(file, check, true);
       const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...(changed ? edited : beforeLive),
+        ...(changed ? restoreThinking(edited, beforeLive) : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];
@@ -500,12 +556,15 @@ export async function run({
 
 if (import.meta.main) {
   const cwd = process.cwd();
-  const file = resolve("./session/transcript.json");
+  const file = resolve(
+    process.env.FREEHAND_TRANSCRIPT ||
+      `./session/${new Date().toISOString().replaceAll(":", "-")}-${randomUUID().slice(0, 8)}.json`,
+  );
   const claude = anthropic(new Anthropic());
-  const settings = {
+  const settings: AnthropicSettings = {
     model: "claude-opus-5-5",
     max_tokens: 64000,
-    cache_control: { type: "ephemeral" as const },
+    cache_control: { type: "ephemeral" },
   };
   const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
   const tools = [meter.wrap(bashIn(cwd))];
@@ -532,6 +591,7 @@ if (import.meta.main) {
     },
   });
   console.log(output);
+  console.error(`[harness] transcript: ${file}`);
   console.error(meter.line());
 }
 // #endregion main

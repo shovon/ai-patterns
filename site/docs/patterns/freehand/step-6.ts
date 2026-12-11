@@ -19,9 +19,11 @@ import type { Answer } from "@ai-patterns/agent";
 import {
   CONTINUE_PROMPT,
   finalAnswer,
+  isContextWindowExceeded,
   isRevertable,
   keepSendable,
   read,
+  restoreThinking,
   revert,
   validateHistory,
   write,
@@ -75,7 +77,7 @@ export async function run({
       fallback = undefined;
     } catch (err) {
       if (fallback && isRevertable(err)) {
-        history = revert(file, fallback.before, fallback.results, err);
+        history = revert(file, fallback.before, fallback.results, err, write);
         fallback = undefined;
         continue;
       }
@@ -83,6 +85,11 @@ export async function run({
     }
 
     const tail = reply.at(-1);
+    if (isContextWindowExceeded(tail)) {
+      history = [...history, ...reply];
+      write(file, history);
+      throw new Error("model context window exceeded");
+    }
     const paused = tail?.from === "model" && tail.end === "pause";
     const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
@@ -143,7 +150,7 @@ export async function run({
       const edited = read(file, check, true);
       const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...(changed ? edited : beforeLive),
+        ...(changed ? restoreThinking(edited, beforeLive) : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];
@@ -155,7 +162,7 @@ export async function run({
       write(file, history);
     } catch (err) {
       fallback = undefined;
-      history = revert(file, [...beforeLive, ...reply], results, err);
+      history = revert(file, [...beforeLive, ...reply], results, err, write);
     }
   }
 

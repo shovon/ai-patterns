@@ -4,11 +4,11 @@ A single call to `claude(...)` cannot inspect the local machine or run commands.
 
 ## Shell Tool Definition (`bash.ts`)
 
-Use `tool()` from `@ai-patterns/agent` to keep the JSON Schema and its execution function side by side while inferring `command: string` directly from `schema`. Wrap the tool in a `bashIn(cwd)` factory so tests and callers can point `bash` at any directory without relying on `process.cwd()` (see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring)):
+Use `tool()` from `@ai-patterns/agent` to keep the JSON Schema and its execution function side by side while inferring `command: string` directly from `schema`. Wrap the tool in a `bashSimpleIn(cwd)` factory so tests and callers can point `bash` at any directory without relying on `process.cwd()` (see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring)):
 
-<<< ./bash.ts#bash-simple
+<<< ./bash-simple.ts#bash-simple
 
-Because `bashIn(cwd)` returns a plain `{ spec, run }` object, you can test it directly in one line without calling any model:
+Because `bashSimpleIn(cwd)` returns a plain `{ spec, run }` object, you can test it directly in one line without calling any model:
 
 ```ts
 const out = await bashSimpleIn("/tmp").run({ command: "pwd" });
@@ -24,7 +24,7 @@ Place the loop inside an exported `run()` function that accepts `model`, `system
 
 Notice two deliberate choices:
 - **Sequential `for (const call of calls)`:** Unlike read-only lookups, two `bash` calls in the same turn often depend on side effects from the first command.
-- **Explicit `specs` + `answer`:** Passing `specs` and `answer` from the caller keeps `run()` completely decoupled from `bashIn()` and lets tests plug in any toolset or fake handler.
+- **Explicit `specs` + `answer`:** Passing `specs` and `answer` from the caller keeps `run()` completely decoupled from `bashSimpleIn()` and lets tests plug in any toolset or fake handler.
 
 ## Anthropic CLI Entrypoint (`main.ts`)
 

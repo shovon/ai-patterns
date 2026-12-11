@@ -1,10 +1,19 @@
 // Deterministic tests verifying every chapter of the Freehand Agent Harness guide.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   isText,
   textPart,
@@ -19,12 +28,8 @@ import {
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 import { answering, runnersOf, specsOf } from "@ai-patterns/agent";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
-import {
-  bashIn,
-  bashSimpleIn,
-  cleanEnv,
-  clipOutput,
-} from "./bash.ts";
+import { bashSimpleIn } from "./bash-simple.ts";
+import { bashIn, cleanEnv, clipOutput } from "./bash.ts";
 import {
   addUsage,
   createMeter,
@@ -36,10 +41,12 @@ import {
   checkToolPairs,
   editableSystem,
   freehandSystem,
+  isContextWindowExceeded,
   isHttp400,
   isRevertable,
   parseHistory,
   read,
+  restoreThinking,
   stripForDisc,
   write,
 } from "./transcript.ts";
@@ -891,5 +898,296 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
       if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prevKey;
     }
+  });
+});
+
+test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and context-window overflow fails loudly", async () => {
+  const thinking1: NativePart = {
+    type: "native",
+    provider: "anthropic",
+    value: { type: "thinking", thinking: "step 1", signature: "sig_1" },
+  };
+  const thinking2: NativePart = {
+    type: "native",
+    provider: "anthropic",
+    value: { type: "thinking", thinking: "step 2", signature: "sig_2" },
+  };
+
+  // Unit check: restoreThinking only re-attaches native thinking after the last user turn.
+  const preUserModel: AnyMessage = {
+    from: "model",
+    content: [thinking1, calls("old", "bash", { command: "ls" })],
+    end: "stop",
+  };
+  const postUserModel: AnyMessage = {
+    from: "model",
+    content: [thinking2, calls("cur", "bash", { command: "pwd" })],
+    end: "stop",
+  };
+  const live: AnyMessage[] = [
+    user(textPart("first")),
+    preUserModel,
+    { from: "tool", content: [{ type: "tool_result", id: "old", content: [textPart("ok")] }] },
+    user(textPart("second")),
+    postUserModel,
+    { from: "tool", content: [{ type: "tool_result", id: "cur", content: [textPart("big")] }] },
+  ];
+  const compacted = stripForDisc(live);
+  const restored = restoreThinking(compacted, live);
+  assert.equal(
+    restored[1]!.content.some((p) => p.type === "native"),
+    false,
+    "turns before the last user message remain stripped",
+  );
+  assert.deepEqual(restored[4]!.content[0], thinking2);
+
+  // End-to-end check on both step-5 and main.ts: compacting a tool result mid-loop
+  // adopts the edit AND keeps the active chain's signed thinking blocks intact.
+  for (const [label, runHarness] of [
+    ["step-5", runStep5],
+    ["main", runMain],
+  ] as const) {
+    await withTempDir(async (dir) => {
+      const file = join(dir, "transcript.json");
+      const tools = [bashSimpleIn(dir)];
+      const specs = specsOf(tools);
+      const answer = answering(specs, runnersOf(tools));
+
+      let hits = 0;
+      const model: Provider<AnyMessage, Part> = async function* ({ messages }) {
+        hits++;
+        if (hits === 1) {
+          yield thinking1;
+          yield calls("c1", "bash", { command: "echo verbose-output" });
+          yield { type: "end", reason: "stop" } satisfies End;
+          return;
+        }
+        if (hits === 2) {
+          const compactScript = `node -e '
+            const fs = require("fs");
+            const list = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, "utf8"));
+            list[2].content[0].content = [{ type: "text", text: "[compacted]" }];
+            fs.writeFileSync(${JSON.stringify(file)}, JSON.stringify(list, null, 2));
+          '`;
+          yield thinking2;
+          yield calls("c2", "bash", { command: compactScript });
+          yield { type: "end", reason: "stop" } satisfies End;
+          return;
+        }
+        // Turn 3: both active model turns keep their signed thinking blocks,
+        // while the compacted tool result was adopted and disk stays stripped.
+        assert.deepEqual(messages[1]!.content[0], thinking1, `${label}: thinking1 preserved`);
+        assert.deepEqual(messages[3]!.content[0], thinking2, `${label}: thinking2 preserved`);
+        const compactedPart = messages[2]!.from === "tool" ? messages[2]!.content[0]?.content[0] : undefined;
+        assert.equal(compactedPart && isText(compactedPart) ? compactedPart.text : "", "[compacted]");
+        const onDisk = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
+        assert.equal(
+          onDisk.some((m) => m.from === "model" && m.content.some((p) => p.type === "native")),
+          false,
+          `${label}: disk transcript remains free of thinking signatures`,
+        );
+        yield textPart("Compacted with thinking intact.");
+        yield { type: "end", reason: "stop" } satisfies End;
+      };
+
+      const output = await runHarness({
+        model,
+        system: freehandSystem(file),
+        specs,
+        answer,
+        file,
+        prompt: "Run and compact mid-loop.",
+      });
+      assert.equal(hits, 3);
+      assert.equal(output, "Compacted with thinking intact.");
+    });
+
+    // Context-window overflow stops loudly instead of appending "Continue.".
+    await withTempDir(async (dir) => {
+      const file = join(dir, "overflow.json");
+      const tools = [bashSimpleIn(dir)];
+      const specs = specsOf(tools);
+      const answer = answering(specs, runnersOf(tools));
+
+      let hits = 0;
+      const overflowing: Provider<AnyMessage, Part> = async function* () {
+        hits++;
+        yield textPart("Partial output before window limit.");
+        yield {
+          type: "end",
+          reason: "length",
+          details: { anthropic: { stop_reason: "model_context_window_exceeded" } },
+        } satisfies End;
+      };
+
+      await assert.rejects(
+        () =>
+          runHarness({
+            model: overflowing,
+            system: freehandSystem(file),
+            specs,
+            answer,
+            file,
+            prompt: "Overflow the context window.",
+          }),
+        /model context window exceeded/,
+        label,
+      );
+      assert.equal(hits, 1, `${label}: must not loop into Continue.`);
+    });
+  }
+
+  assert.equal(
+    isContextWindowExceeded({
+      from: "model",
+      content: [textPart("x")],
+      end: "length",
+      details: { anthropic: { stop_reason: "max_tokens" } },
+    }),
+    false,
+  );
+});
+
+test("Incremental walkthrough chapters 1–7 each typecheck independently", async () => {
+  const freehandDir = dirname(fileURLToPath(import.meta.url));
+  const siteDir = resolve(freehandDir, "../../..");
+  const repoDir = resolve(siteDir, "..");
+  const tscBin = join(siteDir, "node_modules", ".bin", "tsc");
+
+  const extractRegion = (filename: string, region: string): string => {
+    const src = readFileSync(join(freehandDir, filename), "utf8");
+    const match = src.match(
+      new RegExp(`^// #region ${region}\\r?\\n([\\s\\S]*?)^// #endregion ${region}$`, "m"),
+    );
+    assert.ok(match, `missing region ${region} in ${filename}`);
+    return match[1]!;
+  };
+
+  const extractFirstTsFence = (mdFile: string, mustContain?: string): string => {
+    const md = readFileSync(join(freehandDir, mdFile), "utf8");
+    const blocks = [...md.matchAll(/^```ts\r?\n([\s\S]*?)^```$/gm)].map((m) => m[1]!);
+    const found = mustContain ? blocks.find((b) => b.includes(mustContain)) : blocks[0];
+    assert.ok(found, `missing ts fence in ${mdFile}`);
+    return found;
+  };
+
+  const typecheckStage = async (label: string, files: Record<string, string>) => {
+    await withTempDir(async (dir) => {
+      symlinkSync(join(siteDir, "node_modules"), join(dir, "node_modules"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(dir, name), content);
+      }
+      writeFileSync(
+        join(dir, "tsconfig.json"),
+        JSON.stringify(
+          {
+            compilerOptions: {
+              customConditions: ["@ai-patterns/source"],
+              paths: {
+                "@anthropic-ai/sdk": [
+                  join(repoDir, "node_modules", "@anthropic-ai", "sdk", "index.d.mts"),
+                ],
+              },
+              target: "esnext",
+              module: "nodenext",
+              types: ["node"],
+              strict: true,
+              noEmit: true,
+              skipLibCheck: true,
+              allowImportingTsExtensions: true,
+              erasableSyntaxOnly: true,
+              verbatimModuleSyntax: true,
+            },
+            include: ["*.ts"],
+          },
+          null,
+          2,
+        ),
+      );
+      try {
+        execFileSync(tscBin, ["-p", join(dir, "tsconfig.json")], {
+          cwd: dir,
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      } catch (err) {
+        const e = err as { stdout?: string; stderr?: string };
+        assert.fail(`${label} failed tsc:\n${e.stdout ?? ""}${e.stderr ?? ""}`);
+      }
+    });
+  };
+
+  // Chapter 1: standalone single-turn snippet in index.md
+  await typecheckStage("Chapter 1", {
+    "main.ts": extractFirstTsFence("index.md"),
+  });
+
+  // Chapter 2: bashSimpleIn + step-2 + main.ts from shell-and-loop.md
+  await typecheckStage("Chapter 2", {
+    "bash.ts": extractRegion("bash-simple.ts", "bash-simple"),
+    "step-2.ts": extractRegion("step-2.ts", "run"),
+    "main.ts": extractFirstTsFence("shell-and-loop.md", "import.meta.main"),
+  });
+
+  // Chapter 3: rendered imports + naive-io + step-3
+  await typecheckStage("Chapter 3", {
+    "transcript.ts": [
+      extractFirstTsFence("disk-history.md", "node:fs"),
+      extractRegion("transcript.ts", "naive-io"),
+    ].join("\n\n"),
+    "step-3.ts": extractRegion("step-3.ts", "run"),
+  });
+
+  // Chapter 4: rendered imports + Chapters 3–4 regions ONLY (must not reference Chapter 5's `write`!)
+  await typecheckStage("Chapter 4", {
+    "transcript.ts": [
+      extractFirstTsFence("boundary-parsing.md", "node:fs"),
+      extractRegion("transcript.ts", "system-ch4"),
+      extractRegion("transcript.ts", "naive-io"),
+      extractRegion("transcript.ts", "check-tool-pairs"),
+      extractRegion("transcript.ts", "parse-history"),
+      extractRegion("transcript.ts", "revert"),
+    ].join("\n\n"),
+    "step-4.ts": extractRegion("step-4.ts", "run"),
+  });
+
+  // Chapter 5: rendered imports (`#imports`) + Chapters 3–5 regions + step-5
+  await typecheckStage("Chapter 5", {
+    "transcript.ts": [
+      extractRegion("transcript.ts", "imports"),
+      extractRegion("transcript.ts", "system-ch4"),
+      extractRegion("transcript.ts", "naive-io"),
+      extractRegion("transcript.ts", "check-tool-pairs"),
+      extractRegion("transcript.ts", "parse-history"),
+      extractRegion("transcript.ts", "strip-for-disc"),
+      extractRegion("transcript.ts", "is-http-400"),
+      extractRegion("transcript.ts", "revert"),
+    ].join("\n\n"),
+    "step-5.ts": extractRegion("step-5.ts", "run"),
+  });
+
+  // Chapter 6: meter + standalone bash + full transcript + step-6
+  await typecheckStage("Chapter 6", {
+    "meter.ts": extractRegion("meter.ts", "meter"),
+    "bash.ts": extractRegion("bash.ts", "bash"),
+    "transcript.ts": [
+      extractRegion("transcript.ts", "imports"),
+      extractRegion("transcript.ts", "system-ch4"),
+      extractRegion("transcript.ts", "freehand-system"),
+      extractRegion("transcript.ts", "naive-io"),
+      extractRegion("transcript.ts", "check-tool-pairs"),
+      extractRegion("transcript.ts", "parse-history"),
+      extractRegion("transcript.ts", "strip-for-disc"),
+      extractRegion("transcript.ts", "is-http-400"),
+      extractRegion("transcript.ts", "revert"),
+    ].join("\n\n"),
+    "step-6.ts": extractRegion("step-6.ts", "run"),
+  });
+
+  // Chapter 7: standalone copy-pasteable meter.ts + main.ts only
+  await typecheckStage("Chapter 7", {
+    "meter.ts": extractRegion("meter.ts", "meter"),
+    "main.ts": extractRegion("main.ts", "main"),
   });
 });

@@ -1,5 +1,6 @@
 // Pure transcript helpers and explicit-file I/O for the Freehand harness.
 
+// #region imports
 import {
   existsSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
+// #endregion imports
 
 // #region system-ch4
 export const editableSystem = (file: string): readonly TextPart[] => [
@@ -185,6 +187,60 @@ export const finalAnswer = (history: readonly AnyMessage[]): string => {
     .join("");
 };
 
+export const isContextWindowExceeded = (
+  msg: AnyMessage | undefined,
+): boolean => {
+  if (msg?.from !== "model" || msg.end !== "length") return false;
+  const anthropic = msg.details?.anthropic as
+    | { stop_reason?: string }
+    | undefined;
+  return anthropic?.stop_reason === "model_context_window_exceeded";
+};
+
+const callKey = (m: AnyMessage): string =>
+  m.from === "model"
+    ? m.content
+        .filter(isToolCall)
+        .map((c) => c.id)
+        .join("\0")
+    : "";
+
+/**
+ * Re-attaches signed native thinking blocks from `live` onto matching
+ * post-last-user model turns in `edited`, so mid-loop compaction edits on disk
+ * do not strip thinking signatures Anthropic requires in the active tool chain.
+ */
+export const restoreThinking = (
+  edited: readonly AnyMessage[],
+  live: readonly AnyMessage[],
+): readonly AnyMessage[] => {
+  const byCall = new Map<string, readonly Part[]>();
+  for (const m of live) {
+    if (m.from !== "model") continue;
+    const thinking = m.content.filter(
+      (p) => p.type === "native" && isThinking(p),
+    );
+    const key = callKey(m);
+    if (thinking.length > 0 && key) byCall.set(key, thinking);
+  }
+  if (byCall.size === 0) return edited;
+
+  let lastUser = -1;
+  for (let i = edited.length - 1; i >= 0; i--) {
+    if (edited[i]!.from === "user") {
+      lastUser = i;
+      break;
+    }
+  }
+  return edited.map((m, i) => {
+    if (i <= lastUser || m.from !== "model" || m.content.some(isThinking)) {
+      return m;
+    }
+    const thinking = byCall.get(callKey(m));
+    return thinking ? { ...m, content: [...thinking, ...m.content] } : m;
+  });
+};
+
 export const write = (file: string, messages: readonly AnyMessage[]) => {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
@@ -220,7 +276,7 @@ export const revert = (
   before: readonly AnyMessage[],
   results: readonly ToolResult[],
   err: unknown,
-  save: (file: string, messages: readonly AnyMessage[]) => void = write,
+  save: (file: string, messages: readonly AnyMessage[]) => void = writeNaive,
 ): AnyMessage[] => {
   const last = results.at(-1)!;
   const note = `\n[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;

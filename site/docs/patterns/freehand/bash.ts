@@ -1,37 +1,10 @@
-// Shell tools for the Freehand harness tutorial.
-
-// #region bash-simple
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { textPart } from "@ai-patterns/conversation";
-import { tool } from "@ai-patterns/agent";
-
-const exec = promisify(execFile);
-
-export const bashSimpleIn = (cwd: string) =>
-  tool(
-    {
-      name: "bash",
-      description: "Run a bash command and return its output.",
-      schema: {
-        type: "object",
-        properties: { command: { type: "string" } },
-        required: ["command"],
-      },
-    },
-    async ({ command }, signal) => {
-      const { stdout, stderr } = await exec("bash", ["-c", command], {
-        cwd,
-        signal,
-      });
-      return [textPart(`${stdout}${stderr}`.trim() || "(no output)")];
-    },
-  );
-// #endregion bash-simple
+// Chapter 6 shell tool for the Freehand harness tutorial.
 
 // #region bash
 import { spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
+import { textPart } from "@ai-patterns/conversation";
+import { tool } from "@ai-patterns/agent";
 
 export const MAX_OUTPUT_CHARS = 250_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
