@@ -8,6 +8,7 @@ Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts
 |---|---|
 | [Custom Agent Loop](/patterns/agent-loop) | Wraps a `Provider` in a tool-execution loop that repeats turns until no local tool calls remain. |
 | [Sharing Agents as Plain Data](/patterns/sharing-an-agent) | Exports `{ system, tools }` instead of a pre-wired closure so callers can swap models, wrap tools, or customize the loop. |
+| [Pluggable Model Catalogs](/patterns/model-catalog) | Decouples harnesses from model configuration via `{ model, meta? }`, supporting both `models.ts` modules and a storage-agnostic JSON catalog schema. |
 | [Middleware Around an Agent](/patterns/middleware) | Wraps an agent's inner model, individual tools, or outer stream for request transforms, error logging, approval checks, and token budgets. |
 | [Sub-Agents](/patterns/sub-agents) | Delegates tasks from one agent to another `Provider` inside a tool runner. |
 | [Observing Sub-Agents](/patterns/observing-sub-agents) | Streams nested sub-agent activity inline with the parent stream without modifying agent code. |

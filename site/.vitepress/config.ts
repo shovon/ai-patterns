@@ -113,6 +113,7 @@ export default defineConfig({
           { text: "Overview & Test Stand-Ins", link: "/patterns/" },
           { text: "Custom Agent Loop", link: "/patterns/agent-loop" },
           { text: "Sharing Agents as Plain Data", link: "/patterns/sharing-an-agent" },
+          { text: "Pluggable Model Catalogs", link: "/patterns/model-catalog" },
           { text: "Middleware Around an Agent", link: "/patterns/middleware" },
           { text: "Sub-Agents", link: "/patterns/sub-agents" },
           { text: "Observing Sub-Agents", link: "/patterns/observing-sub-agents" },
