@@ -111,7 +111,7 @@ export const agent: <
 ) => Takes<R, Out | ToolResult>;
 ```
 
-`agent()` is a thin wrapper over the package's exported primitives (`specsOf()`, `runnersOf()`, `answering()`, `looping()`, and `joined()`). Apart from duplicate tool-name validation, its full implementation is:
+`agent()` is a thin wrapper over the package's exported primitives (`specsOf()`, `runnersOf()`, `answerWith()`, `looping()`, and `joined()`). Apart from duplicate tool-name validation, its full implementation is:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
@@ -121,7 +121,7 @@ import {
 } from "@ai-patterns/provider-anthropic";
 import { textPart } from "@ai-patterns/conversation";
 import {
-  answering,
+  answerWith,
   joined,
   looping,
   runnersOf,
@@ -149,7 +149,7 @@ const tools = [
 ] as const;
 
 const specs = specsOf(tools);
-const loop = looping(model, answering(specs, runnersOf(tools)));
+const loop = looping(model, answerWith(specs, runnersOf(tools)));
 
 const customAgent: typeof model = (request) =>
   loop({
@@ -197,10 +197,10 @@ const weather = tool(
 ```
 
 - **No `as const` needed:** `tool()` uses a `const` type parameter on `spec`, so `input` is inferred directly from `spec.schema`.
-- **Validated input:** Before `run` executes, `answering()` parses and validates `call.input` against `spec.schema`.
+- **Validated input:** Before `run` executes, `answerWith()` parses and validates `call.input` against `spec.schema`.
 - **Cancellation:** `request.signal` is passed as the second parameter (`signal`) to `run`.
 - **Return value:** `run` resolves to `Output` (an ordered array of text and file parts accepted by `toolResult()`).
-- **Error handling:** If `run` throws a runtime error, `answering()` returns a `toolFailure` part to the model and the loop continues.
+- **Error handling:** If `run` throws a runtime error, `answerWith()` returns a `toolFailure` part to the model and the loop continues.
 
 ### `specsOf(tools)` and `runnersOf(tools)`
 
@@ -301,18 +301,18 @@ Execution order inside `looping(model, answer)`:
 
 See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `looping()` and examples of modifying it directly.
 
-### `answering(specs, table)`
+### `answerWith(specs, table)`
 
 Builds the `Answer` function used by `agent()`.
 
 ```ts
-export const answering: <T extends readonly ToolSpec[]>(
+export const answerWith: <T extends readonly ToolSpec[]>(
   specs: T,
   table: Runs<T, [signal?: AbortSignal]>,
 ) => Answer;
 ```
 
-For each incoming `ToolCall`, `answering(specs, table)`:
+For each incoming `ToolCall`, `answerWith(specs, table)`:
 
 1. Finds the matching spec in `specs` by `call.name`. If none matches, returns `undefined` (leaving the call pending).
 2. Validates `call.input` with `parse(spec.schema, call.input)` and awaits `table[spec.name](parsed, signal)`.

@@ -77,7 +77,7 @@ export const runnersOf = <const T extends readonly AnyTool[]>(tools: T) =>
  * - A mistake in a schema, or a cancelled call, is thrown: neither is for the
  *   model.
  */
-export const answering =
+export const answerWith =
   <T extends readonly ToolSpec[]>(specs: T, table: Runners<T>): Answer =>
   async (call, signal) => {
     const spec = specs.find((known) => known.name === call.name);
@@ -164,7 +164,7 @@ export const agent = <
     throw new Error(
       `two tools are named ${twice}: each tool of an agent needs a name of its own`,
     );
-  const loop = looping(model, answering(specs, runnersOf(tools)));
+  const loop = looping(model, answerWith(specs, runnersOf(tools)));
   const own = new Set(specs.map((known) => known.name));
   return async function* (request) {
     const shared = request.tools?.find((known) => own.has(known.name));

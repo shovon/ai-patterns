@@ -35,7 +35,7 @@ In `ai-patterns`, every extension point is a narrow single-function contract:
 
 <<< ./inversion-of-control.test.ts#custom-answer
 
-The same `Answer` contract handles schema validation (`answering()`), custom authorization queues, tool-call correlation by `call.id`, or rich `FilePart` error payloads without changing `looping()`.
+The same `Answer` contract handles schema validation (`answerWith()`), custom authorization queues, tool-call correlation by `call.id`, or rich `FilePart` error payloads without changing `looping()`.
 
 ## Single-Function Routing (`routed`)
 

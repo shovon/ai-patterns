@@ -22,7 +22,7 @@ Four pragmatic biases run through all six pages:
 - **No classes, no `this`, no inheritance:** Behavior attaches by passing or wrapping functions, not by subclassing or mutating instance fields. Functions have no `this`-binding traps when detached, passed as callbacks, or composed.
 - **No options bags on core primitives:** `agent(model, system, tools)` takes no options object. Cross-cutting concerns live in small, independent wrappers so unrelated features never bloat a single function signature.
 - **Pragmatic JavaScript over category theory:** These pages stick to closures, pure functions, discriminated unions, and `async function*` generators—no monad tutorials or abstract algebra jargon.
-- **Know when to stop composing:** Wrappers shine when the underlying contract stays intact. When a requirement breaks that contract—such as storing conversation history in a file that a `bash` tool edits mid-run—drop `agent()`, keep its smaller primitives (`tool()`, `specsOf()`, `runnersOf()`, `answering()`), and write a plain `for (;;)` loop directly (see [Freehand Agent Harness](/patterns/freehand/)).
+- **Know when to stop composing:** Wrappers shine when the underlying contract stays intact. When a requirement breaks that contract—such as storing conversation history in a file that a `bash` tool edits mid-run—drop `agent()`, keep its smaller primitives (`tool()`, `specsOf()`, `runnersOf()`, `answerWith()`), and write a plain `for (;;)` loop directly (see [Freehand Agent Harness](/patterns/freehand/)).
 
 ## Relationship to Patterns & Idioms
 

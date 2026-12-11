@@ -129,25 +129,25 @@ messages.push(...(await collect(provider({ messages, tools, signal }))));
 const results = await Promise.all(pendingToolCalls(messages).map(answer));
 ```
 
-## Custom Streaming Part Types (`appending` & `collecting`)
+## Custom Streaming Part Types (`appendWith` & `collectWith`)
 
-`append()` and `collect()` use the built-in `join` reducer to merge incremental `text`, `reasoning`, and `tool_input` chunks. If a custom provider streams a new part type in pieces (such as audio chunks), define a custom `Join` reducer and build tailored `appending(rule)` / `collecting(rule)` helpers:
+`append()` and `collect()` use the built-in `join` reducer to merge incremental `text`, `reasoning`, and `tool_input` chunks. If a custom provider streams a new part type in pieces (such as audio chunks), define a custom `Join` reducer and build tailored `appendWith(rule)` / `collectWith(rule)` helpers:
 
 ```ts
-import { appending, collecting, join, type Join, type Part, type TextPart } from "@ai-patterns/conversation";
+import { appendWith, collectWith, join, type Join, type Part, type TextPart } from "@ai-patterns/conversation";
 
 type AudioPart = { type: "audio"; pieces: readonly string[] };
 const isAudio = (part: Part): part is AudioPart => part.type === "audio";
 
-const withAudio: Join<TextPart | AudioPart> = (parts, part) => {
+const audioToo: Join<TextPart | AudioPart> = (parts, part) => {
   const last = parts.at(-1);
   return last && isAudio(last) && isAudio(part)
     ? [...parts.slice(0, -1), { ...last, pieces: [...last.pieces, ...part.pieces] }]
     : join(parts, part);
 };
 
-export const appendWithAudio = appending(withAudio);
-export const collectWithAudio = collecting(withAudio);
+export const appendWithAudio = appendWith(audioToo);
+export const collectWithAudio = collectWith(audioToo);
 ```
 
 ### Custom `Join` Rules

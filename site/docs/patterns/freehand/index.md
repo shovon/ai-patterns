@@ -15,7 +15,7 @@ Every chapter starts from the previous working program, hits one concrete limita
 | Chapter | Focus | Key Addition |
 |---|---|---|
 | **1. Single-Turn Call** *(this page)* | Baseline setup and one-shot completion | `text(claude(...))` |
-| [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashSimpleIn()`, `specsOf()`, `answering()`, `run()` |
+| [2. Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) | Executing `bash` in a flat loop | `bashSimpleIn()`, `specsOf()`, `answerWith()`, `run()` |
 | [3. Disk-Backed History](/patterns/freehand/disk-history) | Strict disk persistence per step | `readNaive()`, `writeNaive()`, self-editing for free |
 | [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseHistory()`, `validateHistory()`, `params()`, `checkToolPairs()`, `revert()` |
 | [5. Hardening the Transcript](/patterns/freehand/hardening) | Production transcript edge cases | In-flight `reply`, `stripForDisc()`, atomic `write()`, `end === "pause" \| "length"`, `isRevertable()` |
