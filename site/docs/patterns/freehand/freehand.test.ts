@@ -40,7 +40,6 @@ import {
 import {
   editableSystem,
   freehandSystem,
-  isContextWindowExceeded,
   isHttp400,
   isRevertable,
   parseHistory,
@@ -513,8 +512,7 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   assert.equal(isRevertable(new TypeError("bad shape")), true);
   assert.equal(isRevertable({ status: 500, message: "overloaded" }), false);
 
-  // Verify end === "length" continues via user("Continue.") (no trailing assistant prefill),
-  // handles thinking-only cutoffs without empty turns, and answers cut-off tool calls without running them.
+  // Verify end === "length" stops cleanly without injecting synthetic continuation turns.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
@@ -522,20 +520,10 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
     const answer = answerWith(tools);
 
     let hits = 0;
-    const truncatedText: Provider<AnyMessage, Part> = async function* ({ messages }) {
+    const truncatedText: Provider<AnyMessage, Part> = async function* () {
       hits++;
-      if (hits === 1) {
-        yield textPart("First half. ");
-        yield { type: "end", reason: "length" } satisfies End;
-        return;
-      }
-      // Must NOT send trailing assistant prefill on length cutoff.
-      const last = messages.at(-1);
-      const part0 = last?.content[0];
-      assert.equal(last?.from, "user");
-      assert.equal(part0 && isText(part0) ? part0.text : "", "Continue.");
-      yield textPart("Second half.");
-      yield { type: "end", reason: "stop" } satisfies End;
+      yield textPart("Partial output before max_tokens.");
+      yield { type: "end", reason: "length" } satisfies End;
     };
 
     const output = await runStep5({
@@ -544,15 +532,14 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
       specs,
       answer,
       file,
-      prompt: "Continue after length cutoff.",
+      prompt: "Stop cleanly on length cutoff.",
     });
 
-    assert.equal(hits, 2);
-    assert.equal(output, "First half. Second half.");
+    assert.equal(hits, 1);
+    assert.equal(output, "Partial output before max_tokens.");
   });
 
-  // Verify signed thinking blocks survive unedited tool turns in memory while staying stripped on disk,
-  // and thinking-only length cutoffs never write empty content: [] turns to disk.
+  // Verify signed thinking blocks survive unedited tool turns in memory while staying stripped on disk.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
@@ -568,20 +555,6 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
     const thinkingModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
       hits++;
       if (hits === 1) {
-        // Cutoff during thinking only.
-        yield { type: "reasoning", text: "plan" };
-        yield thinkingBlock;
-        yield { type: "end", reason: "length" } satisfies End;
-        return;
-      }
-      if (hits === 2) {
-        assert.equal(messages.at(-1)?.from, "user");
-        // Disk must not contain an empty model turn.
-        const onDisk = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
-        assert.equal(
-          onDisk.some((m) => m.from === "model" && m.content.length === 0),
-          false,
-        );
         yield thinkingBlock;
         yield calls("t1", "bash", { command: "echo ok" });
         yield { type: "end", reason: "stop" } satisfies End;
@@ -613,45 +586,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
       prompt: "Think then run bash.",
     });
 
-    assert.equal(hits, 3);
-    assert.equal(output, "Thinking preserved.");
-  });
-
-  await withTempDir(async (dir) => {
-    const file = join(dir, "transcript.json");
-    let executed = false;
-    const tools = [bashSimpleIn(dir)];
-    const specs = tools.map((t) => t.spec);
-    const answer = async () => {
-      executed = true;
-      return undefined;
-    };
-
-    let hits = 0;
-    const truncatedCall: Provider<AnyMessage, Part> = async function* ({ messages }) {
-      hits++;
-      if (hits === 1) {
-        yield calls("cut1", "bash", { command: "echo should-not-run" });
-        yield { type: "end", reason: "length" } satisfies End;
-        return;
-      }
-      const outputs = toldSince(messages);
-      yield textPart(`Notified: ${outputs[0]}`);
-      yield { type: "end", reason: "stop" } satisfies End;
-    };
-
-    const output = await runStep5({
-      model: truncatedCall,
-      system: freehandSystem(file),
-      specs,
-      answer,
-      file,
-      prompt: "Cut off mid-tool-call.",
-    });
-
-    assert.equal(executed, false);
     assert.equal(hits, 2);
-    assert.match(output, /turn reached max_tokens; command was not run/);
+    assert.equal(output, "Thinking preserved.");
   });
 
   // Verify deleting transcript.json during bash reverts locally on the first try (no extra 400 hit).
@@ -923,7 +859,7 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
   });
 });
 
-test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and context-window overflow fails loudly", async () => {
+test("Chapter 5 & 7: mid-loop compaction preserves native blocks across tool turns", async () => {
   const thinking1: NativePart = {
     type: "native",
     provider: "anthropic",
@@ -1035,51 +971,7 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
       assert.equal(hits, 3);
       assert.equal(output, "Compacted with thinking intact.");
     });
-
-    // Context-window overflow stops loudly instead of appending "Continue.".
-    await withTempDir(async (dir) => {
-      const file = join(dir, "overflow.json");
-      const tools = [bashSimpleIn(dir)];
-      const specs = tools.map((t) => t.spec);
-      const answer = answerWith(tools);
-
-      let hits = 0;
-      const overflowing: Provider<AnyMessage, Part> = async function* () {
-        hits++;
-        yield textPart("Partial output before window limit.");
-        yield {
-          type: "end",
-          reason: "length",
-          details: { anthropic: { stop_reason: "model_context_window_exceeded" } },
-        } satisfies End;
-      };
-
-      await assert.rejects(
-        () =>
-          runHarness({
-            model: overflowing,
-            system: freehandSystem(file),
-            specs,
-            answer,
-            file,
-            prompt: "Overflow the context window.",
-          }),
-        /model context window exceeded/,
-        label,
-      );
-      assert.equal(hits, 1, `${label}: must not loop into Continue.`);
-    });
   }
-
-  assert.equal(
-    isContextWindowExceeded({
-      from: "model",
-      content: [textPart("x")],
-      end: "length",
-      details: { anthropic: { stop_reason: "max_tokens" } },
-    }),
-    false,
-  );
 });
 
 test("Incremental walkthrough chapters 1–7 each typecheck independently", async () => {
@@ -1193,6 +1085,7 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "naive-io"),
       extractRegion("transcript.ts", "parse-history"),
       extractRegion("transcript.ts", "strip-for-disc"),
+      extractRegion("transcript.ts", "restore-native"),
       extractRegion("transcript.ts", "is-http-400"),
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),
@@ -1210,6 +1103,7 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "naive-io"),
       extractRegion("transcript.ts", "parse-history"),
       extractRegion("transcript.ts", "strip-for-disc"),
+      extractRegion("transcript.ts", "restore-native"),
       extractRegion("transcript.ts", "is-http-400"),
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),

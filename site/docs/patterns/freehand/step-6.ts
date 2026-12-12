@@ -3,7 +3,7 @@
 // #region run
 import {
   collect,
-  isToolCall,
+  isText,
   pendingToolCalls,
   textPart,
   toolFailure,
@@ -17,11 +17,7 @@ import {
 } from "@ai-patterns/conversation";
 import type { Answer } from "@ai-patterns/agent-loop";
 import {
-  CONTINUE_PROMPT,
-  finalAnswer,
-  isContextWindowExceeded,
   isRevertable,
-  keepSendable,
   read,
   restoreNative,
   revert,
@@ -85,15 +81,9 @@ export async function run({
     }
 
     const tail = reply.at(-1);
-    if (isContextWindowExceeded(tail)) {
-      history = [...history, ...reply];
-      write(file, history);
-      throw new Error("model context window exceeded");
-    }
     const paused = tail?.from === "model" && tail.end === "pause";
-    const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused && !truncated) {
+    if (calls.length === 0 && !paused) {
       history = [...history, ...reply];
       write(file, history);
       break;
@@ -101,34 +91,8 @@ export async function run({
 
     checkBudget?.();
 
-    if (paused || truncated) {
-      const cut = truncated
-        ? reply.flatMap((m) =>
-            m.from === "model" ? m.content.filter(isToolCall) : [],
-          )
-        : [];
-      history =
-        cut.length > 0
-          ? [
-              ...history,
-              ...reply,
-              {
-                from: "tool",
-                content: cut.map((c) =>
-                  toolFailure(
-                    c,
-                    new Error("turn reached max_tokens; command was not run"),
-                  ),
-                ),
-              },
-            ]
-          : truncated
-            ? [
-                ...history,
-                ...keepSendable(reply),
-                user(textPart(CONTINUE_PROMPT)),
-              ]
-            : [...history, ...keepSendable(reply)];
+    if (paused) {
+      history = [...history, ...reply];
       write(file, history);
       continue;
     }
@@ -166,6 +130,12 @@ export async function run({
     }
   }
 
-  return finalAnswer(history);
+  const answerTurns = history.slice(
+    history.findLastIndex((m) => m.from !== "model") + 1,
+  );
+  return answerTurns
+    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
+    .map((p) => p.text)
+    .join("");
 }
 // #endregion run

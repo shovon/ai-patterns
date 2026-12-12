@@ -12,7 +12,6 @@ import { dirname } from "node:path";
 import {
   isNative,
   isReasoning,
-  isText,
   isToolCall,
   parseMessages,
   textPart,
@@ -112,55 +111,15 @@ export const stripForDisc = (
     return content.length > 0 ? [{ ...rest, content }] : [];
   });
 
-export const CONTINUE_PROMPT = "Continue.";
-
-export const keepSendable = (
-  messages: readonly AnyMessage[],
-): AnyMessage[] =>
-  messages.filter(
-    (m) =>
-      m.from !== "model" ||
-      m.content.some((p) => p.type !== "reasoning" && p.type !== "tool_input"),
-  );
-
-export const finalAnswer = (history: readonly AnyMessage[]): string => {
-  if (history.at(-1)?.from !== "model") return "";
-  let start = history.length - 1;
-  while (start > 0) {
-    const prev = history[start - 1];
-    const prior = history[start - 2];
-    if (prev?.from === "model" && prev.end === "pause") {
-      start--;
-    } else if (
-      prev?.from === "user" &&
-      prev.content.length === 1 &&
-      isText(prev.content[0]!) &&
-      prev.content[0]!.text === CONTINUE_PROMPT &&
-      prior?.from === "model" &&
-      prior.end === "length"
-    ) {
-      start -= 2;
-    } else {
-      break;
-    }
-  }
-  return history
-    .slice(start)
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+export const write = (file: string, messages: readonly AnyMessage[]) => {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2));
+  renameSync(tmp, file);
 };
+// #endregion strip-for-disc
 
-export const isContextWindowExceeded = (
-  msg: AnyMessage | undefined,
-): boolean => {
-  if (msg?.from !== "model" || msg.end !== "length") return false;
-  const anthropic = msg.details?.anthropic as
-    | { stop_reason?: string }
-    | undefined;
-  return anthropic?.stop_reason === "model_context_window_exceeded";
-};
-
+// #region restore-native
 const callKey = (m: AnyMessage): string =>
   m.from === "model"
     ? m.content
@@ -208,14 +167,7 @@ export const restoreNative = (
     return { ...m, content: [...natives, ...m.content] };
   });
 };
-
-export const write = (file: string, messages: readonly AnyMessage[]) => {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2));
-  renameSync(tmp, file);
-};
-// #endregion strip-for-disc
+// #endregion restore-native
 
 // #region is-http-400
 export const isHttp400 = (err: unknown): boolean => {
