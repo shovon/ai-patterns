@@ -1,0 +1,36 @@
+# @ai-patterns/endpoint-chat-completions
+
+## 0.1.0
+
+### Minor Changes
+
+- 99b7bd4: Add `@ai-patterns/endpoint-openai` and `@ai-patterns/endpoint-chat-completions`: expose any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as stateless Web Fetch handlers (`(request: Request) => Promise<Response>`) with zero runtime dependencies beyond `@ai-patterns/conversation`:
+  
+  - **`@ai-patterns/endpoint-openai`** (`/v1/responses`): exports `openaiEndpoint`, `decode`, `encodeResponse`, `encodeEvents`, `sse`, and `OpenAIEndpointError`.
+  - **`@ai-patterns/endpoint-chat-completions`** (`/v1/chat/completions`): exports `chatCompletionsEndpoint`, `decode`, `encodeCompletion`, `encodeChunks`, `sse`, and `ChatCompletionsEndpointError`.
+
+### Patch Changes
+
+- Updated dependencies [5d773f0]
+- Updated dependencies [bf60ed9]
+- Updated dependencies [a351f9d]
+- Updated dependencies [d1e5762]
+- Updated dependencies [85da5bb]
+- Updated dependencies [ee1d561]
+- Updated dependencies [d5a58b1]
+- Updated dependencies [987f301]
+- Updated dependencies [cfa3496]
+- Updated dependencies [ecda1d8]
+- Updated dependencies [58cbded]
+- Updated dependencies [a5c95d8]
+- Updated dependencies [0f212ae]
+- Updated dependencies [3593cdc]
+- Updated dependencies [d52ba10]
+- Updated dependencies [964d22f]
+- Updated dependencies [acb1f88]
+- Updated dependencies [230df6c]
+- Updated dependencies [6c7f01b]
+- Updated dependencies [885b12d]
+- Updated dependencies [e3571d3]
+- Updated dependencies [7b48993]
+  - @ai-patterns/conversation@0.3.0

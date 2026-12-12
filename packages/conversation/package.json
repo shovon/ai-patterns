@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/conversation",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Plain values and functions for talking to a model: parts, messages, one provider port, and the pieces of a tool loop.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
