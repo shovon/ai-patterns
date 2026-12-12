@@ -1,10 +1,8 @@
-// A second provider for when the first cannot answer. There are two cases,
-// and they are not written the same way: a provider that fails throws, and
-// one that declines ends its turn with `refusal`.
+// Automatic failover to a second provider when the first fails before yielding.
 //
-// Each is a function from two providers to one, over
-// `@ai-patterns/conversation`'s types alone, and nothing is kept between
-// calls. The site's page "A fallback" shows both, for a reader to copy and
+// `fallback` is a function from two providers to one over
+// `@ai-patterns/conversation`'s types alone, and keeps no state between calls.
+// The site's page "Fallbacks" shows this function for a reader to copy and
 // change.
 
 // #region fallback
@@ -41,5 +39,3 @@ export const fallback =
     }
   };
 // #endregion fallback
-
-export { unlessRefused } from "./unless-refused.ts";

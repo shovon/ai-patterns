@@ -11,7 +11,7 @@ Draw a hard boundary between expected outcomes returned as values and unrecovera
 | Failure Kind | Representation | Who Handles It | Examples |
 |---|---|---|---|
 | **Expected domain / tool failure** | Plain value (`ToolResult` with `error: true`) | The model on the next turn | `toolFailure(call, error)`, missing file, non-zero command exit, invalid tool arguments |
-| **Non-normal turn ending** | Plain value (`End.reason`) | Caller or combinator (`unlessRefused`, continuation loop) | `reason: "refusal"`, `reason: "length"`, `reason: "pause"` |
+| **Non-normal turn ending** | Plain value (`End.reason`) | Caller or continuation loop | `reason: "refusal"`, `reason: "length"`, `reason: "pause"` |
 | **Stream lifecycle outcome** | Discriminated union (`Seen`) | Observer callback (`traced`) | `{ type: "finished" }`, `{ type: "failed", error }`, `{ type: "left" }` |
 | **Cancellation** | Thrown exception (`AbortError`) | Outer caller | `signal?.throwIfAborted()` |
 | **Programmer / schema bug** | Thrown exception (`SchemaError`) | Developer / crash reporting | Unsupported JSON Schema keyword detected by `isSchemaError(error)` |
@@ -32,7 +32,7 @@ Because `End.reason` and `Seen` are plain discriminated unions rather than excep
 
 <<< ./errors-as-values.test.ts#tagged-outcomes
 
-This is why `fallback()` and `unlessRefused()` are separate combinators: transport errors throw before streaming starts, whereas refusals arrive as a valid `End` value with `reason === "refusal"`.
+This is why `fallback()` only catches thrown pre-stream failures: transport errors throw before streaming starts, whereas refusals arrive as a valid `End` value (`reason === "refusal"`) that callers inspect explicitly at the turn boundary.
 
 ## Parse, Don't Validate at System Boundaries
 
@@ -47,7 +47,7 @@ When `parseHistory()` returns `{ ok: false, reason }`, the imperative shell can 
 ## Related Recipes
 
 - [`@ai-patterns/agent` Reference](/packages/agent) — Exact rules for `answerWith()`, `parse()`, `isSchemaError()`, and `toolFailure()`.
-- [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — Handling thrown pre-stream failures (`fallback`) vs. `reason: "refusal"` values (`unlessRefused`).
+- [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — Handling thrown pre-stream failures (`fallback`) vs. inspecting `reason: "refusal"` values at the call site.
 - [Tracing Providers](/patterns/tracing) — Observing the `Seen` discriminated union (`asked`, `chunk`, `finished`, `failed`, `left`).
 - [Structured Outputs & Partial JSON](/guide/structured-outputs) — Parsing model responses against JSON Schema at the output boundary.
 - [Freehand Agent Harness: Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) — Parsing and validating model-edited `transcript.json` files at the `read()` boundary and feeding revert notices back to the model.

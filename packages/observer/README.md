@@ -1,6 +1,6 @@
 # @ai-patterns/observer
 
-Non-invasive provider tracing (`traced`) and sub-agent stream observation (`open`, `heard`, `inView`) for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Depends only on `@ai-patterns/conversation`.
+Non-invasive provider tracing (`traced`) for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Depends only on `@ai-patterns/conversation`.
 
 **Full documentation:** [shovon.github.io/ai-patterns/packages/observer](https://shovon.github.io/ai-patterns/packages/observer)
 

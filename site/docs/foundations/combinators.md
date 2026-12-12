@@ -24,7 +24,6 @@ Combinators stay **closed under composition**: every operator accepts `Provider`
 |---|---|---|---|
 | `looping(model, answer)` | 1 `Provider` + callback | Repeats turns until no local tool calls remain | [`@ai-patterns/agent`](/packages/agent) |
 | `fallback(first, second)` | 2 `Provider`s | Switches to `second` if `first` throws before yielding chunks | [`@ai-patterns/fallback`](/packages/fallback) |
-| `unlessRefused(first, second)` | 2 `Provider`s | Switches to `second` if `first` ends with `reason: "refusal"` | [`@ai-patterns/fallback`](/packages/fallback) |
 | `pipeline(first, second)` | 2 `Provider`s | Feeds `first`'s final text as a user message to `second` | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `routed(pick)` | Dynamic `Provider` | Selects a target `Provider` per request | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 
@@ -59,12 +58,12 @@ When writing a new combinator over `Provider`, preserve four invariants so calle
 | Rule | Why It Matters |
 |---|---|
 | **Always forward `request.signal`** | Aborting the outer stream or breaking out of `for await` must cancel inner requests (as `fastest()` does with `AbortSignal.any()`). |
-| **Document buffering vs. streaming** | Combinators that inspect a terminal `End` chunk (`unlessRefused`, `fastest`, `fanOut`) must buffer inner turns before yielding, trading first-token latency for rollback or comparison. |
+| **Document buffering vs. streaming** | Combinators that inspect a completed turn (`fastest`, `fanOut`) must buffer inner turns before yielding, trading first-token latency for rollback or comparison. |
 | **Document request-field policy** | State explicitly whether `request.system`, `request.tools`, `request.shape`, and `request.settings` are forwarded unchanged (`fallback`, `routed`) or isolated between stages (`pipeline`, `fanOut`). |
 | **Stay stateless across calls** | Never store conversation history in closure variables inside a combinator; derive every decision from the incoming `Request`. |
 
 ## Related Recipes
 
 - [Pipelines & Routers](/patterns/pipelines-and-routers) — `pipeline()`, `reduce()`, rule-based routing, and model-based routing.
-- [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — `fallback()`, `unlessRefused()`, and cross-vendor history cleanup.
+- [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — `fallback()`, call-site refusal handling, and cross-vendor history cleanup.
 - [Custom Agent Loop](/patterns/agent-loop) — `looping()` as a unary combinator from `Provider` to `Provider`.

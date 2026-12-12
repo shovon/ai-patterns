@@ -7,11 +7,13 @@ import {
   textPart,
   user,
   type AnyMessage,
+  type End,
   type Output,
+  type Part,
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import { agent, tool, type Tool } from "@ai-patterns/agent";
-import { heard, inView, isWork, open, type Work } from "@ai-patterns/observer";
+import { traced } from "@ai-patterns/observer";
 import {
   calls,
   lastAsked,
@@ -96,16 +98,21 @@ assert.equal(answer, "It is Paris.");
 // #endregion app-factory
 
 // #region capability-passing
-// `open` receives a `say` capability only when a caller asks to hear via `inView`.
-const lead = open((say) => {
+type SubAgentEvent = { by: string; chunk: Part | End };
+
+// Accept an optional sink capability when building the lead; omit it for normal runs.
+const leadWith = (onSubAgent?: (event: SubAgentEvent) => void) => {
   const specialistDef = researcherIn({ "the capital of Peru": "Lima" });
-  const specialist = agent(
+  const baseSpecialist = agent(
     researcherModel,
     specialistDef.system,
     specialistDef.tools,
   );
-  // `heard` forwards every chunk from the specialist into `say` without changing its return value.
-  const watchedSpecialist = heard(() => "specialist", specialist, say);
+  const specialist = onSubAgent
+    ? traced(baseSpecialist, (seen) => {
+        if (seen.type === "chunk") onSubAgent({ by: "specialist", chunk: seen.chunk });
+      })
+    : baseSpecialist;
 
   const delegate = tool(
     {
@@ -120,7 +127,7 @@ const lead = open((say) => {
     async ({ question }, signal) => [
       textPart(
         await text(
-          watchedSpecialist({ messages: [user(textPart(question))], signal }),
+          specialist({ messages: [user(textPart(question))], signal }),
         ),
       ),
     ],
@@ -134,18 +141,19 @@ const lead = open((say) => {
   });
 
   return agent(leadModel, [textPart("You coordinate specialists.")], [delegate]);
-});
+};
 
 const question = { messages: [user(textPart("What is the capital of Peru?"))] };
 
-// Normal caller: sees only the lead's stream; `say` is a no-op.
-assert.equal(await text(lead(question)), "Lead confirmed: It is Lima.");
+// Normal caller: wires no observer; reads the lead's stream directly.
+assert.equal(await text(leadWith()(question)), "Lead confirmed: It is Lima.");
 
-// Observing caller: `inView` injects `hear` and surfaces nested `Work` chunks inline.
-const workEvents: Work[] = [];
-for await (const chunk of inView(lead)(question)) {
-  if (isWork(chunk)) workEvents.push(chunk);
-}
-assert.ok(workEvents.length > 0);
-assert.ok(workEvents.every((event) => event.by === "specialist"));
+// Observing caller: supplies a per-request sink while the lead's stream stays pure.
+const events: SubAgentEvent[] = [];
+assert.equal(
+  await text(leadWith((event) => events.push(event))(question)),
+  "Lead confirmed: It is Lima.",
+);
+assert.ok(events.length > 0);
+assert.ok(events.every((event) => event.by === "specialist"));
 // #endregion capability-passing

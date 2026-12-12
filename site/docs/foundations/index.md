@@ -27,6 +27,6 @@ Four pragmatic biases run through all six pages:
 ## Relationship to Patterns & Idioms
 
 - **Functional Foundations** (this section) explains the *general JavaScript/TypeScript programming patterns*—what class or options-bag pattern each replaces, how composition order and boundaries work, and where the trade-offs sit.
-- **[Patterns & Idioms](/patterns/)** provides the *concrete, copy-pasteable `ai-patterns` recipes* (`looping`, `fallback`, `traced`, `inView`, sub-agents, routers, and pipelines) built on these foundations.
+- **[Patterns & Idioms](/patterns/)** provides the *concrete, copy-pasteable `ai-patterns` recipes* (`looping`, `fallback`, `traced`, sub-agents, routers, and pipelines) built on these foundations.
 
 All `ai-patterns` code examples in this section run deterministically without API keys using [`standIn()`](/patterns/#test-stand-ins-standin) and are verified by the documentation test suite.

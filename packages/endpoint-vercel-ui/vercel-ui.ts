@@ -136,11 +136,6 @@ export type EncodeOptions = {
    * chunks. Defaults to `false`.
    */
   includeNative?: boolean;
-  /**
-   * Emit `@ai-patterns/observer` `Work` parts (`{ type: "work", by, part }`) as
-   * `{ type: "data-work", data: { by, part } }` chunks. Defaults to `true`.
-   */
-  includeWork?: boolean;
   /** Optional escape hatch to map any part (including custom part types) into UIMessageChunk(s). */
   mapPart?: (part: Part) => UIMessageChunk | readonly UIMessageChunk[] | undefined;
 };
@@ -570,13 +565,6 @@ const toolErrorText = (result: ToolResult): string => {
   return joined !== "" ? joined : "Tool execution failed";
 };
 
-const isWorkPart = (part: Part): part is Part & { type: "work"; by: string; part: Part } =>
-  part.type === "work" &&
-  "by" in part &&
-  typeof part.by === "string" &&
-  "part" in part &&
-  isRecord(part.part);
-
 /**
  * Translates any `@ai-patterns/conversation` stream (single-turn `Provider` or
  * multi-turn `@ai-patterns/agent`) into Vercel AI SDK UI Message Stream v1
@@ -594,7 +582,6 @@ export const encodeChunks = async function* <Out extends Part>(
   const makeMessageId = options.messageId ?? defaultMessageId;
   const formatToolOutput = options.formatToolOutput ?? defaultToolOutput;
   const includeNative = options.includeNative ?? false;
-  const includeWork = options.includeWork ?? true;
 
   let started = false;
   let stepOpen = false;
@@ -795,15 +782,6 @@ export const encodeChunks = async function* <Out extends Part>(
         type: "file",
         mediaType: filePart.mediaType,
         url: filePartToUrl(filePart),
-      };
-      continue;
-    }
-
-    if (includeWork && isWorkPart(chunk)) {
-      yield* ensureStepOpen();
-      yield {
-        type: "data-work",
-        data: { by: chunk.by, part: chunk.part },
       };
       continue;
     }

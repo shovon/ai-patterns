@@ -1,6 +1,6 @@
 # @ai-patterns/fallback
 
-Automatic provider failover on thrown errors (`fallback`) and model refusals (`unlessRefused`) for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Depends only on `@ai-patterns/conversation`.
+Automatic provider failover on thrown errors (`fallback`) for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Depends only on `@ai-patterns/conversation`.
 
 **Full documentation:** [shovon.github.io/ai-patterns/packages/fallback](https://shovon.github.io/ai-patterns/packages/fallback)
 
@@ -25,5 +25,5 @@ const answer = await text(
 
 ## Documentation
 
-- [API reference, refusal failover, multi-vendor fallbacks, and invariants](https://shovon.github.io/ai-patterns/packages/fallback)
+- [API reference, multi-vendor fallbacks, and invariants](https://shovon.github.io/ai-patterns/packages/fallback)
 - [Fallbacks & multi-vendor routing pattern](https://shovon.github.io/ai-patterns/patterns/fallbacks)
