@@ -229,53 +229,6 @@ export const stripForDisc = (
     return content.length > 0 ? [{ ...rest, content }] : [];
   });
 
-export const CONTINUE_PROMPT = "Continue.";
-
-const keepSendable = (messages: readonly AnyMessage[]): AnyMessage[] =>
-  messages.filter(
-    (m) =>
-      m.from !== "model" ||
-      m.content.some((p) => p.type !== "reasoning" && p.type !== "tool_input"),
-  );
-
-export const finalAnswer = (history: readonly AnyMessage[]): string => {
-  if (history.at(-1)?.from !== "model") return "";
-  let start = history.length - 1;
-  while (start > 0) {
-    const prev = history[start - 1];
-    const prior = history[start - 2];
-    if (prev?.from === "model" && prev.end === "pause") {
-      start--;
-    } else if (
-      prev?.from === "user" &&
-      prev.content.length === 1 &&
-      isText(prev.content[0]!) &&
-      prev.content[0]!.text === CONTINUE_PROMPT &&
-      prior?.from === "model" &&
-      prior.end === "length"
-    ) {
-      start -= 2;
-    } else {
-      break;
-    }
-  }
-  return history
-    .slice(start)
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
-};
-
-export const isContextWindowExceeded = (
-  msg: AnyMessage | undefined,
-): boolean => {
-  if (msg?.from !== "model" || msg.end !== "length") return false;
-  const anthropic = msg.details?.anthropic as
-    | { stop_reason?: string }
-    | undefined;
-  return anthropic?.stop_reason === "model_context_window_exceeded";
-};
-
 const callKey = (m: AnyMessage): string =>
   m.from === "model"
     ? m.content
@@ -438,15 +391,9 @@ export async function run({
     }
 
     const tail = reply.at(-1);
-    if (isContextWindowExceeded(tail)) {
-      history = [...history, ...reply];
-      write(file, history);
-      throw new Error("model context window exceeded");
-    }
     const paused = tail?.from === "model" && tail.end === "pause";
-    const truncated = tail?.from === "model" && tail.end === "length";
     const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused && !truncated) {
+    if (calls.length === 0 && !paused) {
       history = [...history, ...reply];
       write(file, history);
       break;
@@ -454,34 +401,8 @@ export async function run({
 
     checkBudget?.();
 
-    if (paused || truncated) {
-      const cut = truncated
-        ? reply.flatMap((m) =>
-            m.from === "model" ? m.content.filter(isToolCall) : [],
-          )
-        : [];
-      history =
-        cut.length > 0
-          ? [
-              ...history,
-              ...reply,
-              {
-                from: "tool",
-                content: cut.map((c) =>
-                  toolFailure(
-                    c,
-                    new Error("turn reached max_tokens; command was not run"),
-                  ),
-                ),
-              },
-            ]
-          : truncated
-            ? [
-                ...history,
-                ...keepSendable(reply),
-                user(textPart(CONTINUE_PROMPT)),
-              ]
-            : [...history, ...keepSendable(reply)];
+    if (paused) {
+      history = [...history, ...reply];
       write(file, history);
       continue;
     }
@@ -517,7 +438,13 @@ export async function run({
     }
   }
 
-  return finalAnswer(history);
+  const answerTurns = history.slice(
+    history.findLastIndex((m) => m.from !== "model") + 1,
+  );
+  return answerTurns
+    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
+    .map((p) => p.text)
+    .join("");
 }
 
 if (import.meta.main) {
