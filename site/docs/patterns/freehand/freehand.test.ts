@@ -45,7 +45,7 @@ import {
   isRevertable,
   parseHistory,
   read,
-  restoreThinking,
+  restoreNative,
   stripForDisc,
   write,
 } from "./transcript.ts";
@@ -335,6 +335,12 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_
     provider: "gemini",
     value: { type: "thought", text: "..." },
   };
+  // Future/unknown vendor native part with no `.type` field at all
+  const futureOpaque: NativePart = {
+    type: "native",
+    provider: "acme",
+    value: { opaque: "cot_state_v9" },
+  };
   const callWithDetails = {
     ...calls("c1", "bash", { command: "pwd" }),
     details: { anthropic: { toolset_name: "computer" } },
@@ -348,6 +354,7 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_
         anthropicThinking,
         openaiReasoning,
         geminiThought,
+        futureOpaque,
         callWithDetails,
         textPart("Final answer."),
       ],
@@ -928,7 +935,14 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
     value: { type: "thinking", thinking: "step 2", signature: "sig_2" },
   };
 
-  // Unit check: restoreThinking only re-attaches native thinking after the last user turn.
+  // Unit check: restoreNative only re-attaches native state after the last user turn,
+  // handles arbitrary unknown-vendor NativeParts (with no `.type` field), and preserves
+  // exact part order on unedited turns.
+  const futureNative: NativePart = {
+    type: "native",
+    provider: "acme",
+    value: { opaque: "encrypted_cot" },
+  };
   const preUserModel: AnyMessage = {
     from: "model",
     content: [thinking1, calls("old", "bash", { command: "ls" })],
@@ -936,7 +950,11 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
   };
   const postUserModel: AnyMessage = {
     from: "model",
-    content: [thinking2, calls("cur", "bash", { command: "pwd" })],
+    content: [
+      textPart("Step A."),
+      futureNative,
+      calls("cur", "bash", { command: "pwd" }),
+    ],
     end: "stop",
   };
   const live: AnyMessage[] = [
@@ -948,13 +966,14 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
     { from: "tool", content: [{ type: "tool_result", id: "cur", content: [textPart("big")] }] },
   ];
   const compacted = stripForDisc(live);
-  const restored = restoreThinking(compacted, live);
+  const restored = restoreNative(compacted, live);
   assert.equal(
     restored[1]!.content.some((p) => p.type === "native"),
     false,
     "turns before the last user message remain stripped",
   );
-  assert.deepEqual(restored[4]!.content[0], thinking2);
+  // Unedited post-last-user turn is restored verbatim, preserving exact interleaved order.
+  assert.deepEqual(restored[4]!.content, postUserModel.content);
 
   // End-to-end check on both step-5 and main.ts: compacting a tool result mid-loop
   // adopts the edit AND keeps the active chain's signed thinking blocks intact.

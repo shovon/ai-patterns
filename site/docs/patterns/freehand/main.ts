@@ -15,6 +15,8 @@ import { dirname, resolve } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import {
   collect,
+  isNative,
+  isReasoning,
   isText,
   isToolCall,
   parseMessages,
@@ -209,13 +211,6 @@ export const bashIn = (
     },
   );
 
-export const isThinking = (part: Part): boolean =>
-  part.type === "reasoning" ||
-  (part.type === "native" &&
-    /thinking$|^(reasoning|thought)$/.test(
-      String((part as { value?: { type?: string } }).value?.type ?? ""),
-    ));
-
 export const stripForDisc = (
   messages: readonly AnyMessage[],
 ): AnyMessage[] =>
@@ -223,7 +218,7 @@ export const stripForDisc = (
     if (m.from !== "model") return [m];
     const { details: _d, usage: _u, ...rest } = m;
     const content = m.content
-      .filter((p) => !isThinking(p))
+      .filter((p) => !isReasoning(p) && !isNative(p))
       .map((p) => {
         if (isToolCall(p) && "details" in p) {
           const { details: _td, ...partRest } = p as Record<string, unknown>;
@@ -289,18 +284,15 @@ const callKey = (m: AnyMessage): string =>
         .join("\0")
     : "";
 
-export const restoreThinking = (
+export const restoreNative = (
   edited: readonly AnyMessage[],
   live: readonly AnyMessage[],
 ): readonly AnyMessage[] => {
-  const byCall = new Map<string, readonly Part[]>();
+  const byCall = new Map<string, AnyMessage>();
   for (const m of live) {
-    if (m.from !== "model") continue;
-    const thinking = m.content.filter(
-      (p) => p.type === "native" && isThinking(p),
-    );
+    if (m.from !== "model" || !m.content.some(isNative)) continue;
     const key = callKey(m);
-    if (thinking.length > 0 && key) byCall.set(key, thinking);
+    if (key) byCall.set(key, m);
   }
   if (byCall.size === 0) return edited;
 
@@ -312,11 +304,16 @@ export const restoreThinking = (
     }
   }
   return edited.map((m, i) => {
-    if (i <= lastUser || m.from !== "model" || m.content.some(isThinking)) {
+    if (i <= lastUser || m.from !== "model" || m.content.some(isNative)) {
       return m;
     }
-    const thinking = byCall.get(callKey(m));
-    return thinking ? { ...m, content: [...thinking, ...m.content] } : m;
+    const orig = byCall.get(callKey(m));
+    if (!orig) return m;
+    if (JSON.stringify(stripForDisc([orig])) === JSON.stringify([m])) {
+      return orig;
+    }
+    const natives = orig.content.filter(isNative);
+    return { ...m, content: [...natives, ...m.content] };
   });
 };
 
@@ -504,7 +501,7 @@ export async function run({
       const edited = read(file, check, true);
       const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...(changed ? restoreThinking(edited, beforeLive) : beforeLive),
+        ...(changed ? restoreNative(edited, beforeLive) : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];
