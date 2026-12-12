@@ -15,7 +15,7 @@ Putting Chapters 1 through 6 together produces two small, copy-pasteable TypeScr
 Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed here?"`. Each run writes a fresh transcript under `./session/`; pass `FREEHAND_TRANSCRIPT=./session/<file>.json` to resume a previous session.
 
 > [!TIP]
-> **Enabling adaptive thinking:** `main.ts` leaves thinking off by default to keep quick runs cheap and fast, while `microsoft/FreeHand` defaults to high reasoning effort. To enable it, add `thinking: { type: "adaptive" }` and `output_config: { effort: "high" }` to `settings` in `main.ts` (`max_tokens: 64000`, `stripForDisc()`, `restoreThinking()`, `keepSendable()`, and HTTP `400` rollback are already wired for it; Anthropic includes thinking tokens in `usage.output`, so `meter.ts` prices them automatically).
+> **Enabling adaptive thinking:** `main.ts` leaves thinking off by default to keep quick runs cheap and fast, while `microsoft/FreeHand` defaults to high reasoning effort. To enable it, add `thinking: { type: "adaptive" }` and `output_config: { effort: "high" }` to `settings` in `main.ts` (`max_tokens: 64000`, `stripForDisc()`, `restoreNative()`, `keepSendable()`, and HTTP `400` rollback are already wired for it; Anthropic includes thinking tokens in `usage.output`, so `meter.ts` prices them automatically).
 
 ## Deployment & Isolation
 
@@ -33,6 +33,18 @@ If you do not own the loop—for example, a shared module hands you an `agentLoo
 - **Outer seam (`intoStore(agent, store)`):** Persists incoming messages and writes each yielded chunk (`append(store.read(), chunk)`) back to `store` before yielding onward.
 
 Outer-only wrapping without `fromStore` diverges mid-run because `agentLoop()` keeps sending its stale in-memory `messages` to `model`. Keep `intoStore` strictly at the outermost application boundary (never underneath stateless combinators such as `fallback()`), because it shifts `request.messages` from full history to new delta messages.
+
+## Going Beyond Freehand
+
+Chapters 1–7 stay faithful to the Freehand paper's three primitives (single `bash` tool, editable `transcript.json`, resource meter). Because every seam in `main.ts` is a plain `Provider`, `Tool`, or pure helper, extending the harness beyond the tutorial requires no rewrite of the loop:
+
+| Extension | What Changes | Reference |
+| --- | --- | --- |
+| **Swapping providers or model catalogs** | Replace the Anthropic block inside `if (import.meta.main)` with OpenAI (`@ai-patterns/provider-openai`), Gemini (`@ai-patterns/provider-gemini`), Ollama/OpenAI-compatible servers (`@ai-patterns/provider-chat-completions`), a catalog resolver, or `fallback()`. Only three values in `main.ts` are vendor-specific: `settings` (no `cache_control` outside Anthropic), `createMeter()` pricing rates, and the optional `validate` hook (`parseMessages()` already validates shared structure with zero vendor SDKs). | [Pluggable Model Catalogs](/patterns/model-catalog), [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
+| **Adding local or approval tools** | Add more `tool()` definitions to `tools` (`specs = tools.map((t) => t.spec)`, `answer = answerWith(tools)`), or pass a runnerless `ToolSpec` in `specs` so the loop pauses on pending calls for user approval before resuming. | [Pending Tool Calls](/guide/pending-tool-calls), [Middleware Around an Agent](/patterns/middleware) |
+| **Enabling vendor-hosted server tools** | Freehand omits hosted tools (`web_search`, server code execution) by design. If you add them on Anthropic/OpenAI/Gemini, note that `stripForDisc()` drops all `NativePart`s (so raw server-tool payloads are hidden from `transcript.json`, leaving text and `SourcePart` citations). `restoreNative()` restores unedited post-last-user turns verbatim (preserving interleaved part order); if the model edits visible text inside a turn containing interleaved server tools, prepend-restoration assumes native blocks precede text. | [Anthropic Tools](/providers/anthropic/tools-and-compatibility), [OpenAI Provider](/providers/openai/) |
+| **Observability & HTTP / UI frontends** | Wrap `model` with `traced()` from `@ai-patterns/observer` for structured logs or OpenTelemetry spans, or expose a per-task worker over HTTP with `@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`, `@ai-patterns/endpoint-openai`, or `@ai-patterns/endpoint-chat-completions`. | [Tracing Providers](/patterns/tracing), [Vercel AI SDK Endpoint](/endpoints/vercel-ui/) |
+| **Sub-agents & database storage** | Spawn isolated child Freehand runs on their own `transcript.json` inside a tool runner (observing them out-of-band with `traced()`), or back `read()`/`write()` with SQLite/Postgres while projecting an editable JSON snapshot for `bash`. | [Sub-Agents](/patterns/sub-agents), [Observing Sub-Agents](/patterns/observing-sub-agents) |
 
 ## Benchmarks & Related Reading
 

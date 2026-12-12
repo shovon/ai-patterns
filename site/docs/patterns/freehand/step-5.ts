@@ -24,7 +24,7 @@ import {
   isRevertable,
   keepSendable,
   read,
-  restoreThinking,
+  restoreNative,
   revert,
   validateHistory,
   write,
@@ -149,7 +149,7 @@ export async function run({
       const edited = read(file, check, true);
       const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const next: AnyMessage[] = [
-        ...(changed ? restoreThinking(edited, beforeLive) : beforeLive),
+        ...(changed ? restoreNative(edited, beforeLive) : beforeLive),
         ...reply,
         { from: "tool", content: results },
       ];

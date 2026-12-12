@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
+  isNative,
+  isReasoning,
   isText,
   isToolCall,
   parseMessages,
@@ -92,13 +94,6 @@ export const read = (
 // #endregion parse-history
 
 // #region strip-for-disc
-export const isThinking = (part: Part): boolean =>
-  part.type === "reasoning" ||
-  (part.type === "native" &&
-    /thinking$|^(reasoning|thought)$/.test(
-      String((part as { value?: { type?: string } }).value?.type ?? ""),
-    ));
-
 export const stripForDisc = (
   messages: readonly AnyMessage[],
 ): AnyMessage[] =>
@@ -106,7 +101,7 @@ export const stripForDisc = (
     if (m.from !== "model") return [m];
     const { details: _d, usage: _u, ...rest } = m;
     const content = m.content
-      .filter((p) => !isThinking(p))
+      .filter((p) => !isReasoning(p) && !isNative(p))
       .map((p) => {
         if (isToolCall(p) && "details" in p) {
           const { details: _td, ...partRest } = p as Record<string, unknown>;
@@ -175,22 +170,21 @@ const callKey = (m: AnyMessage): string =>
     : "";
 
 /**
- * Re-attaches signed native thinking blocks from `live` onto matching
- * post-last-user model turns in `edited`, so mid-loop compaction edits on disk
- * do not strip thinking signatures Anthropic requires in the active tool chain.
+ * Re-attaches opaque `NativePart` blocks (such as signed thinking/reasoning
+ * items) from `live` onto matching post-last-user model turns in `edited`, so
+ * mid-loop compaction edits on disk do not strip required vendor state in the
+ * active tool chain. Unedited turns are restored verbatim to preserve exact
+ * part ordering; edited turns have their native parts prepended.
  */
-export const restoreThinking = (
+export const restoreNative = (
   edited: readonly AnyMessage[],
   live: readonly AnyMessage[],
 ): readonly AnyMessage[] => {
-  const byCall = new Map<string, readonly Part[]>();
+  const byCall = new Map<string, AnyMessage>();
   for (const m of live) {
-    if (m.from !== "model") continue;
-    const thinking = m.content.filter(
-      (p) => p.type === "native" && isThinking(p),
-    );
+    if (m.from !== "model" || !m.content.some(isNative)) continue;
     const key = callKey(m);
-    if (thinking.length > 0 && key) byCall.set(key, thinking);
+    if (key) byCall.set(key, m);
   }
   if (byCall.size === 0) return edited;
 
@@ -202,11 +196,16 @@ export const restoreThinking = (
     }
   }
   return edited.map((m, i) => {
-    if (i <= lastUser || m.from !== "model" || m.content.some(isThinking)) {
+    if (i <= lastUser || m.from !== "model" || m.content.some(isNative)) {
       return m;
     }
-    const thinking = byCall.get(callKey(m));
-    return thinking ? { ...m, content: [...thinking, ...m.content] } : m;
+    const orig = byCall.get(callKey(m));
+    if (!orig) return m;
+    if (JSON.stringify(stripForDisc([orig])) === JSON.stringify([m])) {
+      return orig;
+    }
+    const natives = orig.content.filter(isNative);
+    return { ...m, content: [...natives, ...m.content] };
   });
 };
 
