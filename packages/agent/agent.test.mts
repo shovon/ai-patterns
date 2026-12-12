@@ -33,8 +33,6 @@ import {
   answerWith,
   joined,
   looping,
-  runnersOf,
-  specsOf,
   tool,
   type Answer,
 } from "./agent.ts";
@@ -347,16 +345,13 @@ test("`joined` is the same whichever pair is joined first, and what says nothing
 test("`agent` is `looping` over `answerWith`, with the request added to its own", async () => {
   const tools = [named("x"), named("y")] as const;
   const request = { messages: question, system: CALLER, tools: [outside] };
-  const byHand = looping(
-    calling([x, y]),
-    answerWith(specsOf(tools), runnersOf(tools)),
-  );
+  const byHand = looping(calling([x, y]), answerWith(tools));
   assert.deepEqual(
     await read(agent(calling([x, y]), INNER, tools), request),
     await read(byHand, {
       ...request,
       system: joined(INNER, CALLER),
-      tools: [...specsOf(tools), outside],
+      tools: [...tools.map((known) => known.spec), outside],
     }),
   );
 });
@@ -693,17 +688,14 @@ test("what a request repeats among its own tools is not looked at", async () => 
   assert.equal(sent(log[0]!).tools, "z, z");
 });
 
-// ── A tool taken apart ──────────────────────────────────────────────────────
+// ── Answering calls directly with `answerWith` ──────────────────────────────
 
-test("`specsOf` and `runnersOf` give back the two halves of each tool", async () => {
-  const tools = [named("x"), named("y", "why")] as const;
-  assert.deepEqual(
-    specsOf(tools).map((spec) => spec.name),
-    ["x", "y"],
-  );
-  const runners = runnersOf(tools) as Record<string, () => Promise<Parts>>;
-  assert.deepEqual(Object.keys(runners), ["x", "y"]);
-  assert.equal(textIn(await runners["y"]!()), "why");
+test("`answerWith` dispatches known tools and returns undefined for unknown ones", async () => {
+  const answer = answerWith([named("x"), named("y", "why")]);
+  const res = await answer(y);
+  assert.ok(res !== undefined && !res.error);
+  assert.equal(textIn(res.content), "why");
+  assert.equal(await answer(z), undefined);
 });
 
 // ── By the compiler: none of what follows is called ─────────────────────────

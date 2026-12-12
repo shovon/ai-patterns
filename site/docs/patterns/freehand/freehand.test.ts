@@ -26,7 +26,7 @@ import {
   type ReasoningPart,
 } from "@ai-patterns/conversation";
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
-import { answerWith, runnersOf, specsOf } from "@ai-patterns/agent";
+import { answerWith } from "@ai-patterns/agent";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
 import { bashSimpleIn } from "./bash-simple.ts";
 import { bashIn, cleanEnv, clipOutput } from "./bash.ts";
@@ -73,8 +73,8 @@ const withTempDir = async (fn: (dir: string) => Promise<void>) => {
 // #region test-ch2
 const checkStep2 = async (dir: string) => {
   const tools = [bashSimpleIn(dir)];
-  const specs = specsOf(tools);
-  const answer = answerWith(specs, runnersOf(tools));
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
 
   const fakeModel = standIn((messages) => {
     const outputs = toldSince(messages);
@@ -103,8 +103,8 @@ test("Chapter 3: naive disk persistence supports happy-path self-editing", async
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const seenCounts: number[] = [];
@@ -208,8 +208,8 @@ test("Chapter 4: parseHistory & checkToolPairs reject corrupt JSON, orphans, and
 const checkCorruptRevert = async (dir: string) => {
   const file = join(dir, "transcript.json");
   const tools = [bashSimpleIn(dir)];
-  const specs = specsOf(tools);
-  const answer = answerWith(specs, runnersOf(tools));
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
 
   const fakeModel = standIn((messages) => {
     const outputs = toldSince(messages);
@@ -239,8 +239,8 @@ test("Chapter 4: corrupt JSON and deleted trailing tool_call revert cleanly", as
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     const fakeModel = standIn((messages) => {
       const outputs = toldSince(messages);
@@ -267,8 +267,8 @@ test("Chapter 5: in-flight reply protection lets bash append a user message clea
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     const fakeModel = standIn((messages) => {
       const outputs = toldSince(messages);
@@ -375,8 +375,8 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_
 const checkHttp400Rollback = async (dir: string) => {
   const file = join(dir, "transcript.json");
   const tools = [bashSimpleIn(dir)];
-  const specs = specsOf(tools);
-  const answer = answerWith(specs, runnersOf(tools));
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
 
   let hits = 0;
   const fakeModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -422,8 +422,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const flaky: Provider<AnyMessage, Part> = async function* () {
@@ -454,8 +454,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const pausing: Provider<AnyMessage, Part> = async function* () {
@@ -496,8 +496,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const truncatedText: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -534,8 +534,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
     const thinkingBlock: NativePart = {
       type: "native",
       provider: "anthropic",
@@ -599,7 +599,7 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
     const file = join(dir, "transcript.json");
     let executed = false;
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
+    const specs = tools.map((t) => t.spec);
     const answer = async () => {
       executed = true;
       return undefined;
@@ -636,8 +636,8 @@ test("Chapter 5: HTTP 400 fallback rollback and end === 'pause' continuation", a
   await withTempDir(async (dir) => {
     const file = join(dir, "session", "transcript.json");
     const tools = [bashSimpleIn(dir)];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const deleting: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -697,8 +697,8 @@ test("Chapter 6: pure addUsage, paired createMeter decorators, bashIn errors, an
     const file = join(dir, "transcript.json");
     const meter = createMeter(price);
     const tools = [meter.wrap(bashIn(dir))];
-    const specs = specsOf(tools);
-    const answer = answerWith(specs, runnersOf(tools));
+    const specs = tools.map((t) => t.spec);
+    const answer = answerWith(tools);
 
     let hits = 0;
     const baseModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -742,8 +742,8 @@ test("Chapter 6: pure addUsage, paired createMeter decorators, bashIn errors, an
     // Budget guardrail stops runaway tool loops cleanly.
     const cappedMeter = createMeter(price);
     const cappedTools = [cappedMeter.wrap(bashIn(dir))];
-    const cappedSpecs = specsOf(cappedTools);
-    const cappedAnswer = answerWith(cappedSpecs, runnersOf(cappedTools));
+    const cappedSpecs = cappedTools.map((t) => t.spec);
+    const cappedAnswer = answerWith(cappedTools);
     const loopingModel: Provider<AnyMessage, Part> = async function* () {
       yield calls("loop", "bash", { command: "echo again" });
       yield { type: "end", reason: "stop", usage: { input: 1_000, output: 100 } };
@@ -841,8 +841,8 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
       const mainFile = join(dir, "main-session", "transcript.json");
       const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
       const tools = [meter.wrap(mainBashIn(dir))];
-      const specs = specsOf(tools);
-      const answer = answerWith(specs, runnersOf(tools));
+      const specs = tools.map((t) => t.spec);
+      const answer = answerWith(tools);
       const validate = (req: {
         system: readonly import("@ai-patterns/conversation").TextPart[];
         messages: readonly AnyMessage[];
@@ -950,8 +950,8 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
     await withTempDir(async (dir) => {
       const file = join(dir, "transcript.json");
       const tools = [bashSimpleIn(dir)];
-      const specs = specsOf(tools);
-      const answer = answerWith(specs, runnersOf(tools));
+      const specs = tools.map((t) => t.spec);
+      const answer = answerWith(tools);
 
       let hits = 0;
       const model: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -1006,8 +1006,8 @@ test("Chapter 5 & 7: mid-loop compaction preserves signed thinking blocks and co
     await withTempDir(async (dir) => {
       const file = join(dir, "overflow.json");
       const tools = [bashSimpleIn(dir)];
-      const specs = specsOf(tools);
-      const answer = answerWith(specs, runnersOf(tools));
+      const specs = tools.map((t) => t.spec);
+      const answer = answerWith(tools);
 
       let hits = 0;
       const overflowing: Provider<AnyMessage, Part> = async function* () {

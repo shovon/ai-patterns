@@ -15,7 +15,6 @@ import {
   type Infer,
   type Output,
   type Part,
-  type Runs,
   type Takes,
   type TextPart,
   type ToolResult,
@@ -25,11 +24,11 @@ import { looping, type Answer } from "./looping.ts";
 
 export { looping, type Answer };
 
-// ── A tool, and how a list of them comes apart ──────────────────────────────
+// ── A tool, and answering calls to a list of them ───────────────────────────
 //
 // A tool is written whole, as what the model is told and what runs a call,
-// side by side. The two halves stay separate values underneath: `specsOf`
-// and `runnersOf` give each back, for a loop of your own.
+// side by side. `answerWith` turns a list of tools into an `Answer` callback
+// for `looping` or a custom loop.
 
 /** A tool: what the model is told of it, and what runs a call to it. */
 export type Tool<S extends ToolSpec> = {
@@ -41,13 +40,6 @@ type AnyTool = {
   spec: ToolSpec;
   run: (input: never, signal?: AbortSignal) => Promise<Output>;
 };
-type SpecsOf<T extends readonly AnyTool[]> = {
-  readonly [I in keyof T]: T[I] extends { spec: infer S extends ToolSpec }
-    ? S
-    : never;
-};
-type Runners<T extends readonly ToolSpec[]> = Runs<T, [signal?: AbortSignal]>;
-type Run = (input: unknown, signal?: AbortSignal) => Promise<Output>;
 
 /**
  * A schema and its runner as one value. The runner's input is typed from the
@@ -58,19 +50,9 @@ export const tool = <const S extends ToolSpec>(
   run: Tool<S>["run"],
 ): Tool<S> => ({ spec, run });
 
-/** What the model is told of some tools: the list a request is sent. */
-export const specsOf = <const T extends readonly AnyTool[]>(tools: T) =>
-  tools.map((known) => known.spec) as unknown as SpecsOf<T>;
-
-/** What runs each of some tools, as the table `Runs` describes for them. */
-export const runnersOf = <const T extends readonly AnyTool[]>(tools: T) =>
-  Object.fromEntries(
-    tools.map((known) => [known.spec.name, known.run]),
-  ) as Runners<SpecsOf<T>>;
-
 /**
- * What answers a call to one of `specs`, for `looping`: the call's input is
- * read by the tool's schema and given to its runner in `table`.
+ * What answers a call to one of `tools`, for `looping`: the call's input is
+ * read by the tool's schema and given to its runner.
  *
  * - A call to any other tool gets no answer, and so is left waiting.
  * - A runner that throws gives a failure for the model to read.
@@ -78,15 +60,15 @@ export const runnersOf = <const T extends readonly AnyTool[]>(tools: T) =>
  *   model.
  */
 export const answerWith =
-  <T extends readonly ToolSpec[]>(specs: T, table: Runners<T>): Answer =>
+  (tools: readonly AnyTool[]): Answer =>
   async (call, signal) => {
-    const spec = specs.find((known) => known.name === call.name);
-    if (!spec) return undefined;
-    // The one place the link is taken on trust: the table's type was worked
-    // out from these same specs.
-    const run = (table as Record<string, Run>)[spec.name]!;
+    const found = tools.find((known) => known.spec.name === call.name);
+    if (!found) return undefined;
     try {
-      return toolResult(call, await run(parse(spec.schema, call.input), signal));
+      return toolResult(
+        call,
+        await found.run(parse(found.spec.schema, call.input) as never, signal),
+      );
     } catch (error) {
       if (isSchemaError(error)) throw error;
       signal?.throwIfAborted();
@@ -158,13 +140,13 @@ export const agent = <
   system: NonNullable<R["system"]> & readonly TextPart[],
   tools: T,
 ): Takes<R, Out | ToolResult> => {
-  const specs = specsOf(tools);
+  const specs = tools.map((known) => known.spec);
   const twice = repeated(specs);
   if (twice !== undefined)
     throw new Error(
       `two tools are named ${twice}: each tool of an agent needs a name of its own`,
     );
-  const loop = looping(model, answerWith(specs, runnersOf(tools)));
+  const loop = looping(model, answerWith(tools));
   const own = new Set(specs.map((known) => known.name));
   return async function* (request) {
     const shared = request.tools?.find((known) => own.has(known.name));
