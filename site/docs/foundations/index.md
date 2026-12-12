@@ -20,13 +20,13 @@ Instead of waiting for a framework to add a flag or lifecycle hook for budgets, 
 Four pragmatic biases run through all six pages:
 
 - **No classes, no `this`, no inheritance:** Behavior attaches by passing or wrapping functions, not by subclassing or mutating instance fields. Functions have no `this`-binding traps when detached, passed as callbacks, or composed.
-- **No options bags on core primitives:** `agent(model, system, tools)` takes no options object. Cross-cutting concerns live in small, independent wrappers so unrelated features never bloat a single function signature.
+- **No options bags on core primitives:** `agentLoop(model, tools)` takes no options object. Cross-cutting concerns live in small, independent wrappers so unrelated features never bloat a single function signature.
 - **Pragmatic JavaScript over category theory:** These pages stick to closures, pure functions, discriminated unions, and `async function*` generators—no monad tutorials or abstract algebra jargon.
-- **Know when to stop composing:** Wrappers shine when the underlying contract stays intact. When a requirement breaks that contract—such as storing conversation history in a file that a `bash` tool edits mid-run—drop `agent()`, keep its smaller primitives (`tool()` and `answerWith()`), and write a plain `for (;;)` loop directly (see [Freehand Agent Harness](/patterns/freehand/)).
+- **Know when to stop composing:** Wrappers shine when the underlying contract stays intact. When a requirement breaks that contract—such as storing conversation history in a file that a `bash` tool edits mid-run—drop `agentLoop()`, keep its smaller primitives (`tool()` and `answerWith()`), and write a plain `for (;;)` loop directly (see [Freehand Agent Harness](/patterns/freehand/)).
 
 ## Relationship to Patterns & Idioms
 
 - **Functional Foundations** (this section) explains the *general JavaScript/TypeScript programming patterns*—what class or options-bag pattern each replaces, how composition order and boundaries work, and where the trade-offs sit.
-- **[Patterns & Idioms](/patterns/)** provides the *concrete, copy-pasteable `ai-patterns` recipes* (`looping`, `fallback`, `traced`, sub-agents, routers, and pipelines) built on these foundations.
+- **[Patterns & Idioms](/patterns/)** provides the *concrete, copy-pasteable `ai-patterns` recipes* (`loop`, `fallback`, `traced`, sub-agents, routers, and pipelines) built on these foundations.
 
 All `ai-patterns` code examples in this section run deterministically without API keys using [`standIn()`](/patterns/#test-stand-ins-standin) and are verified by the documentation test suite.

@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { textPart } from "@ai-patterns/conversation";
-import { tool } from "@ai-patterns/agent";
+import { tool } from "@ai-patterns/agent-loop";
 
 const exec = promisify(execFile);
 

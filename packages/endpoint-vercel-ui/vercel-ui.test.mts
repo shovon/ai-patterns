@@ -20,7 +20,7 @@ import {
   type ToolInputPart,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import {
   UI_MESSAGE_STREAM_HEADERS,
   VercelUiEndpointError,
@@ -298,7 +298,7 @@ test("real ai SDK: unanswered ToolCall leaves tool part in input-available for c
   assert.deepEqual(toolPart.input, { ok: true });
 });
 
-test("real ai SDK: multi-turn @ai-patterns/agent streams multiple steps + tool outputs cleanly via DefaultChatTransport", async () => {
+test("real ai SDK: multi-turn @ai-patterns/agent-loop streams multiple steps + tool outputs cleanly via DefaultChatTransport", async () => {
   const clockTool = tool(
     {
       name: "clock",
@@ -324,7 +324,7 @@ test("real ai SDK: multi-turn @ai-patterns/agent streams multiple steps + tool o
     yield { type: "end", reason: "stop", usage: { input: 35, output: 8 } };
   };
 
-  const clockAgent = agent(fakeModel, [textPart("Use clock.")], [clockTool]);
+  const clockAgent = agentLoop(fakeModel, [clockTool]);
   const endpoint = vercelUiEndpoint(clockAgent, { messageId: fixedId });
 
   // Drive the endpoint using Vercel's REAL DefaultChatTransport (what useChat uses!)

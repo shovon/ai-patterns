@@ -14,7 +14,7 @@ import {
   type Part,
   type Takes,
 } from "@ai-patterns/conversation";
-import { looping, type Answer } from "@ai-patterns/agent";
+import { loop, type Answer } from "@ai-patterns/agent-loop";
 import { calls, lastAsked, standIn, toldSince, type Model } from "../patterns/stand-ins.ts";
 
 // #region custom-answer
@@ -38,7 +38,7 @@ const answerSafeOnly: Answer = async (call) => {
   return undefined;
 };
 
-const cautiousAgent = looping(modelWithTwoTools, answerSafeOnly);
+const cautiousAgent = loop(modelWithTwoTools, answerSafeOnly);
 
 let history: readonly AnyMessage[] = [user(textPart("Clean up old notes."))];
 for await (const chunk of cautiousAgent({ messages: history })) {

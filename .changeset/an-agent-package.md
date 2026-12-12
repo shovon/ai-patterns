@@ -1,13 +1,13 @@
 ---
-"@ai-patterns/agent": minor
+"@ai-patterns/agent-loop": minor
 "@ai-patterns/conversation": patch
 ---
 
-`@ai-patterns/agent` is new: a model, its instructions and its tools as one provider.
+`@ai-patterns/agent-loop` is new: a stateless tool-execution loop (`agentLoop` and `loop`) plus typed `tool()` and `answerWith()` for `@ai-patterns/conversation`.
 
 ```ts
 import { text, textPart, user } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 
 const lookUp = tool(
   {
@@ -18,15 +18,20 @@ const lookUp = tool(
   async ({ country }) => [textPart(capitals[country] ?? "not known")],
 );
 
-const researcher = agent(model, [textPart("You are a researcher.")], [lookUp]);
+const researcher = agentLoop(model, [lookUp]);
 
-await text(researcher({ messages: [user(textPart("What is the capital of Peru?"))] }));
+await text(
+  researcher({
+    system: [textPart("You are a researcher.")],
+    messages: [user(textPart("What is the capital of Peru?"))],
+  }),
+);
 ```
 
-- What `agent` gives back is a provider, so an agent is asked, read and handed on as a model is, another agent included. It keeps nothing: the history is yours.
+- What `agentLoop` gives back is a provider, so it is called, streamed, and composed like any model, including nesting inside another `agentLoop`. It keeps no state between calls: the history is yours.
 - A tool is written whole with `tool(spec, run)`. Pass a list of tools to `answerWith(tools)` (and `tools.map((t) => t.spec)` for `request.tools`) when writing a loop of your own.
-- What a request says is added to the agent's own: its instructions after the agent's, with a blank line between, and its tools after the agent's. A call to a tool of the request's is left waiting, which is how an agent asks a person something.
-- Every tool needs a name of its own. A name on two of an agent's tools throws when the agent is made, and a name on one of them and on a tool of the request's throws when the agent is asked.
-- `looping`, `answerWith` and `joined` are exported too. They are everything `agent` is made of, so a different rule is a copy of its few lines with one changed.
+- Caller-supplied `request.tools` are appended after the loop's own tools, and calls to those tools remain pending for the caller. All other request fields (`system`, `settings`, `shape`, `signal`, etc.) pass through to `model` untouched.
+- Every tool must have a unique name: duplicate names in `tools` throw when the loop is created, and a collision with `request.tools` throws on the first stream read.
+- `loop` and `answerWith` are exported too. They are everything `agentLoop` is built on, so a different rule is a copy of its few lines with one changed.
 
 `@ai-patterns/conversation` is as it was. Its README now points to this package where it says the loop and running a tool are yours to write.

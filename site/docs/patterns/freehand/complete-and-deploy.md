@@ -25,14 +25,14 @@ Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed 
 - **Host-orchestrated container:** Keep `main.ts` and API keys on the host and swap only the `spawn("bash", ...)` call inside `runBash` for `spawn("docker", ["exec", containerId, "bash", "-c", command])` with `/session` bind-mounted between host and container.
 - **Exposing a worker as a stateless `Provider`:** If an outer orchestrator needs to compose multiple Freehand workers, boot one fresh container/microVM per task, seed its `transcript.json` from `request.messages`, stream NDJSON chunks back over `stdout` or SSE, and tear down the VM when done—keeping the outer `Provider` contract strictly stateless (see [Writing a Custom Provider](/guide/custom-provider#stateless-across-calls)).
 
-## Retrofitting an Existing `agent()` (Paired Seams Note)
+## Retrofitting an Existing `agentLoop()` (Paired Seams Note)
 
-If you do not own the loop—for example, a shared module hands you an `agent()` factory that accepts `model`—you can still attach external storage without modifying `agent()` by bracketing it with two coupled wrappers:
+If you do not own the loop—for example, a shared module hands you an `agentLoop()` factory that accepts `model`—you can still attach external storage without modifying `agentLoop()` by bracketing it with two coupled wrappers:
 
 - **Inner seam (`fromStore(model, store)`):** Replaces `request.messages` with `store.read()` before every inner model turn.
 - **Outer seam (`intoStore(agent, store)`):** Persists incoming messages and writes each yielded chunk (`append(store.read(), chunk)`) back to `store` before yielding onward.
 
-Outer-only wrapping without `fromStore` diverges mid-run because `agent()` keeps sending its stale in-memory `messages` to `model`. Keep `intoStore` strictly at the outermost application boundary (never underneath stateless combinators such as `fallback()`), because it shifts `request.messages` from full history to new delta messages.
+Outer-only wrapping without `fromStore` diverges mid-run because `agentLoop()` keeps sending its stale in-memory `messages` to `model`. Keep `intoStore` strictly at the outermost application boundary (never underneath stateless combinators such as `fallback()`), because it shifts `request.messages` from full history to new delta messages.
 
 ## Benchmarks & Related Reading
 

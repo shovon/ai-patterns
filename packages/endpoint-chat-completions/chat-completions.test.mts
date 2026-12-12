@@ -14,7 +14,7 @@ import {
   type ToolInputPart,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import {
   named as chatCompletionsNamed,
   type ChatCompletionsMessage,
@@ -417,7 +417,7 @@ test("chatCompletionsEndpoint: 405 on GET, 400 on bad JSON, 429 on immediate err
   assert.equal(aborted, true);
 });
 
-// ── End-to-end tests with real `openai` SDK, `@ai-patterns/provider-chat-completions`, & `@ai-patterns/agent` ──
+// ── End-to-end tests with real `openai` SDK, `@ai-patterns/provider-chat-completions`, & `@ai-patterns/agent-loop` ──
 
 test("real openai SDK: chat.completions.create (non-streaming) and chat.completions.stream (streaming)", async () => {
   const endpoint = chatCompletionsEndpoint(
@@ -559,7 +559,7 @@ test("round-trip: @ai-patterns/provider-chat-completions -> @ai-patterns/endpoin
   assert.equal(finalTurn.usage?.output, 10);
 });
 
-test("real openai SDK talking to a multi-turn @ai-patterns/agent via turns: 'final'", async () => {
+test("real openai SDK talking to a multi-turn @ai-patterns/agent-loop via turns: 'final'", async () => {
   const clockTool = tool(
     {
       name: "clock",
@@ -584,7 +584,7 @@ test("real openai SDK talking to a multi-turn @ai-patterns/agent via turns: 'fin
     yield { type: "end", reason: "stop", usage: { input: 35, output: 7 } };
   };
 
-  const clockAgent = agent(fakeModel, [textPart("Use clock.")], [clockTool]);
+  const clockAgent = agentLoop(fakeModel, [clockTool]);
   const endpoint = chatCompletionsEndpoint(clockAgent, { turns: "final" });
 
   const client = new OpenAI({

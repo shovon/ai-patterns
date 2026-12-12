@@ -13,7 +13,7 @@ import {
   user,
   type AnyMessage,
 } from "@ai-patterns/conversation";
-import { looping } from "@ai-patterns/agent";
+import { loop } from "@ai-patterns/agent-loop";
 import { researcherWith } from "./researcher.ts";
 import {
   calls,
@@ -83,7 +83,7 @@ assert.equal(await text(careful({ messages: talk })), "Then it is Lima.");
 // #endregion waiting
 
 // #region package
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 
 const capitals: Record<string, string> = {
   "the capital of Peru": "Lima",
@@ -108,20 +108,21 @@ const lookUp = tool(
   },
 );
 
-const made = agent(
-  researcherModel,
-  [textPart("You are a researcher. Look up what you need, then answer.")],
-  [lookUp],
-);
+const made = agentLoop(researcherModel, [lookUp]);
 
 assert.equal(
   await text(
-    made({ messages: [user(textPart("What is the capital of Peru?"))] }),
+    made({
+      system: [
+        textPart("You are a researcher. Look up what you need, then answer."),
+      ],
+      messages: [user(textPart("What is the capital of Peru?"))],
+    }),
   ),
   "It is Lima.",
 );
 // #endregion package
 
 // A loop with nothing to answer its calls is the model itself.
-const plain = looping(scripted([textPart("Hello.")]), () => undefined);
+const plain = loop(scripted([textPart("Hello.")]), () => undefined);
 assert.equal(await text(plain({ messages: [user(textPart("Hi."))] })), "Hello.");

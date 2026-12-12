@@ -1,6 +1,6 @@
 # Sharing Agents as Plain Data
 
-`agent(model, system, tools)` returns a closure bound to a specific `model`, tool list, and `looping()` implementation. That closure is convenient at an application entrypoint, but inflexible as a reusable module export because consumers cannot swap the model, wrap individual tool runners, or substitute a custom loop.
+`agentLoop(model, tools)` returns a closure bound to a specific `model`, tool list, and `loop()` implementation. That closure is convenient at an application entrypoint, but inflexible as a reusable module export because consumers cannot swap the model, wrap individual tool runners, or substitute a custom loop.
 
 When sharing an agent across modules or packages, export its instructions and tools as plain data and let the caller wire them together.
 
@@ -10,7 +10,7 @@ Export a factory function that returns `{ system, tools }` rather than a pre-bou
 
 ```ts
 import { textPart } from "@ai-patterns/conversation";
-import { tool } from "@ai-patterns/agent";
+import { tool } from "@ai-patterns/agent-loop";
 
 export const lookUpIn = (capitals: Record<string, string>) =>
   tool(
@@ -34,11 +34,11 @@ export const researcherIn = (capitals: Record<string, string>) => ({
 
 ## Wiring at the Application Entrypoint
 
-At the call site, assembling the default agent remains a single call to `agent()`:
+At the call site, bind `def.system` onto the provider closure (the same way vendor `settings` are bound) and wrap it with `agentLoop()`:
 
 ```ts
 import type { AnyMessage, Part, Provider } from "@ai-patterns/conversation";
-import { agent } from "@ai-patterns/agent";
+import { agentLoop } from "@ai-patterns/agent-loop";
 import { researcherIn } from "./researcher-def.ts";
 
 export const createResearcher = (
@@ -46,19 +46,24 @@ export const createResearcher = (
   capitals: Record<string, string>,
 ) => {
   const def = researcherIn(capitals);
-  return agent(model, def.system, def.tools);
+  const withSystem: Provider<AnyMessage, Part> = (request) =>
+    model({
+      ...request,
+      system: [...def.system, ...(request.system ?? [])],
+    });
+  return agentLoop(withSystem, def.tools);
 };
 ```
 
 ## Extension Points Enabled by Plain Data
 
-Keeping `system` and `tools` accessible before `agent()` closes over them preserves four key extension points for callers:
+Keeping `system` and `tools` accessible before `agentLoop()` closes over them preserves four key extension points for callers:
 
 | Extension Point | How Callers Use Plain Definitions |
 |---|---|
-| Model middleware | Swap vendors, add a [fallback](/patterns/fallbacks), or transform per-turn requests by wrapping `model` before passing it to `agent()`. |
-| Tool middleware | Log raw `Error` objects, enforce approval guards, serialize concurrent tool calls, or inspect side effects by wrapping each tool's `run` function before passing `def.tools` to `agent()`. See [Middleware Around an Agent](/patterns/middleware). |
-| Custom loop control | When conversation history is persisted externally (for example, a file mutated mid-run by a shell tool) or requires custom stopping rules, pass `def.system`, `def.tools.map((t) => t.spec)`, and `answerWith(def.tools)` to a custom [`looping()`](/patterns/agent-loop) implementation. |
+| Model middleware | Swap vendors, add a [fallback](/patterns/fallbacks), choose how `def.system` combines with `request.system`, or transform per-turn requests by wrapping `model` before passing it to `agentLoop()`. |
+| Tool middleware | Log raw `Error` objects, enforce approval guards, serialize concurrent tool calls, or inspect side effects by wrapping each tool's `run` function before passing `def.tools` to `agentLoop()`. See [Middleware Around an Agent](/patterns/middleware). |
+| Custom loop control | When conversation history is persisted externally (for example, a file mutated mid-run by a shell tool) or requires custom stopping rules, pass `def.system`, `def.tools.map((t) => t.spec)`, and `answerWith(def.tools)` to a custom [`loop()`](/patterns/agent-loop) implementation. |
 | Open stream contracts | Return the `Provider` stream rather than calling `text()` inside a shared helper. Calling `text()` buffers the run and drops tool calls, reasoning chunks, and usage metadata. Leaving the stream open lets callers fold with `append()`, observe with [`@ai-patterns/observer`](/packages/observer), or call `text()` themselves when they only need the final string. |
 
-For full details on `agent()`, `tool()`, and `answerWith()`, see [`@ai-patterns/agent`](/packages/agent). For the general pattern behind plain-data factories and avoiding premature closures, see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring).
+For full details on `agentLoop()`, `tool()`, and `answerWith()`, see [`@ai-patterns/agent-loop`](/packages/agent-loop). For the general pattern behind plain-data factories and avoiding premature closures, see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring).

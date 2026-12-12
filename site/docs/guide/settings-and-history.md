@@ -41,7 +41,7 @@ const withEffort = (effort: "low" | "medium" | "high") => (request: Omit<Anthrop
 - **Direct SDK types:** Each provider's `Settings` type wraps the underlying vendor SDK's request options (minus fields managed by `Request`: `messages`, `system`, user-defined `tools`, and `shape`), so newly released vendor features work as soon as you upgrade the SDK.
 - **Required when needed:** If a vendor requires parameters like `model`, passing no `settings` throws before sending a request.
 - **Unnamespaced on `Request`:** Unlike part/tool `settings` (which are namespaced under `{ anthropic: ... }`), `Request.settings` is addressed to a single provider and is not wrapped in a vendor key. Sending one vendor's settings to another vendor forwards them untouched.
-- **Bind before composing:** Wrappers like `agent()` and `fallback()` accept a generic `Provider` that does not require `settings` on every call. Bind each provider's settings in a closure first (like `provider` above) before passing it into a wrapper or multi-vendor fallback.
+- **Bind before composing:** Wrappers like `agentLoop()` and `fallback()` accept a generic `Provider` that does not require `settings` on every call. Bind each provider's settings in a closure first (like `provider` above) before passing it into a wrapper or multi-vendor fallback.
 - **SDK call options are separate:** Transport options such as timeouts, custom HTTP headers, and retries are SDK call options rather than model settings (see [Per-Request Timeouts, Retries & Headers](/providers/anthropic/betas-and-options#per-request-timeouts-retries-headers)).
 
 ## History Cleanup (`cleaned`)

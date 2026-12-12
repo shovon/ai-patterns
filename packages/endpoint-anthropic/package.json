@@ -35,7 +35,7 @@
     "@ai-patterns/conversation": "^0.2.0"
   },
   "devDependencies": {
-    "@ai-patterns/agent": "*",
+    "@ai-patterns/agent-loop": "*",
     "@ai-patterns/provider-anthropic": "*",
     "@anthropic-ai/sdk": "^1.8.0",
     "@types/node": "^26.6.6",

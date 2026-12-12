@@ -15,7 +15,7 @@ import {
   type AnyMessage,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { looping } from "@ai-patterns/agent";
+import { loop } from "@ai-patterns/agent-loop";
 import { researcherWith } from "./researcher.ts";
 import {
   leadModel,
@@ -36,7 +36,7 @@ const researchTool = {
 
 /** A lead, for any model. `researcher` is any provider at all. */
 const leadWith = (model: Model, researcher: Model): Model => {
-  const loop = looping(model, async (call, signal) => {
+  const looped = loop(model, async (call, signal) => {
     if (call.name !== researchTool.name) return undefined;
     try {
       const { task } = parse(researchTool.schema, call.input);
@@ -50,7 +50,7 @@ const leadWith = (model: Model, researcher: Model): Model => {
     }
   });
   return (request) =>
-    loop({
+    looped({
       ...request,
       system: [
         textPart("You are the lead. Hand out what has to be found out."),

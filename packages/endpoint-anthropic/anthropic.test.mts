@@ -18,7 +18,7 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import {
   anthropic,
   type AnthropicMessage,
@@ -978,7 +978,7 @@ test("round-trip: @ai-patterns/provider-anthropic -> @ai-patterns/endpoint-anthr
   });
 });
 
-test("real @anthropic-ai/sdk talking to a multi-turn @ai-patterns/agent via turns: 'final'", async () => {
+test("real @anthropic-ai/sdk talking to a multi-turn @ai-patterns/agent-loop via turns: 'final'", async () => {
   const clockTool = tool(
     {
       name: "clock",
@@ -1003,7 +1003,7 @@ test("real @anthropic-ai/sdk talking to a multi-turn @ai-patterns/agent via turn
     yield { type: "end", reason: "stop", usage: { input: 35, output: 9 } };
   };
 
-  const clockAgent = agent(fakeModel, [textPart("Use clock when asked the time.")], [clockTool]);
+  const clockAgent = agentLoop(fakeModel, [clockTool]);
   const endpoint = anthropicEndpoint(clockAgent, { turns: "final" });
 
   const client = new Anthropic({

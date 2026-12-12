@@ -16,7 +16,7 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import type { Answer } from "@ai-patterns/agent";
+import type { Answer } from "@ai-patterns/agent-loop";
 import {
   CONTINUE_PROMPT,
   finalAnswer,

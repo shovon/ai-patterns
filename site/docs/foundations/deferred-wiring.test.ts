@@ -12,7 +12,7 @@ import {
   type Part,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { agent, tool, type Tool } from "@ai-patterns/agent";
+import { agentLoop, tool, type Tool } from "@ai-patterns/agent-loop";
 import { traced } from "@ai-patterns/observer";
 import {
   calls,
@@ -46,7 +46,7 @@ const researcherIn = (capitals: Record<string, string>) => ({
   tools: [lookUpIn(capitals)] as const,
 });
 
-// Caller keeps both seams open before wiring `agent()`:
+// Caller keeps both seams open before wiring `agentLoop()`:
 // 1. Wrap any tool (e.g., audit logging)
 // 2. Swap or wrap the model (e.g., test stand-in or fallback)
 const audited: string[] = [];
@@ -59,15 +59,14 @@ const audit = <S extends ToolSpec>(known: Tool<S>): Tool<S> => ({
 });
 
 const def = researcherIn({ "the capital of Peru": "Lima" });
-const researcher = agent(
-  researcherModel,
-  def.system,
-  def.tools.map(audit),
-);
+const researcher = agentLoop(researcherModel, def.tools.map(audit));
 
 assert.equal(
   await text(
-    researcher({ messages: [user(textPart("What is the capital of Peru?"))] }),
+    researcher({
+      system: def.system,
+      messages: [user(textPart("What is the capital of Peru?"))],
+    }),
   ),
   "It is Lima.",
 );
@@ -84,8 +83,8 @@ type RunOptions = {
 /** Application entrypoint: takes collaborators as arguments instead of reading globals. */
 const runResearch = async ({ model, capitals, prompt }: RunOptions) => {
   const def = researcherIn(capitals);
-  const worker = agent(model, def.system, def.tools);
-  return text(worker({ messages: [user(textPart(prompt))] }));
+  const worker = agentLoop(model, def.tools);
+  return text(worker({ system: def.system, messages: [user(textPart(prompt))] }));
 };
 
 // Deterministic $0 test: inject a fake model and in-memory data directly.
@@ -103,11 +102,7 @@ type SubAgentEvent = { by: string; chunk: Part | End };
 // Accept an optional sink capability when building the lead; omit it for normal runs.
 const leadWith = (onSubAgent?: (event: SubAgentEvent) => void) => {
   const specialistDef = researcherIn({ "the capital of Peru": "Lima" });
-  const baseSpecialist = agent(
-    researcherModel,
-    specialistDef.system,
-    specialistDef.tools,
-  );
+  const baseSpecialist = agentLoop(researcherModel, specialistDef.tools);
   const specialist = onSubAgent
     ? traced(baseSpecialist, (seen) => {
         if (seen.type === "chunk") onSubAgent({ by: "specialist", chunk: seen.chunk });
@@ -127,7 +122,11 @@ const leadWith = (onSubAgent?: (event: SubAgentEvent) => void) => {
     async ({ question }, signal) => [
       textPart(
         await text(
-          specialist({ messages: [user(textPart(question))], signal }),
+          specialist({
+            system: specialistDef.system,
+            messages: [user(textPart(question))],
+            signal,
+          }),
         ),
       ),
     ],
@@ -140,7 +139,7 @@ const leadWith = (onSubAgent?: (event: SubAgentEvent) => void) => {
       : [textPart(`Lead confirmed: ${found}`)];
   });
 
-  return agent(leadModel, [textPart("You coordinate specialists.")], [delegate]);
+  return agentLoop(leadModel, [delegate]);
 };
 
 const question = { messages: [user(textPart("What is the capital of Peru?"))] };

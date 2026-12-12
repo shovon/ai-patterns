@@ -1,14 +1,14 @@
 # Middleware Around an Agent
 
-`agent()` takes plain functions and plain data and returns a `Provider`, with no options object. Instead of configuration flags, customize behavior by wrapping one of three seams with standard higher-order functions:
+`agentLoop()` takes plain functions and plain data and returns a `Provider`, with no options object. Instead of configuration flags, customize behavior by wrapping one of three seams with standard higher-order functions:
 
 | Seam | Intercepts | Placement |
 |---|---|---|
-| Inner model (`Provider`) | Every per-turn `Request` sent to the model | Before passing `model` to `agent()` |
-| Tool (`Tool<S>`) | Every tool invocation: parsed input, return value, or thrown error | Before passing `tools` to `agent()` |
-| Outer agent (`Provider`) | Every yielded `Part` and `End` across all turns and tool results | Around the `Provider` returned by `agent()` |
+| Inner model (`Provider`) | Every per-turn `Request` sent to the model | Before passing `model` to `agentLoop()` |
+| Tool (`Tool<S>`) | Every tool invocation: parsed input, return value, or thrown error | Before passing `tools` to `agentLoop()` |
+| Outer loop (`Provider`) | Every yielded `Part` and `End` across all turns and tool results | Around the `Provider` returned by `agentLoop()` |
 
-None of these wrappers requires library support from `@ai-patterns/agent`. Because the first two seams wrap inputs before `agent()` closes over them, export agent definitions as plain data when callers need these hooks—see [Sharing Agents as Plain Data](/patterns/sharing-an-agent).
+None of these wrappers requires library support from `@ai-patterns/agent-loop`. Because the first two seams wrap inputs before `agentLoop()` closes over them, export agent definitions as plain data when callers need these hooks—see [Sharing Agents as Plain Data](/patterns/sharing-an-agent).
 
 ## Baseline Agent
 
@@ -18,13 +18,13 @@ Each middleware example below wraps this baseline researcher and compares its ou
 
 ## Model Middleware: Inspecting Requests (`askedWith`)
 
-`agent()` merges request-level `system` instructions and `tools` with its own, then calls `model` repeatedly with a growing `messages` array. Callers of `agent()` never see those intermediate requests, but a wrapper around `model` intercepts every turn:
+`agentLoop()` merges request-level `tools` with its own, forwards `system` and other fields unchanged, and calls `model` repeatedly with a growing `messages` array. Callers of `agentLoop()` never see those intermediate requests, but a wrapper around `model` intercepts every turn:
 
 <<< ./around-an-agent.test.ts#sent
 
 - `askedWith(model, change)` invokes `model(change(request))` on every turn.
 - Return `request` unchanged to inspect without modifying behavior.
-- This inner seam is the only place that sees the merged `system` instructions and combined `tools` list sent on each turn.
+- This inner seam is the only place that sees the combined `tools` list and per-turn `messages` sent on each turn.
 
 ## Model Middleware: Transforming Requests
 
@@ -41,7 +41,7 @@ A `Tool<S>` is a plain `{ spec, run }` object, so wrapping `run` returns a valid
 
 <<< ./around-an-agent.test.ts#reported
 
-- **Raw error inspection:** `agent()` converts thrown errors into `toolFailure()` messages, so conversation history contains only the error message string. `reported()` passes the original `Error` instance (including its class and stack trace) to `see`.
+- **Raw error inspection:** `agentLoop()` converts thrown errors into `toolFailure()` messages, so conversation history contains only the error message string. `reported()` passes the original `Error` instance (including its class and stack trace) to `see`.
 - **Batch wrapping:** Wrap an array of tools with `tools.map((known) => reported(known, see))` when you do not need to preserve distinct per-tool `ToolSpec` types.
 - **Latency tracking:** Record `performance.now()` before and after `await known.run(input, signal)` to measure tool execution time.
 
@@ -52,8 +52,8 @@ Use the same tool-wrapping seam to enforce pre-execution checks before running a
 <<< ./around-an-agent.test.ts#guarded
 
 - Throwing inside `guarded()` produces a `toolFailure()` result so the model sees the rejection and continues the turn.
-- Unlike an unbacked `ToolSpec` passed on `request.tools`—where the agent pauses and yields control to the caller (see [Pending Tool Calls](/guide/pending-tool-calls) and [`@ai-patterns/agent`](/packages/agent))—the tool stays owned by the agent.
-- **Sequential execution:** To serialize parallel tool calls within a turn without copying `looping()`, wrap each tool's `run` in a promise queue that awaits the previous invocation before starting the next.
+- Unlike an unbacked `ToolSpec` passed on `request.tools`—where the loop pauses and yields control to the caller (see [Pending Tool Calls](/guide/pending-tool-calls) and [`@ai-patterns/agent-loop`](/packages/agent-loop))—the tool stays owned by the loop.
+- **Sequential execution:** To serialize parallel tool calls within a turn without copying `loop()`, wrap each tool's `run` in a promise queue that awaits the previous invocation before starting the next.
 
 ## Agent Middleware: Token & Turn Budgets (`capped`)
 
@@ -71,10 +71,10 @@ Four requirements fall outside these three middleware seams:
 
 | Requirement | Reason | Workaround |
 |---|---|---|
-| Correlating a tool `run` to its `ToolCall.id` | A tool's `run(input, signal)` receives parsed arguments, not the `ToolCall` object; the stream exposes call IDs, while tool middleware sees runs. | Write a custom `Answer` callback for [`looping()`](/patterns/agent-loop). |
+| Correlating a tool `run` to its `ToolCall.id` | A tool's `run(input, signal)` receives parsed arguments, not the `ToolCall` object; the stream exposes call IDs, while tool middleware sees runs. | Write a custom `Answer` callback for [`loop()`](/patterns/agent-loop). |
 | Streaming intermediate events during a tool run | `run` resolves to a single `Output` array upon completion and cannot yield chunks mid-execution. This is also why sub-agent turns do not appear in a parent stream. | Use [Observing Sub-Agents](/patterns/observing-sub-agents) for nested providers. |
-| Returning tool failures with files or vendor settings | `tool()` converts thrown values to text-only `toolFailure()` results. | Write a custom `Answer` callback for [`looping()`](/patterns/agent-loop). |
-| Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agent()` itself. | Compose `looping()`, `answerWith()`, and `joined()` directly (see [`@ai-patterns/agent`](/packages/agent)). |
+| Returning tool failures with files or vendor settings | `tool()` converts thrown values to text-only `toolFailure()` results. | Write a custom `Answer` callback for [`loop()`](/patterns/agent-loop). |
+| Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agentLoop()` itself. | Compose `loop()` and `answerWith()` directly (see [`@ai-patterns/agent-loop`](/packages/agent-loop)). |
 
 The first three limitations share one cause: a tool runner communicates with the loop through a single resolved return value.
 

@@ -16,7 +16,7 @@ import {
   type Provider,
   type Request,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import { anthropic } from "@ai-patterns/provider-anthropic";
 import { gemini } from "@ai-patterns/provider-gemini";
 import { openai } from "@ai-patterns/provider-openai";
@@ -255,7 +255,7 @@ export async function runAiPatternsHarness(input: HarnessRunInput): Promise<Harn
     imageHint: `{"type":"file","mediaType":"image/png","data":"<base64>"} inside a "from":"user" message's content array`,
   });
 
-  const freehand = agent(hit, [textPart(systemPrompt)], [bash]);
+  const freehand = agentLoop(hit, [bash]);
 
   active = [user(textPart(input.taskPrompt))];
   save();
@@ -265,7 +265,10 @@ export async function runAiPatternsHarness(input: HarnessRunInput): Promise<Harn
   let turnStart = Date.now();
 
   try {
-    for await (const chunk of freehand({ messages: active })) {
+    for await (const chunk of freehand({
+      system: [textPart(systemPrompt)],
+      messages: active,
+    })) {
       active = append(active, chunk);
       if (before) before = append(before, chunk);
       if (isText(chunk)) answer += chunk.text;

@@ -63,7 +63,7 @@ messages.push(...(await collect(flash({ messages, settings }))));
 messages.push(...(await collect(flash(resumed({ messages, settings })))));
 ```
 
-Because `resumed()` returns non-paused requests unchanged, wrap `gemini()` with `resumed()` so standard agent loops (such as [`@ai-patterns/agent`](/packages/agent)) handle Gemini `pause` turns automatically:
+Because `resumed()` returns non-paused requests unchanged, wrap `gemini()` with `resumed()` so standard agent loops (such as [`@ai-patterns/agent-loop`](/packages/agent-loop)) handle Gemini `pause` turns automatically:
 
 ```ts
 import { GoogleGenAI } from "@google/genai";

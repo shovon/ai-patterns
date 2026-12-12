@@ -49,7 +49,7 @@ jobs:
       # `@ai-patterns/conversation`, and find it where the workspace links
       # it: in the repo's own `node_modules`. So those four are installed
       # from the workspace first, and no more of it.
-      - run: npm ci --workspace @ai-patterns/agent --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/provider-anthropic
+      - run: npm ci --workspace @ai-patterns/agent-loop --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/provider-anthropic
         working-directory: .
 
       - run: npm ci

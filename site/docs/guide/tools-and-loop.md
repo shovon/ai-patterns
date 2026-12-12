@@ -2,7 +2,7 @@
 
 In `@ai-patterns/conversation`, tools are plain data (`ToolSpec`) and an agent is a `for` loop you control. The core package never executes tools automatically—your code validates inputs, runs handlers, and appends `ToolResult` messages. For the first-principles argument and flowchart behind why the loop has this shape, see [Agent Loop from First Principles](/guide/loop-from-first-principles).
 
-If you want a ready-made reusable loop, use [`@ai-patterns/agent`](/packages/agent).
+If you want a ready-made reusable loop, use [`@ai-patterns/agent-loop`](/packages/agent-loop).
 
 ## Defining Tools and Validating Inputs (`ToolSpec` & `parse`)
 

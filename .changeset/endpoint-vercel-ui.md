@@ -2,7 +2,7 @@
 "@ai-patterns/endpoint-vercel-ui": minor
 ---
 
-Add `@ai-patterns/endpoint-vercel-ui`: expose any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent` as a stateless Vercel AI SDK `useChat` (UI Message Stream v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler with zero runtime dependencies beyond `@ai-patterns/conversation`.
+Add `@ai-patterns/endpoint-vercel-ui`: expose any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as a stateless Vercel AI SDK `useChat` (UI Message Stream v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler with zero runtime dependencies beyond `@ai-patterns/conversation`.
 
 Exports:
 

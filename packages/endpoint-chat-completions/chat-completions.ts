@@ -176,7 +176,7 @@ export type DecodedChatCompletionsRequest = {
 };
 
 /**
- * How multi-turn streams (such as `@ai-patterns/agent`) are emitted:
+ * How multi-turn streams (such as `@ai-patterns/agent-loop`) are emitted:
  * - `"stream"` (default for `encodeChunks` / streaming requests): streams chunks
  *   with zero buffering, skips `ToolResult` chunks, sums usage across turns, and
  *   uses the final turn's `finish_reason`.
@@ -1306,7 +1306,7 @@ const jsonErrorResponse = (
 
 /**
  * Exposes any `@ai-patterns/conversation` provider, fallback chain, traced
- * provider, or `@ai-patterns/agent` as a stateless OpenAI-compatible Chat
+ * provider, or `@ai-patterns/agent-loop` as a stateless OpenAI-compatible Chat
  * Completions (`/v1/chat/completions`) Web Fetch handler
  * (`(request: Request) => Promise<Response>`).
  *

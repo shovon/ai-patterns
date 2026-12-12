@@ -1,5 +1,5 @@
 {
-  // Builds what is published: `dist/agent.js`, the file it imports, and their
+  // Builds what is published: `dist/agent-loop.js`, the file it imports, and their
   // declarations. The tests are left out. `@ai-patterns/conversation` is
   // still read as source, as in `tsconfig.json`, so this build does not need
   // that package's to have run; only this package's files are written.
@@ -18,5 +18,5 @@
     // named there as the `.d.ts` beside it, so what is published resolves.
     "rewriteRelativeImportExtensions": true
   },
-  "include": ["agent.ts"]
+  "include": ["agent-loop.ts"]
 }

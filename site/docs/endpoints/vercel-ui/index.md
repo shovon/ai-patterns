@@ -1,6 +1,6 @@
 # Vercel AI SDK `useChat` Endpoint
 
-`@ai-patterns/endpoint-vercel-ui` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent` as a stateless Vercel AI SDK `useChat` (UI Message Stream Protocol v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation` — no `ai` or `@ai-sdk/*` packages are required on the server.
+`@ai-patterns/endpoint-vercel-ui` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as a stateless Vercel AI SDK `useChat` (UI Message Stream Protocol v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation` — no `ai` or `@ai-sdk/*` packages are required on the server.
 
 ## Installation & Setup
 
@@ -70,7 +70,7 @@ For stateless routes where `useChat` POSTs the full `{ id, messages: UIMessage[]
 
 ## Stream Mapping (`encodeChunks`, `sse`)
 
-`encodeChunks()` enforces Vercel AI SDK's strict `*-start` → `*-delta` → `*-end` sequencing and maps multi-turn `@ai-patterns/agent` loops natively into steps:
+`encodeChunks()` enforces Vercel AI SDK's strict `*-start` → `*-delta` → `*-end` sequencing and maps multi-turn `@ai-patterns/agent-loop` loops natively into steps:
 
 | `@ai-patterns/conversation` | UI Message Stream v1 chunk(s) |
 | --- | --- |
@@ -87,7 +87,7 @@ For stateless routes where `useChat` POSTs the full `{ id, messages: UIMessage[]
 
 ### Client-Side Tools (`addToolResult`)
 
-When a provider or `@ai-patterns/agent` yields a `ToolCall` without a following `ToolResult`, `encodeChunks()` emits `tool-input-available` and closes the stream with `finishReason: "tool-calls"`. `useChat` keeps the tool part in `state: "input-available"`, letting the browser render a UI or invoke `addToolResult()` and send the resolved tool output back on the next turn.
+When a provider or `@ai-patterns/agent-loop` yields a `ToolCall` without a following `ToolResult`, `encodeChunks()` emits `tool-input-available` and closes the stream with `finishReason: "tool-calls"`. `useChat` keeps the tool part in `state: "input-available"`, letting the browser render a UI or invoke `addToolResult()` and send the resolved tool output back on the next turn.
 
 ## HTTP Errors & Cancellation
 

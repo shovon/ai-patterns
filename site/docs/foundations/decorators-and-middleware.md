@@ -20,7 +20,7 @@ const runner = new Agent({
 
 Every feature added to that options object couples unrelated concerns inside one implementation, forces the library author to anticipate every hook, and makes combinations harder to test in isolation.
 
-With functional decorators, each concern is an independent `Provider -> Provider` or `Tool -> Tool` function. `agent(model, system, tools)` needs no options object at all because callers wrap the inner `model`, individual `Tool` values, or the outer `Provider` directly. See [Middleware Around an Agent](/patterns/middleware) for the three wrapping seams around `agent()`.
+With functional decorators, each concern is an independent `Provider -> Provider` or `Tool -> Tool` function. `agentLoop(model, tools)` needs no options object at all because callers wrap the inner `model`, individual `Tool` values, or the outer `Provider` directly. See [Middleware Around an Agent](/patterns/middleware) for the three wrapping seams around `agentLoop()`.
 
 ## Input & Output Adapters
 
@@ -59,8 +59,8 @@ Order is semantic, not cosmetic. Wrapping `traced()` **inside** `fallback()` rec
 Common ordering rules:
 
 - Place **per-provider observability** (`traced`, latency timers) inside `fallback()` to see primary errors, and outside `fallback()` to see user-visible outcomes.
-- Place **request transforms** (history pruning, prompt-cache hints) inside `agent()` around `model` so they run on every loop turn rather than only once on entry.
-- Place **hard budgets** (`capped`, turn limits) outside `agent()` so they count cumulative output across every turn in the loop.
+- Place **request transforms** (history pruning, prompt-cache hints) inside `agentLoop()` around `model` so they run on every loop turn rather than only once on entry.
+- Place **hard budgets** (`capped`, turn limits) outside `agentLoop()` so they count cumulative output across every turn in the loop.
 
 ## Pure Core Behind a Thin Stateful Decorator Shell
 
@@ -78,13 +78,13 @@ Decorators work best when the underlying contract stays intact. Stop adding wrap
 
 | Symptom | Better Alternative |
 |---|---|
-| Conversation history lives outside memory (for example, a `transcript.json` file that a `bash` tool edits mid-run) | Drop `agent()`, keep `tool()` and `answerWith()`, and write a plain `for (;;)` loop over the external store. |
-| Tool execution needs `ToolCall.id`, custom failure attachments, or custom scheduling | Pass a custom `Answer` callback to [`looping()`](/patterns/agent-loop) or copy and modify `looping()` directly. |
+| Conversation history lives outside memory (for example, a `transcript.json` file that a `bash` tool edits mid-run) | Drop `agentLoop()`, keep `tool()` and `answerWith()`, and write a plain `for (;;)` loop over the external store. |
+| Tool execution needs `ToolCall.id`, custom failure attachments, or custom scheduling | Pass a custom `Answer` callback to [`loop()`](/patterns/agent-loop) or copy and modify `loop()` directly. |
 | Three decorators coordinate via hidden shared flags | Replace the trio with one explicit function whose control flow reads top-to-bottom. |
 
 ## Related Recipes
 
 - [Middleware Around an Agent](/patterns/middleware) — Concrete `askedWith`, `reported`, `guarded`, and `capped` wrappers across all three seams.
 - [Tracing Providers](/patterns/tracing) — Non-invasive lifecycle observation (`asked`, `chunk`, `finished`, `failed`, `left`) with `@ai-patterns/observer`.
-- [Custom Agent Loop](/patterns/agent-loop) — Unpacking `looping()` and `@ai-patterns/agent` primitives when a plain loop is clearer than wrapping `agent()`.
-- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough of dropping `agent()` for a disk-backed `for (;;)` loop while wiring a paired `Provider` + `Tool` resource meter via decorators.
+- [Custom Agent Loop](/patterns/agent-loop) — Unpacking `loop()` and `@ai-patterns/agent-loop` primitives when a plain loop is clearer than wrapping `agentLoop()`.
+- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough of dropping `agentLoop()` for a disk-backed `for (;;)` loop while wiring a paired `Provider` + `Tool` resource meter via decorators.

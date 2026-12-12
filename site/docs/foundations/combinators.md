@@ -14,7 +14,7 @@ const workflow = new WorkflowRunner({
 });
 ```
 
-That introduces a second interface (`WorkflowRunner`) that cannot be dropped into an existing `agent()`, wrapped with `traced()`, or tested with `text()` without adapters.
+That introduces a second interface (`WorkflowRunner`) that cannot be dropped into an existing `agentLoop()`, wrapped with `traced()`, or tested with `text()` without adapters.
 
 Combinators stay **closed under composition**: every operator accepts `Provider` functions and returns a `Provider`.
 
@@ -22,7 +22,7 @@ Combinators stay **closed under composition**: every operator accepts `Provider`
 
 | Combinator | Arity | Purpose | Package / Recipe |
 |---|---|---|---|
-| `looping(model, answer)` | 1 `Provider` + callback | Repeats turns until no local tool calls remain | [`@ai-patterns/agent`](/packages/agent) |
+| `loop(model, answer)` | 1 `Provider` + callback | Repeats turns until no local tool calls remain | [`@ai-patterns/agent-loop`](/packages/agent-loop) |
 | `fallback(first, second)` | 2 `Provider`s | Switches to `second` if `first` throws before yielding chunks | [`@ai-patterns/fallback`](/packages/fallback) |
 | `pipeline(first, second)` | 2 `Provider`s | Feeds `first`'s final text as a user message to `second` | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `routed(pick)` | Dynamic `Provider` | Selects a target `Provider` per request | [Pipelines & Routers](/patterns/pipelines-and-routers) |
@@ -33,7 +33,7 @@ Because every combinator returns a `Provider`, binary operators chain across arb
 
 <<< ./combinators.test.ts#closure
 
-Opacity also guarantees uniformity: you can pass `flow` above into `agent()` as its model, expose `flow` through an HTTP endpoint package, or wrap `flow` in `traced()`.
+Opacity also guarantees uniformity: you can pass `flow` above into `agentLoop()` as its model, expose `flow` through an HTTP endpoint package, or wrap `flow` in `traced()`.
 
 ## Writing Custom Combinators
 
@@ -66,4 +66,4 @@ When writing a new combinator over `Provider`, preserve four invariants so calle
 
 - [Pipelines & Routers](/patterns/pipelines-and-routers) — `pipeline()`, `reduce()`, rule-based routing, and model-based routing.
 - [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — `fallback()`, call-site refusal handling, and cross-vendor history cleanup.
-- [Custom Agent Loop](/patterns/agent-loop) — `looping()` as a unary combinator from `Provider` to `Provider`.
+- [Custom Agent Loop](/patterns/agent-loop) — `loop()` as a unary combinator from `Provider` to `Provider`.

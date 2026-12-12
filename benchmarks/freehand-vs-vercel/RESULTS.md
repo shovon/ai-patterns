@@ -3,7 +3,7 @@
 **Date:** 2026-12-08  
 **Environment:** DigitalOcean `s-4vcpu-8gb` (Ubuntu 24.04 x86_64, Docker `sdk-bench-env:latest` with Xvfb `:99`, openbox, `xdotool`, `scrot`, Chromium, Tk/PIL, Python + `microsoft/FreeHand` `v0.1.3`; no GPU).  
 **Harnesses compared:**
-1. **`ai-patterns`** ([src/harnesses/ai-patterns.ts](src/harnesses/ai-patterns.ts)) — Freehand (`bash` + editable `/session/transcript.json` + `[harness]` meter) built on `@ai-patterns/agent` with a 25-line provider wrapper (`hit`) and zero copy of the loop.
+1. **`ai-patterns`** ([src/harnesses/ai-patterns.ts](src/harnesses/ai-patterns.ts)) — Freehand (`bash` + editable `/session/transcript.json` + `[harness]` meter) built on `@ai-patterns/agent-loop` with a 25-line provider wrapper (`hit`) and zero copy of the loop.
 2. **`vercel-freehand`** ([src/harnesses/vercel-freehand.ts](src/harnesses/vercel-freehand.ts)) — Equivalent Freehand harness built on Vercel AI SDK v7 (`ai@7.1.1`, `generateText` + `prepareStep` + `onStepFinish` + outer retry loop + 3-state `editPhase`).
 3. **`microsoft-freehand`** ([src/harnesses/microsoft-freehand.ts](src/harnesses/microsoft-freehand.ts)) — Verbatim `github.com/microsoft/FreeHand` (`v0.1.3`) Python runtime executed inside the task container via `bash /session/src/run.sh`, metrics parsed from `.state/meta.json` and `log/journal.jsonl`.
 4. **`vercel-idiomatic`** ([src/harnesses/vercel-idiomatic.ts](src/harnesses/vercel-idiomatic.ts)) — Idiomatic Vercel AI SDK (`ToolLoopAgent` + dedicated `bash`, `read_file`, `write_file`, `screenshot`, `desktop_action` tools + `pruneMessages`).
@@ -63,7 +63,7 @@ Token and cost accounting were cross-checked directly against the raw wire paylo
    - It lost heavily on multi-step terminal and complex GUI tasks because splitting `bash`/`read_file`/`write_file`/`screenshot`/`desktop_action` fragmented work into 35–47% more turns (`90` vs `67` on Claude; `87` vs `59` on GPT), compounded by `pruneMessages` triggering aggressively at `messages.length > 14` (breaking prompt-cache prefixes) and an unguarded `read_file`.
 
 4. **Task saturation (`96/96` = 100% pass rate):**
-   - These 12 custom 3–10 turn tasks do not fail frontier models at `effort: "high"`. They validate **runtime parity and ergonomics** on `@ai-patterns/agent` (zero overhead vs. Vercel AI SDK or Microsoft's Python reference), but do not stress-test 30–100+ turn context compaction, long-horizon `keep_reasoning_items` payoff, or crash recovery.
+   - These 12 custom 3–10 turn tasks do not fail frontier models at `effort: "high"`. They validate **runtime parity and ergonomics** on `@ai-patterns/agent-loop` (zero overhead vs. Vercel AI SDK or Microsoft's Python reference), but do not stress-test 30–100+ turn context compaction, long-horizon `keep_reasoning_items` payoff, or crash recovery.
 
 ---
 

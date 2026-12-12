@@ -2,7 +2,7 @@
 "@ai-patterns/endpoint-anthropic": minor
 ---
 
-Add `@ai-patterns/endpoint-anthropic`: expose any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent` as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler (`(request: Request) => Promise<Response>`), with zero runtime dependencies beyond `@ai-patterns/conversation`.
+Add `@ai-patterns/endpoint-anthropic`: expose any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler (`(request: Request) => Promise<Response>`), with zero runtime dependencies beyond `@ai-patterns/conversation`.
 
 Exports:
 

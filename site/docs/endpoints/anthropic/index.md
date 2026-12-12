@@ -1,6 +1,6 @@
 # Anthropic Endpoint
 
-`@ai-patterns/endpoint-anthropic` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent` as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or HTTP server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation`.
+`@ai-patterns/endpoint-anthropic` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as a stateless Anthropic Messages API (`/v1/messages`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or HTTP server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation`.
 
 ## Installation & Setup
 
@@ -88,13 +88,13 @@ const stream = sse(encodeEvents(reply(), { model: "my-model" }));
 
 ## Multi-Turn Agents (`turns`)
 
-`@ai-patterns/agent` streams contain multiple model turns separated by internal `ToolResult` chunks and multiple `End` chunks, while Anthropic's `/v1/messages` response represents a single `Message`:
+`@ai-patterns/agent-loop` streams contain multiple model turns separated by internal `ToolResult` chunks and multiple `End` chunks, while Anthropic's `/v1/messages` response represents a single `Message`:
 
 - **Single-turn providers (default):** Streaming (`turns: "stream"`) emits chunks with zero buffering as they arrive; non-streaming (`turns: "final"`) folds the reply into one `Message`. Paused continuations (`End.reason === "pause"`) merge into the same message with summed usage.
-- **Multi-turn `@ai-patterns/agent`:** Pass `{ turns: "final" }` to `anthropicEndpoint(myAgent, { turns: "final" })` so internal agent tool calls and tool results are hidden in both streaming and non-streaming responses while total token usage across all turns is preserved.
+- **Multi-turn `@ai-patterns/agent-loop`:** Pass `{ turns: "final" }` to `anthropicEndpoint(myAgent, { turns: "final" })` so internal agent tool calls and tool results are hidden in both streaming and non-streaming responses while total token usage across all turns is preserved.
 
 ```ts
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import { textPart, type End, type Part } from "@ai-patterns/conversation";
 import { anthropicEndpoint } from "@ai-patterns/endpoint-anthropic";
 
@@ -107,12 +107,11 @@ const clock = tool(
   async () => [textPart(new Date().toISOString())],
 );
 
-const clockAgent = agent(
+const clockAgent = agentLoop(
   async function* (): AsyncIterable<Part | End> {
     yield textPart("Ready.");
     yield { type: "end", reason: "stop" };
   },
-  [textPart("Use clock when asked the time.")],
   [clock],
 );
 

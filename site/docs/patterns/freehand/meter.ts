@@ -9,7 +9,7 @@ import {
   type ToolSpec,
   type Usage,
 } from "@ai-patterns/conversation";
-import type { Tool } from "@ai-patterns/agent";
+import type { Tool } from "@ai-patterns/agent-loop";
 
 export type Price = {
   /** Dollars per 1M tokens. */

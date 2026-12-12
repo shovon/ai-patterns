@@ -10,7 +10,7 @@ import {
   toolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { looping, type Answer } from "@ai-patterns/agent";
+import { loop, type Answer } from "@ai-patterns/agent-loop";
 import type { Model } from "./stand-ins.ts";
 
 const lookUpTool = {
@@ -48,9 +48,9 @@ const answer: Answer = (call, signal) => {
 // #region researcher
 /** A researcher, for any model: the loop, with its own filled in. */
 export const researcherWith = (model: Model): Model => {
-  const loop = looping(model, answer);
+  const looped = loop(model, answer);
   return (request) =>
-    loop({
+    looped({
       ...request,
       system: [
         textPart("You are a researcher. Look up what you need, then answer."),

@@ -16,7 +16,7 @@ import {
   type End,
   type Part,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import { traced } from "@ai-patterns/observer";
 import {
   calls,
@@ -34,48 +34,40 @@ const capitals: Record<string, string> = {
   "the capital of France": "Paris",
 };
 
-const researcher = agent(
-  researcherModel,
-  [textPart("You are a researcher. Look up what you need, then answer.")],
-  [
-    tool(
-      {
-        name: "look_up",
-        description: "Look a fact up.",
-        schema: {
-          type: "object",
-          properties: { about: { type: "string" } },
-          required: ["about"],
-        },
+const researcher = agentLoop(researcherModel, [
+  tool(
+    {
+      name: "look_up",
+      description: "Look a fact up.",
+      schema: {
+        type: "object",
+        properties: { about: { type: "string" } },
+        required: ["about"],
       },
-      async ({ about }) => [textPart(capitals[about] ?? "not known")],
-    ),
-  ],
-);
+    },
+    async ({ about }) => [textPart(capitals[about] ?? "not known")],
+  ),
+]);
 
 /** A lead, for any researcher: its one tool hands a task to it. */
 const leadWith = (researcher: Model) =>
-  agent(
-    leadModel,
-    [textPart("You are the lead. Hand out what has to be found out.")],
-    [
-      tool(
-        {
-          name: "research",
-          description: "Give a researcher one thing to find out.",
-          schema: {
-            type: "object",
-            properties: { task: { type: "string" } },
-            required: ["task"],
-          },
+  agentLoop(leadModel, [
+    tool(
+      {
+        name: "research",
+        description: "Give a researcher one thing to find out.",
+        schema: {
+          type: "object",
+          properties: { task: { type: "string" } },
+          required: ["task"],
         },
-        async ({ task }, signal) => {
-          const asked = { messages: [user(textPart(task))], signal };
-          return [textPart(await text(researcher(asked)))];
-        },
-      ),
-    ],
-  );
+      },
+      async ({ task }, signal) => {
+        const asked = { messages: [user(textPart(task))], signal };
+        return [textPart(await text(researcher(asked)))];
+      },
+    ),
+  ]);
 // #endregion agents
 
 // #region watched
@@ -178,7 +170,7 @@ const chiefModel = standIn((messages) => {
     : [textPart(`Reported: ${found}`)];
 });
 const chiefWith = (subLead: Model) =>
-  agent(chiefModel, [textPart("You are the chief.")], [
+  agentLoop(chiefModel, [
     tool(
       {
         name: "delegate",

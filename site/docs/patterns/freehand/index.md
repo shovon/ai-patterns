@@ -1,6 +1,6 @@
 # Freehand Agent Harness: Single-Turn Call
 
-This seven-part walkthrough builds a complete **Freehand** agent harness (inspired by *Freehand: The Bitter Lesson Comes to Agent Harnesses*, arXiv:2612.02442) from first principles on top of `@ai-patterns/conversation`, `@ai-patterns/agent`, and `@ai-patterns/provider-anthropic`.
+This seven-part walkthrough builds a complete **Freehand** agent harness (inspired by *Freehand: The Bitter Lesson Comes to Agent Harnesses*, arXiv:2612.02442) from first principles on top of `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, and `@ai-patterns/provider-anthropic`.
 
 Rather than locking a frontier model into fixed workflows, specialized tool suites, and hardcoded compaction thresholds, a Freehand harness gives the model three primitives:
 
@@ -28,7 +28,7 @@ Install the core package, the agent utilities, and the Anthropic provider plus S
 
 ```sh
 npm init -y && npm pkg set type=module
-npm install @ai-patterns/conversation @ai-patterns/agent @ai-patterns/provider-anthropic @anthropic-ai/sdk
+npm install @ai-patterns/conversation @ai-patterns/agent-loop @ai-patterns/provider-anthropic @anthropic-ai/sdk
 ```
 
 Set `ANTHROPIC_API_KEY` in your environment before running live calls.
