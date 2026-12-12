@@ -92,7 +92,7 @@ next.push(
 - `fallbacks` lists Anthropic fallback models to try if the primary model refuses a request. Supported fallback pairs are defined by Anthropic's Models API.
 - Per-attempt usage is reported in `turn.details?.anthropic?.usage.iterations`.
 - According to Anthropic's documentation, a triggered fallback emits an additional response block, which arrives as a `native` part.
-- Server-side `fallbacks` applies only within Anthropic models. For client-side fallback across arbitrary providers, use `unlessRefused()` (for refusals) or `fallback()` (for errors) from [`@ai-patterns/fallback`](/packages/fallback).
+- Server-side `fallbacks` applies only within Anthropic models. For client-side error fallback across arbitrary providers, use `fallback()` from [`@ai-patterns/fallback`](/packages/fallback).
 
 ## Per-Request Timeouts, Retries & Headers
 

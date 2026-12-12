@@ -30,14 +30,12 @@ Apply the same rule to application entrypoints: accept `model` and environment d
 
 <<< ./deferred-wiring.test.ts#app-factory
 
-## Explicit Capability Passing (`open`, `heard`, `inView`)
+## Explicit Capability Passing (`traced` & `signal`)
 
-When nested components—such as sub-agents running inside tools—need to report progress or check cancellation, applications often reach for global event buses or `AsyncLocalStorage`. Both hide data flow and couple unrelated modules to ambient runtime state.
-
-`ai-patterns` passes capabilities explicitly:
+When nested components—such as sub-agents running inside tools—need to report progress or check cancellation, applications often reach for global event buses or hidden singletons. Explicit capability passing keeps data flow visible in function parameters:
 
 - **Cancellation (`request.signal`):** Forwarded down through every `Provider` and `Tool` invocation as an explicit parameter.
-- **Sub-agent observation (`say` / `hear`):** `@ai-patterns/observer` defers closure creation behind `open((say) => provider)`. When a caller invokes the provider directly, `say` is a no-op. When a caller wraps the provider with `inView()`, `inView()` supplies a `hear` callback on the request and interleaves nested `Work` chunks into the outer stream:
+- **Sub-agent observation (`traced` + sink parameter):** Accept an optional callback (or wrap the sub-agent with `traced()` before passing it into the parent factory). Callers that omit the callback read the parent normally; callers that pass a sink receive sub-agent lifecycle events out-of-band without altering the parent's `Part` stream:
 
 <<< ./deferred-wiring.test.ts#capability-passing
 
@@ -48,12 +46,12 @@ Neither `agent()` nor the intermediate `delegate` tool needs to know whether any
 | Code Location | Prefer | Reason |
 |---|---|---|
 | Shared modules and packages | Plain data (`{ system, tools }`) or factories (`toolIn(deps)`) | Preserves model, tool, and loop seams for callers and tests. |
-| Nested observable agents | `open((say) => provider)` | Lets callers opt into sub-agent telemetry via `inView()` without globals. |
+| Nested observable agents | Factory accepting a sub-agent provider (wrapped with `traced()`) | Lets callers wire out-of-band sub-agent telemetry per request without globals or synthetic stream parts. |
 | Application entrypoints & HTTP handlers | Final `agent(model, system, tools)` closure | Seals wiring in one place so downstream consumers only see a `Provider`. |
 
 ## Related Recipes
 
 - [Sharing Agents as Plain Data](/patterns/sharing-an-agent) — Full walkthrough of exporting `{ system, tools }` across packages.
-- [Observing Sub-Agents](/patterns/observing-sub-agents) — Complete implementation and rules for `open()`, `heard()`, and `inView()`.
+- [Observing Sub-Agents](/patterns/observing-sub-agents) — Out-of-band sub-agent observation and usage aggregation with `traced()`.
 - [Sub-Agents](/patterns/sub-agents) — Delegating work from one agent to another `Provider` inside a tool runner.
 - [Freehand Agent Harness: Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) — Parameterizing `bashIn(cwd)` and `run()` so all Claude, tool, and meter wiring stays in `if (import.meta.main)`.

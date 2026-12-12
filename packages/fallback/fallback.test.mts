@@ -8,14 +8,12 @@ import {
   collect,
   text,
   textPart,
-  toolResult,
   user,
   type AnyMessage,
   type End,
   type Part,
   type Provider,
   type Takes,
-  type ToolCall,
 } from "@ai-patterns/conversation";
 import {
   cleaned as forClaude,
@@ -23,7 +21,7 @@ import {
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
 import { cleaned as forGpt, type OpenAIOut, type OpenAIRequest } from "@ai-patterns/provider-openai";
-import { fallback, unlessRefused } from "./fallback.ts";
+import { fallback } from "./fallback.ts";
 
 // ── Stand-ins ───────────────────────────────────────────────────────────────
 
@@ -31,7 +29,6 @@ type Model = Provider<AnyMessage, Part>;
 type Chunk = Part | End;
 
 const stop: End = { type: "end", reason: "stop" };
-const refusal: End = { type: "end", reason: "refusal" };
 const question = { messages: [user(textPart("What is the capital of Peru?"))] };
 
 /** A provider that yields `chunks`, and then throws `fails` if there is one. */
@@ -193,97 +190,6 @@ test("a fallback is a provider, so a list of them folds into one", async () => {
   assert.equal(await text(any(question)), "It is Lima.");
 });
 
-// ── `unlessRefused` ─────────────────────────────────────────────────────────
-
-const declines = gives([textPart("I cannot"), refusal]);
-
-test("a first that does not decline is read as it is, chunk for chunk", async () => {
-  const first = gives([textPart("It "), textPart("is Lima."), stop]);
-  const second = counted(says("It is Paris."));
-
-  assert.deepEqual(
-    await shown(unlessRefused(first, second.provider)),
-    await shown(first),
-  );
-  assert.deepEqual(
-    await collect(unlessRefused(first, second.provider)(question)),
-    await collect(first(question)),
-  );
-  assert.equal(second.asked.length, 0);
-});
-
-test("a first that declines gives way to the second, and nothing of it is shown", async () => {
-  const second = counted(says("It is Lima."));
-
-  assert.deepEqual(
-    await shown(unlessRefused(declines, second.provider)),
-    await shown(says("It is Lima.")),
-  );
-  assert.equal(second.asked[0], question);
-});
-
-test("nothing of the first is shown until it has ended", async () => {
-  const order: string[] = [];
-  const first: Model = async function* () {
-    order.push("the first speaks");
-    yield textPart("It is Lima.");
-    order.push("the first ends");
-    yield stop;
-  };
-
-  for await (const chunk of unlessRefused(first, declines)(question))
-    order.push(`the reader is shown ${chunk.type}`);
-
-  assert.deepEqual(order, [
-    "the first speaks",
-    "the first ends",
-    "the reader is shown text",
-    "the reader is shown end",
-  ]);
-});
-
-test("only how the first ended counts: a turn that declined on the way does not", async () => {
-  const call: ToolCall = { type: "tool_call", id: "a", name: "look_up", input: {} };
-  // An agent's stream: a turn that declines, then a turn that answers.
-  const recovered = gives([textPart("I cannot"), refusal, textPart("It is Lima."), stop]);
-  // And one that ends on a tool's result, with no turn after it.
-  const waiting = gives([call, stop, toolResult(call, [textPart("Lima")])]);
-  const second = counted(says("It is Paris."));
-
-  for (const first of [recovered, waiting])
-    assert.deepEqual(
-      await shown(unlessRefused(first, second.provider)),
-      await shown(first),
-    );
-  assert.equal(second.asked.length, 0);
-});
-
-test("a stream with no end is passed on as it came", async () => {
-  const cut = gives([textPart("It is")]);
-
-  assert.deepEqual(await shown(unlessRefused(cut, declines)), await shown(cut));
-});
-
-test("a first that fails throws, with nothing shown, and the second is not asked", async () => {
-  const halfway = gives([textPart("It is")], "the line dropped");
-  const second = counted(says("It is Lima."));
-
-  assert.deepEqual(await shown(unlessRefused(halfway, second.provider)), {
-    chunks: [],
-    threw: "the line dropped",
-  });
-  assert.equal(second.asked.length, 0);
-});
-
-test("the two go together: a first that fails or declines gives way", async () => {
-  const second = says("It is Lima.");
-  const careful = (first: Model) =>
-    fallback(unlessRefused(first, second), second);
-
-  for (const first of [down(), declines])
-    assert.equal(await text(careful(first)(question)), "It is Lima.");
-});
-
 // ── Two that are not alike ──────────────────────────────────────────────────
 
 // Two made-up providers that take different requests and give different
@@ -301,10 +207,6 @@ const red: Takes<AskedRed, Red> = async function* ({ settings }) {
 const blue: Takes<AskedBlue, Blue> = async function* ({ settings }) {
   yield { type: "blue", said: settings.blue.words };
   yield stop;
-};
-const refusing: Takes<AskedRed, Red> = async function* () {
-  yield { type: "red", said: "I cannot" };
-  yield refusal;
 };
 
 /** The parts a stream gives, without each turn's end. */
@@ -334,21 +236,8 @@ test("two that are not alike go behind one fallback: it takes a request both tak
   void (() => either({ settings: { red: { works: true } } }));
 });
 
-test("the same holds of a first that declines", async () => {
-  const careful = unlessRefused(refusing, blue);
-  careful satisfies Takes<AskedRed & AskedBlue, Red | Blue>;
-
-  assert.deepEqual(
-    await partsOf(
-      careful({ settings: { red: { works: true }, blue: { words: "blue answers" } } }),
-    ),
-    [{ type: "blue", said: "blue answers" }],
-  );
-});
-
 test("two that are alike are as they were: the request is the one both take", () => {
   fallback(red, red) satisfies Takes<AskedRed, Red>;
-  unlessRefused(blue, blue) satisfies Takes<AskedBlue, Blue>;
 });
 
 // ── Any provider ────────────────────────────────────────────────────────────
@@ -358,10 +247,9 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut>) => {
   // Each gives back what it was given: the same request in, the provider's
   // own parts out.
   const steady = fallback(claude, claude);
-  const careful = unlessRefused(steady, claude);
-  careful satisfies Takes<AnthropicRequest, AnthropicOut>;
+  steady satisfies Takes<AnthropicRequest, AnthropicOut>;
 
-  return careful({
+  return steady({
     messages: [],
     settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
@@ -383,8 +271,8 @@ void (async (
   const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
     gpt({ ...request, messages: forGpt(request.messages), settings: { model: "gpt-5.5" } });
 
-  // Claude, or GPT when Claude fails or declines.
-  const either = fallback(unlessRefused(opus, gpt55), gpt55);
+  // Claude, or GPT when Claude fails before yielding.
+  const either = fallback(opus, gpt55);
   either satisfies Takes<
     Omit<AnthropicRequest, "settings"> & Omit<OpenAIRequest, "settings">,
     AnthropicOut | OpenAIOut

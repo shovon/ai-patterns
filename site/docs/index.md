@@ -50,8 +50,8 @@ All twelve packages ship as ES modules with TypeScript types included.
 | --- | --- | --- |
 | [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, schema validation, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
 | [`@ai-patterns/agent`](/packages/agent) | Reusable tool loop (`looping`) and `agent()` wrapper that returns a `Provider`. Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/agent) |
-| [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`) and sub-agent stream observation (`open`, `heard`, `inView`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
-| [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`) and refusals (`unlessRefused`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
+| [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
+| [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
 | [`@ai-patterns/provider-anthropic`](/providers/anthropic/) | Provider for the Anthropic Messages API. Bring your own `@anthropic-ai/sdk`. | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |
 | [`@ai-patterns/provider-openai`](/providers/openai/) | Provider for the OpenAI Responses API. Bring your own `openai` SDK. | Not yet |
 | [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/) | Provider for OpenAI-compatible Chat Completions APIs under any vendor name. Bring your own `openai` SDK. | Not yet |

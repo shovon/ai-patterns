@@ -24,7 +24,6 @@ In `ai-patterns`, every extension point is a narrow single-function contract:
 |---|---|---|
 | `Provider` / `Takes<R, Out>` | `(request: R) => AsyncIterable<Out \| End>` | Every provider, agent, fallback, pipeline, and router |
 | `Answer` | `(call: ToolCall, signal?: AbortSignal) => Promise<ToolResult \| undefined> \| ToolResult \| undefined` | `looping()` in `@ai-patterns/agent` |
-| `Say` | `(work: Work) => void` | `open()`, `heard()`, and `inView()` in `@ai-patterns/observer` |
 | `see` | `(seen: Seen<R, Out>) => void` | `traced()` in `@ai-patterns/observer` |
 | `pick` | `(request: R) => Provider \| Promise<Provider>` | `routed()` in [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `change` | `(request: R) => R` | `askedWith()` in [Middleware Around an Agent](/patterns/middleware) |

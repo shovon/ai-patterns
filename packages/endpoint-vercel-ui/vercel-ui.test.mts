@@ -21,7 +21,6 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { agent, tool } from "@ai-patterns/agent";
-import { inView, open, type Work } from "@ai-patterns/observer";
 import {
   UI_MESSAGE_STREAM_HEADERS,
   VercelUiEndpointError,
@@ -371,29 +370,33 @@ test("real ai SDK: multi-turn @ai-patterns/agent streams multiple steps + tool o
   assert.equal(textUiPart.text, "The time is 2026-12-10T19:00:00Z.");
 });
 
-test("real ai SDK: @ai-patterns/observer inView Work chunks emit as data-work parts", async () => {
-  const provider = inView(
-    open((say) =>
-      async function* (_req: VercelUiEndpointRequest): AsyncIterable<Part | End> {
-        say({ type: "work", by: "researcher", part: textPart("Searching docs...") });
-        yield textPart("Final synthesis.");
-        yield { type: "end", reason: "stop" };
-      },
-    ),
-  );
+test("real ai SDK: custom parts emit as data-* parts via mapPart", async () => {
+  type ProgressPart = Part & { type: "progress"; label: string };
+  const provider = async function* (
+    _req: VercelUiEndpointRequest,
+  ): AsyncIterable<Part | End> {
+    yield { type: "progress", label: "Searching docs..." } as ProgressPart;
+    yield textPart("Final synthesis.");
+    yield { type: "end", reason: "stop" };
+  };
 
   const response = toUIMessageStreamResponse(
     provider({ messages: [user(textPart("Research"))], settings: {} }),
-    { messageId: fixedId },
+    {
+      messageId: fixedId,
+      mapPart: (part) =>
+        part.type === "progress"
+          ? { type: "data-progress", data: { label: (part as ProgressPart).label } }
+          : undefined,
+    },
   );
 
   const { message } = await readFinalUIMessageFromResponse(response);
-  const workPart = message.parts.find((p) => p.type === "data-work") as
-    | { type: string; data: Work }
+  const progressPart = message.parts.find((p) => p.type === "data-progress") as
+    | { type: string; data: { label: string } }
     | undefined;
-  assert.ok(workPart, "expected data-work part");
-  assert.equal(workPart.data.by, "researcher");
-  assert.deepEqual(workPart.data.part, textPart("Searching docs..."));
+  assert.ok(progressPart, "expected data-progress part");
+  assert.equal(progressPart.data.label, "Searching docs...");
 });
 
 test("encodeChunks: includeNative emits data-native and tool error emits tool-output-error", async () => {

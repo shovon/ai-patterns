@@ -82,7 +82,6 @@ For stateless routes where `useChat` POSTs the full `{ id, messages: UIMessage[]
 | `ToolResult` | `tool-output-available` (or `tool-output-error` when `error: true`) |
 | `SourcePart` | `source-url` (when `url` is present) or `source-document` |
 | `FilePart` | `file` (`data:` URI for base64 or direct URL) |
-| `@ai-patterns/observer` `Work` | `data-work` (enabled by default via `includeWork: true`) |
 | `NativePart` | `data-native` (opt-in via `includeNative: true`) |
 | Custom parts | Mapped via `options.mapPart(part)` |
 

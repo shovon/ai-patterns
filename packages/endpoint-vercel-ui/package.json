@@ -36,7 +36,6 @@
   },
   "devDependencies": {
     "@ai-patterns/agent": "*",
-    "@ai-patterns/observer": "*",
     "@types/node": "^26.6.6",
     "ai": "^7.1.0",
     "typescript": "^7.0.2"

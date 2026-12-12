@@ -10,17 +10,16 @@ import {
   type Takes,
 } from "@ai-patterns/conversation";
 import { agent, tool } from "@ai-patterns/agent";
-import { fallback, unlessRefused } from "@ai-patterns/fallback";
+import { fallback } from "@ai-patterns/fallback";
 import { lastAsked, standIn, type Model } from "../patterns/stand-ins.ts";
 
 // #region closure
 const unreliable = standIn(() => {
   throw new Error("primary unavailable");
 });
-const cautious: Model = async function* () {
-  yield textPart("I cannot answer that.");
-  yield { type: "end", reason: "refusal" };
-};
+const overloaded = standIn(() => {
+  throw new Error("backup overloaded");
+});
 const steady = standIn(() => [textPart("Lima")]);
 const polish = standIn((messages) => [
   textPart(`Answer: ${lastAsked(messages)}.`),
@@ -34,9 +33,7 @@ const pipeline =
   };
 
 // Every combinator returns a Model, so arbitrary nesting stays a single Model.
-const resilient = [unreliable, cautious, steady].reduce((first, second) =>
-  fallback(unlessRefused(first, second), second),
-);
+const resilient = [unreliable, overloaded, steady].reduce(fallback);
 const flow: Model = pipeline(resilient, polish);
 
 // Callers consume `flow` identically to a single base model call.

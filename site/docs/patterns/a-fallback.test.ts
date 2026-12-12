@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 // #region ask
 import { collect, text, textPart, user } from "@ai-patterns/conversation";
-import { fallback, unlessRefused } from "@ai-patterns/fallback";
+import { fallback } from "@ai-patterns/fallback";
 import { standIn, type Model } from "./stand-ins.ts";
 
 const down: Model = async function* () {
@@ -27,23 +27,16 @@ const declines: Model = async function* () {
   yield textPart("I cannot");
   yield { type: "end", reason: "refusal" };
 };
-const careful = unlessRefused(declines, steady);
 
-assert.equal(await text(careful(question)), "It is Lima.");
+const reply = await collect(declines(question));
+const last = reply.at(-1);
+const resolved =
+  last?.from === "model" && last.end === "refusal"
+    ? await collect(steady(question))
+    : reply;
+
+assert.deepEqual(resolved, await collect(steady(question)));
 // #endregion declined
-
-// #region both
-// One that fails or declines gives way: the two go together.
-const either = (first: Model, second: Model) =>
-  fallback(unlessRefused(first, second), second);
-
-assert.equal(await text(either(down, steady)(question)), "It is Lima.");
-assert.equal(await text(either(declines, steady)(question)), "It is Lima.");
-// #endregion both
-
-// One that does not decline is passed on as it was.
-const whole = await collect(steady(question));
-assert.deepEqual(await collect(unlessRefused(steady, down)(question)), whole);
 
 // Once something has been said, a failure is the caller's to see.
 const halfway: Model = async function* () {

@@ -9,5 +9,5 @@ Exports:
 - `vercelUiEndpoint(provider, options?)`: stateless Web Fetch handler for default `useChat` POST requests, with `AbortSignal` cancellation and HTTP/SSE error handling.
 - `toUIMessageStreamResponse(stream, options?)`: direct `Response` helper for routes owning canonical `@ai-patterns/conversation` history.
 - `decode(body, options?)` & `fromUIMessages(uiMessages, options?)`: converts Vercel `UIMessage[]` (including multi-step tool calls/outputs and `data-native`) into `@ai-patterns/conversation` messages.
-- `encodeChunks(stream, options?)` & `sse(chunks, options?)`: translates conversation streams (including multi-turn agents, unanswered client tools, and `@ai-patterns/observer` `Work` parts) into UI Message Stream v1 SSE chunks.
+- `encodeChunks(stream, options?)` & `sse(chunks, options?)`: translates conversation streams (including multi-turn agents and unanswered client tools) into UI Message Stream v1 SSE chunks.
 - `UI_MESSAGE_STREAM_HEADERS` & `VercelUiEndpointError`.

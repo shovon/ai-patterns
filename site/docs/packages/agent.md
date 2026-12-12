@@ -339,7 +339,7 @@ An agent accepts the same request shape as its underlying `model` and merges cal
 
 - **`request.system`:** Appended after the agent's `system` with a blank line between them using `joined(agentSystem, request.system)`.
 - **`request.tools`:** Appended after the agent's own `specs` (`[...specs, ...(request.tools ?? [])]`). The agent has no runner for `request.tools`, so calls to those tools remain pending in history for the caller to resolve.
-- **All other fields:** `settings`, `shape`, `signal`, and any extension fields (such as `hear` from [`@ai-patterns/observer`](/packages/observer)) are forwarded to `model` unchanged.
+- **All other fields:** `settings`, `shape`, `signal`, and any custom extension fields are forwarded to `model` unchanged.
 
 Because an agent is a provider, nesting `agent()` layers instructions and tools, and an agent with empty instructions and empty tools behaves identically to `model`:
 
@@ -455,7 +455,7 @@ Four common changes require no fork of `agent()`—each is a small wrapper shown
 ### Limits
 
 - **Strip unfinished turns before resuming:** Stop-and-resume equivalence applies only between complete turns and between tool results. If a stream terminated before its `End` chunk, `history` ends with a model message lacking `end`. Remove that incomplete message before calling the agent again.
-- **Sub-agent internals are hidden from the outer stream:** When an agent runs inside another agent's tool runner, the outer stream receives only the tool result, not the sub-agent's intermediate turns or token usage. Use [`@ai-patterns/observer`](/packages/observer) (`open`, `heard`, `inView`) to surface sub-agent work without modifying either agent (see [Observing Sub-Agents](/patterns/observing-sub-agents)).
+- **Sub-agent internals are hidden from the outer stream:** When an agent runs inside another agent's tool runner, the outer stream receives only the tool result, not the sub-agent's intermediate turns or token usage. Wrap the sub-agent with `traced()` from [`@ai-patterns/observer`](/packages/observer) to observe sub-agent work out-of-band without modifying either agent (see [Observing Sub-Agents](/patterns/observing-sub-agents)).
 - **Sub-agents cannot pause for external tool calls inside `text()`:** Calling a sub-agent inside a tool runner via `text(subAgent(...))` expects it to run to completion. If the sub-agent stops on an unhandled tool call, `text()` throws and the outer model receives a `toolFailure`. Resuming a paused sub-agent requires persisting the sub-agent's own history externally.
 - **Unique tool names per model call:** Two tools on the same agent with the same name throw at `agent()` creation. A collision between an agent tool and `request.tools` throws on the first read of the stream—this includes wrapping one agent inside another, because the outer agent's tools arrive in the inner agent's `request.tools`. By contrast, a sub-agent invoked inside a tool runner receives its own request and may reuse tool names.
 - **Closure boundary:** `agent()` closes over `model`, `tools`, and `looping()`. Wrapping an already-created agent sees only the outer stream; it cannot wrap individual tool runners or modify requests sent to `model` on subsequent turns inside a single run (such as reloading history edited on disk mid-run). Export plain `{ system, tools }` definitions when callers need those hooks (see [Sharing Agents as Plain Data](/patterns/sharing-an-agent)).

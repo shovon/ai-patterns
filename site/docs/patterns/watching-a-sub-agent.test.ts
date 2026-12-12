@@ -13,10 +13,11 @@ import {
   totalUsage,
   user,
   type AnyMessage,
+  type End,
   type Part,
 } from "@ai-patterns/conversation";
 import { agent, tool } from "@ai-patterns/agent";
-import { heard, inView, isWork, open } from "@ai-patterns/observer";
+import { traced } from "@ai-patterns/observer";
 import {
   calls,
   lastAsked,
@@ -77,51 +78,50 @@ const leadWith = (researcher: Model) =>
   );
 // #endregion agents
 
-// #region together
-/** A run of the researcher is named by what it was asked. */
-const named = ({ messages }: { messages: readonly AnyMessage[] }) =>
-  `the researcher, on "${lastAsked(messages)}"`;
+// #region watched
+/** Wraps a provider with `traced()`, tagging each chunk with a per-run label. */
+const watched = (
+  label: (messages: readonly AnyMessage[]) => string,
+  provider: Model,
+  onChunk: (by: string, chunk: Part | End) => void,
+): Model =>
+  async function* (request) {
+    const by = label(request.messages);
+    const wrapped = traced(provider, (seen) => {
+      if (seen.type === "chunk") onChunk(by, seen.chunk);
+    });
+    yield* wrapped(request);
+  };
+// #endregion watched
 
-const lead = open((say) => leadWith(heard(named, researcher, say)));
-
+// #region steps
 const question = [user(textPart("What are the capitals of Peru and France?"))];
-// #endregion together
+const lines: string[] = [];
 
-// #region as-ever
+const lead = leadWith(
+  watched(
+    (messages) => `the researcher, on "${lastAsked(messages)}"`,
+    researcher,
+    (by, chunk) => {
+      if (isToolCall(chunk)) lines.push(`${by} calls ${chunk.name}`);
+      if (isText(chunk)) lines.push(`${by} says ${chunk.text}`);
+    },
+  ),
+);
+
 let history: readonly AnyMessage[] = question;
 for await (const chunk of lead({ messages: history })) {
   history = append(history, chunk);
 }
 
-// The lead's two calls, their results, and its answer. Nothing else.
+// The lead's stream contains only the lead's own turns and tool results.
 assert.deepEqual(
   history.map((message) => message.from),
   ["user", "model", "tool", "model"],
 );
 assert.equal(textIn(history.at(-1)!.content), "It is Lima. It is Paris.");
-// #endregion as-ever
 
-// #region in-view
-const lines: string[] = [];
-
-let seen: readonly AnyMessage[] = question;
-for await (const chunk of inView(lead)({ messages: seen })) {
-  if (isWork(chunk)) {
-    // What was done for the lead: looked at, and not kept.
-    const { by, part } = chunk;
-    if (isToolCall(part)) lines.push(`${by} calls ${part.name}`);
-    if (isText(part)) lines.push(`${by} says ${part.text}`);
-  } else {
-    // The lead's own: folded as ever.
-    seen = append(seen, chunk);
-  }
-}
-
-// The lead's own history is what it was with nothing asked for.
-assert.deepEqual(seen, history);
-
-// The two researchers worked at once, so their lines are mixed together.
-// Each one's own are in order, under its name.
+// Both concurrent researcher runs reported their steps out-of-band.
 const of = (task: string) =>
   lines.filter((line) => line.startsWith(`the researcher, on "${task}"`));
 assert.deepEqual(of("What is the capital of Peru?"), [
@@ -132,23 +132,29 @@ assert.deepEqual(of("What is the capital of France?"), [
   'the researcher, on "What is the capital of France?" calls look_up',
   'the researcher, on "What is the capital of France?" says It is Paris.',
 ]);
-// #endregion in-view
+// #endregion steps
 
 // #region keep
-// What each run did, under its name: a history of its own.
+// Fold each sub-agent run into its own history keyed by run label.
 const runs = new Map<string, readonly AnyMessage[]>();
 
+const trackedLead = leadWith(
+  watched(
+    (messages) => `the researcher, on "${lastAsked(messages)}"`,
+    researcher,
+    (by, chunk) => {
+      const soFar = runs.get(by) ?? [];
+      runs.set(by, append(soFar, chunk));
+    },
+  ),
+);
+
 let own: readonly AnyMessage[] = question;
-for await (const chunk of inView(lead)({ messages: own })) {
-  if (isWork(chunk)) {
-    const soFar = runs.get(chunk.by) ?? [];
-    runs.set(chunk.by, append(soFar, chunk.part));
-  } else {
-    own = append(own, chunk);
-  }
+for await (const chunk of trackedLead({ messages: own })) {
+  own = append(own, chunk);
 }
 
-// Two runs, and each is a call, its result, and an answer.
+// Two runs, each with a model tool call, tool result, and final answer.
 assert.equal(runs.size, 2);
 for (const work of runs.values())
   assert.deepEqual(
@@ -156,22 +162,22 @@ for (const work of runs.values())
     ["model", "tool", "model"],
   );
 
-// The lead's history counts the lead's two requests alone. Each stand-in
-// turn costs 5 tokens of output, and the researchers made four more.
+// The lead's history counts only the lead's 10 output tokens; each researcher
+// run adds another 10 output tokens.
 const theirs = [...runs.values()].map((work) => totalUsage(work).output);
 assert.equal(totalUsage(own).output, 10);
 assert.deepEqual(theirs, [10, 10]);
 // #endregion keep
 
 // #region deeper
-// A chief hands the whole question to the lead.
+// Multi-level delegation: wrap each level with the same `watched` helper.
 const chiefModel = standIn((messages) => {
   const [found] = toldSince(messages);
   return found === undefined
     ? [calls("all", "delegate", { task: lastAsked(messages) })]
     : [textPart(`Reported: ${found}`)];
 });
-const chiefWith = (lead: Model) =>
+const chiefWith = (subLead: Model) =>
   agent(chiefModel, [textPart("You are the chief.")], [
     tool(
       {
@@ -185,44 +191,40 @@ const chiefWith = (lead: Model) =>
       },
       async ({ task }, signal) => {
         const asked = { messages: [user(textPart(task))], signal };
-        return [textPart(await text(lead(asked)))];
+        return [textPart(await text(subLead(asked)))];
       },
     ),
   ]);
 
-const chief = open((say) => chiefWith(heard(() => "the lead", lead, say)));
-
-// Every call that was made, with who made it, and for whom.
 const made: string[] = [];
-for await (const chunk of inView(chief)({ messages: question })) {
-  const path: string[] = [];
-  let part: Part = chunk;
-  while (isWork(part)) {
-    path.push(part.by);
-    part = part.part;
-  }
-  if (isToolCall(part)) made.push([...path, `calls ${part.name}`].join(" › "));
-}
+const recordCall = (by: string, chunk: Part | End) => {
+  if (isToolCall(chunk)) made.push(`${by} calls ${chunk.name}`);
+};
 
+const deepResearcher = watched(
+  (messages) => `researcher (${lastAsked(messages)})`,
+  researcher,
+  recordCall,
+);
+const deepLead = watched(() => "lead", leadWith(deepResearcher), recordCall);
+const chief = watched(() => "chief", chiefWith(deepLead), recordCall);
+
+assert.equal(
+  await text(chief({ messages: question })),
+  "Reported: It is Lima. It is Paris.",
+);
 assert.deepEqual(made.slice(0, 3), [
-  "calls delegate",
-  "the lead › calls research",
-  "the lead › calls research",
+  "chief calls delegate",
+  "lead calls research",
+  "lead calls research",
 ]);
 assert.deepEqual(made.slice(3).sort(), [
-  'the lead › the researcher, on "What is the capital of France?" › calls look_up',
-  'the lead › the researcher, on "What is the capital of Peru?" › calls look_up',
+  "researcher (What is the capital of France?) calls look_up",
+  "researcher (What is the capital of Peru?) calls look_up",
 ]);
 // #endregion deeper
 
-// It is still read as a model is.
-assert.equal(
-  await text(lead({ messages: question })),
-  "It is Lima. It is Paris.",
-);
-
-// With nothing asked for, its stream is that of the same two with nothing
-// heard, chunk for chunk.
+// Without any observation wrapper, `leadWith(researcher)` streams identically.
 const read = async (provider: Model) => {
   const chunks: Part[] = [];
   for await (const chunk of provider({ messages: question })) chunks.push(chunk);
