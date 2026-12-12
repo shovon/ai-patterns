@@ -302,7 +302,7 @@ export type DecodedOpenAIRequest = {
 };
 
 /**
- * How multi-turn streams (such as `@ai-patterns/agent`) are emitted:
+ * How multi-turn streams (such as `@ai-patterns/agent-loop`) are emitted:
  * - `"stream"` (default for `encodeEvents` / streaming requests): streams chunks
  *   with zero buffering, skips `ToolResult` chunks, sums usage across turns, and
  *   closes with the final turn's status.
@@ -2421,7 +2421,7 @@ const jsonErrorResponse = (
 
 /**
  * Exposes any `@ai-patterns/conversation` provider, fallback chain, traced
- * provider, or `@ai-patterns/agent` as a stateless OpenAI Responses API
+ * provider, or `@ai-patterns/agent-loop` as a stateless OpenAI Responses API
  * (`/v1/responses`) Web Fetch handler (`(request: Request) => Promise<Response>`).
  *
  * Performs no socket or server I/O of its own: feed the returned handler into

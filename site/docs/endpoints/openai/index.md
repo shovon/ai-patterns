@@ -1,6 +1,6 @@
 # OpenAI Responses Endpoint
 
-`@ai-patterns/endpoint-openai` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent` as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or HTTP server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation`.
+`@ai-patterns/endpoint-openai` exposes any `@ai-patterns/conversation` provider, fallback chain, traced provider, or `@ai-patterns/agent-loop` as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler (`(request: Request) => Promise<Response>`). It performs no socket or HTTP server I/O and has zero runtime dependencies beyond `@ai-patterns/conversation`.
 
 ## Installation & Setup
 
@@ -82,7 +82,7 @@ const stream = sse(encodeEvents(reply(), { model: "gpt-5" }));
 ## Multi-Turn Agents (`turns`)
 
 - **Single-turn providers (default):** Streaming (`turns: "stream"`) emits events with zero buffering; non-streaming (`turns: "final"`) folds the reply into a `Response` object.
-- **Multi-turn `@ai-patterns/agent`:** Pass `{ turns: "final" }` to `openaiEndpoint(myAgent, { turns: "final" })` so internal agent tool calls and results are hidden in both streaming and non-streaming modes while summing total token usage across turns.
+- **Multi-turn `@ai-patterns/agent-loop`:** Pass `{ turns: "final" }` to `openaiEndpoint(myAgent, { turns: "final" })` so internal agent tool calls and results are hidden in both streaming and non-streaming modes while summing total token usage across turns.
 
 ## HTTP Errors & Cancellation
 

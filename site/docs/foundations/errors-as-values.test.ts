@@ -13,7 +13,7 @@ import {
   type AnyMessage,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { answerWith, tool } from "@ai-patterns/agent";
+import { answerWith, tool } from "@ai-patterns/agent-loop";
 import { traced, type Seen } from "@ai-patterns/observer";
 import type { Model } from "../patterns/stand-ins.ts";
 

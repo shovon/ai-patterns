@@ -13,7 +13,7 @@ Core design properties:
 - **Invisible to wrapped providers:** Observation is wired at composition time; models, agents, and tools need no logging or tracing hooks.
 - **Preserves the provider interface:** `traced()` accepts any provider and returns a provider with the exact same request type and chunk stream—no synthetic `Part` types and no extra `Request` fields.
 - **No logging or storage opinions:** Events are delivered out-of-band as plain values (`Seen`) for you to log, trace, aggregate, or export (for example, to OpenTelemetry spans).
-- **No options object:** Depends only on `@ai-patterns/conversation` (works with [`@ai-patterns/agent`](/packages/agent) or any custom loop). To customize behavior beyond the fixed rules below, copy and edit the short implementation in [Tracing Providers](/patterns/tracing).
+- **No options object:** Depends only on `@ai-patterns/conversation` (works with [`@ai-patterns/agent-loop`](/packages/agent-loop) or any custom loop). To customize behavior beyond the fixed rules below, copy and edit the short implementation in [Tracing Providers](/patterns/tracing).
 
 ## Tracing a Provider (`traced`)
 

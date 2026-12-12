@@ -2,7 +2,7 @@
   "name": "ai-patterns-site",
   "private": true,
   "type": "module",
-  "//": "Not a workspace, so that what builds the site is kept out of the lockfile the packages are released from. Run `npm install` here. The library is read as source from `../packages`, through the `@ai-patterns/source` condition, so an example on a page is run against whatever is checked out. `@ai-patterns/agent`, `@ai-patterns/fallback` and `@ai-patterns/observer` each depend on `@ai-patterns/conversation`, and find it where the workspace links it, in the repo's own `node_modules`: so the workspace is installed too, as it is on any machine the library is worked on.",
+  "//": "Not a workspace, so that what builds the site is kept out of the lockfile the packages are released from. Run `npm install` here. The library is read as source from `../packages`, through the `@ai-patterns/source` condition, so an example on a page is run against whatever is checked out. `@ai-patterns/agent-loop`, `@ai-patterns/fallback` and `@ai-patterns/observer` each depend on `@ai-patterns/conversation`, and find it where the workspace links it, in the repo's own `node_modules`: so the workspace is installed too, as it is on any machine the library is worked on.",
   "scripts": {
     "dev": "vitepress dev",
     "build": "vitepress build",
@@ -11,7 +11,7 @@
     "typecheck": "tsc"
   },
   "devDependencies": {
-    "@ai-patterns/agent": "file:../packages/agent",
+    "@ai-patterns/agent-loop": "file:../packages/agent-loop",
     "@ai-patterns/conversation": "file:../packages/conversation",
     "@ai-patterns/fallback": "file:../packages/fallback",
     "@ai-patterns/observer": "file:../packages/observer",

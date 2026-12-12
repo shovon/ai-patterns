@@ -12,12 +12,12 @@ A harness receives a `Model` whose vendor `settings` and history cleaner (`clean
 
 Separating `ModelEntry` from the harness preserves two properties:
 
-- **Harness independence:** Harnesses such as `agent(entry.model, system, tools)` never inspect SDK clients, API keys, or config schemas.
+- **Harness independence:** Harnesses such as `agentLoop(entry.model, tools)` never inspect SDK clients, API keys, or config schemas.
 - **Protocol inversion:** Passing a `Record<string, ProtocolFactory>` into the catalog builder keeps the catalog independent of vendor SDKs. A host installs and wires only the `@ai-patterns/provider-*` packages it actually uses.
 
 ## Code-First Catalogs (`models.ts`)
 
-When developers configure models in TypeScript, a catalog is a plain object mapping IDs to `ModelEntry` values. Because `ModelEntry.model` is an ordinary `Provider`, code-first catalogs can compose [`fallback()`](/patterns/fallbacks), [`traced()`](/patterns/tracing), prompt-caching [middleware](/patterns/middleware), or even another `agent()` without introducing config syntax:
+When developers configure models in TypeScript, a catalog is a plain object mapping IDs to `ModelEntry` values. Because `ModelEntry.model` is an ordinary `Provider`, code-first catalogs can compose [`fallback()`](/patterns/fallbacks), [`traced()`](/patterns/tracing), prompt-caching [middleware](/patterns/middleware), or even another `agentLoop()` without introducing config syntax:
 
 <<< ./model-catalog.test.ts#code-catalog
 

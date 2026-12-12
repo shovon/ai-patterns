@@ -15,7 +15,7 @@ import {
   type Takes,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { agent, tool, type Tool } from "@ai-patterns/agent";
+import { agentLoop, tool, type Tool } from "@ai-patterns/agent-loop";
 import { fallback } from "@ai-patterns/fallback";
 import { traced, type Seen } from "@ai-patterns/observer";
 import { researcherModel, standIn, type Model } from "../patterns/stand-ins.ts";
@@ -193,11 +193,9 @@ const lookUp = tool(
 );
 
 const meter = createTurnMeter();
-const meteredAgent = agent(
-  meter.counting(researcherModel),
-  [textPart("You are a researcher.")],
-  [meter.annotate(lookUp)],
-);
+const meteredAgent = agentLoop(meter.counting(researcherModel), [
+  meter.annotate(lookUp),
+]);
 
 assert.equal(await text(meteredAgent(question)), "It is Lima [turn 1].");
 assert.deepEqual(meter.stats(), { turns: 2, output: 10 });

@@ -9,7 +9,7 @@ import {
   type Part,
   type Takes,
 } from "@ai-patterns/conversation";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import { fallback } from "@ai-patterns/fallback";
 import { lastAsked, standIn, type Model } from "../patterns/stand-ins.ts";
 
@@ -116,7 +116,7 @@ assert.equal(
 );
 // #endregion fanout
 
-// Verify that an `agent()` nests cleanly inside a combinator too.
+// Verify that an `agentLoop()` nests cleanly inside a combinator too.
 const echoTool = tool(
   {
     name: "echo",
@@ -129,5 +129,5 @@ const echoTool = tool(
   },
   async ({ value }) => [textPart(value)],
 );
-const miniAgent = agent(steady, [textPart("Helper")], [echoTool]);
+const miniAgent = agentLoop(steady, [echoTool]);
 assert.equal(await text(pipeline(miniAgent, polish)(question)), "Answer: Lima.");

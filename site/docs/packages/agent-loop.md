@@ -1,0 +1,408 @@
+# @ai-patterns/agent-loop
+
+## Overview & Install
+
+`@ai-patterns/agent-loop` composes a model provider and typed tool definitions into a single stateless [`@ai-patterns/conversation`](/guide/) provider. When called, `agentLoop()` repeatedly invokes the model, executes pending calls for its own tools, appends the results, and continues until no owned tool calls remain.
+
+```sh
+npm install @ai-patterns/conversation @ai-patterns/agent-loop
+```
+
+Core design properties:
+
+- **Provider in, provider out:** `agentLoop()` accepts any provider (`model` can be a vendor provider, a bound provider closure, a custom provider, or another `agentLoop`) and returns a provider with the same streaming interface.
+- **Stateless:** An agent loop stores no state between calls. All conversation history enters through `request.messages`.
+- **Vendor-agnostic:** `request.system`, `request.settings`, `request.shape`, `request.signal`, and any other request fields pass through to `model` untouched.
+- **No configuration object:** `agentLoop()` uses a fixed set of rules (listed in [Behavioral Rules & Limits](#behavioral-rules-limits)). To change any rule, wrap the provider with middleware or compose a custom loop from `loop()`, `tool()`, and `answerWith()`.
+
+For reusable modules intended to be consumed by other packages or apps, export system instructions and tools as plain data rather than a pre-wired `agentLoop()` closure. See [Sharing Agents as Plain Data](/patterns/sharing-an-agent).
+
+## Quick Example
+
+Define a tool with `tool()`, pass it to `agentLoop()`, and pass `system` on the request (or bind `system` on `model`, the same way `settings` is bound):
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import {
+  append,
+  text,
+  textPart,
+  user,
+  type AnyMessage,
+} from "@ai-patterns/conversation";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const capitals: Record<string, string> = { Peru: "Lima", France: "Paris" };
+
+const lookUp = tool(
+  {
+    name: "look_up",
+    description: "Look up the capital of a country.",
+    schema: {
+      type: "object",
+      properties: { country: { type: "string" } },
+      required: ["country"],
+    },
+  },
+  async ({ country }) => [textPart(capitals[country] ?? "unknown")],
+);
+
+const researcher = agentLoop(model, [lookUp]);
+const system = [textPart("You are a researcher.")];
+
+// Single-shot text helper
+const answer = await text(
+  researcher({
+    system,
+    messages: [user(textPart("What is the capital of Peru?"))],
+  }),
+);
+
+// Streaming and multi-turn history management
+let history: readonly AnyMessage[] = [
+  user(textPart("What is the capital of Peru?")),
+];
+
+for await (const chunk of researcher({ system, messages: history })) {
+  // Inspect each streamed text part, tool call, tool result, or turn end.
+  history = append(history, chunk);
+}
+
+// Continue the conversation by appending a new user message and calling again.
+history = [...history, user(textPart("And of France?"))];
+for await (const chunk of researcher({ system, messages: history })) {
+  history = append(history, chunk);
+}
+```
+
+The agent loop stream emits every chunk from every model turn and every `ToolResult` in order. Because `agentLoop()` retains no internal state, passing the accumulated `history` back resumes seamlessly—including when `history` already ends with unanswered tool calls.
+
+## API
+
+### `agentLoop(model, tools)`
+
+Creates a provider that merges `tools` onto each request and loops `model` until no pending calls match `tools`.
+
+```ts
+export const agentLoop: <
+  R extends {
+    messages: readonly AnyMessage[];
+    tools?: readonly ToolSpec[];
+    signal?: AbortSignal;
+  },
+  Out extends Part,
+  const T extends readonly AnyTool[],
+>(
+  model: Takes<R, Out | ToolResult>,
+  tools: T,
+) => Takes<R, Out | ToolResult>;
+```
+
+`agentLoop()` is a thin wrapper over the package's exported primitives (`answerWith()` and `loop()`). Apart from duplicate tool-name validation, its full implementation is:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import { textPart } from "@ai-patterns/conversation";
+import { answerWith, loop, tool } from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const tools = [
+  tool(
+    {
+      name: "ping",
+      description: "Check connectivity.",
+      schema: { type: "object", properties: {} },
+    },
+    async () => [textPart("pong")],
+  ),
+] as const;
+
+const specs = tools.map((t) => t.spec);
+const looped = loop(model, answerWith(tools));
+
+const customLoop: typeof model = (request) =>
+  looped({
+    ...request,
+    tools: [...specs, ...(request.tools ?? [])],
+  });
+```
+
+### `tool(spec, run)`
+
+Pairs a `ToolSpec` with its typed execution function into a plain `Tool<S>` object (`{ spec, run }`).
+
+```ts
+export type Tool<S extends ToolSpec> = {
+  spec: S;
+  run: (input: Infer<S["schema"]>, signal?: AbortSignal) => Promise<Output>;
+};
+
+export const tool: <const S extends ToolSpec>(
+  spec: S,
+  run: Tool<S>["run"],
+) => Tool<S>;
+```
+
+```ts
+import { textPart } from "@ai-patterns/conversation";
+import { tool } from "@ai-patterns/agent-loop";
+
+const weather = tool(
+  {
+    name: "get_weather",
+    description: "Get the current weather for a city.",
+    schema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+  },
+  async ({ city }, signal) => {
+    const response = await fetch(`https://weather.example/${city}`, { signal });
+    return [textPart(await response.text())];
+  },
+);
+```
+
+- **No `as const` needed:** `tool()` uses a `const` type parameter on `spec`, so `input` is inferred directly from `spec.schema`.
+- **Validated input:** Before `run` executes, `answerWith()` parses and validates `call.input` against `spec.schema`.
+- **Cancellation:** `request.signal` is passed as the second parameter (`signal`) to `run`.
+- **Return value:** `run` resolves to `Output` (an ordered array of text and file parts accepted by `toolResult()`).
+- **Error handling:** If `run` throws a runtime error, `answerWith()` returns a `toolFailure` part to the model and the loop continues.
+
+### `loop(model, answer)`
+
+Turns a provider into a looping provider driven by an `Answer` callback. `loop()` adds no system instructions and no tool specs to the request.
+
+```ts
+export type Answer = (
+  call: ToolCall,
+  signal?: AbortSignal,
+) => Promise<ToolResult | undefined> | ToolResult | undefined;
+
+export const loop: <
+  R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
+  Out extends Part,
+>(
+  model: Takes<R, Out | ToolResult>,
+  answer: Answer,
+) => Takes<R, Out | ToolResult>;
+```
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import { textPart, toolResult } from "@ai-patterns/conversation";
+import { loop, type Answer } from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const answerClock: Answer = (call) =>
+  call.name === "now"
+    ? toolResult(call, [textPart(new Date().toISOString())])
+    : undefined;
+
+const withClock = loop(model, answerClock);
+```
+
+Execution order inside `loop(model, answer)`:
+
+1. Inspect `pendingToolCalls(request.messages)`. If calls are already waiting, resolve them concurrently via `Promise.all(calls.map((call) => answer(call, signal)))`.
+2. Yield each defined `ToolResult` and append it to `messages`.
+3. If any pending call returned `undefined`, return immediately so the caller can handle the remaining pending calls.
+4. Invoke `model({ ...request, messages })`, streaming and appending every chunk. If the model turn ends with `end === "pause"`, re-invoke `model` with the updated `messages` until the turn is no longer paused.
+5. Recompute `pendingToolCalls(messages)`. If none remain, return; otherwise repeat from step 1.
+
+See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `loop()` and examples of modifying it directly.
+
+### `answerWith(tools)`
+
+Builds the `Answer` function used by `agentLoop()`.
+
+```ts
+export const answerWith: (tools: readonly AnyTool[]) => Answer;
+```
+
+For each incoming `ToolCall`, `answerWith(tools)`:
+
+1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `undefined` (leaving the call pending).
+2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal)`.
+3. Wraps the returned `Output` with `toolResult(call, output)`.
+4. On thrown errors:
+   - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).
+   - Calls `signal?.throwIfAborted()` so request cancellations propagate instead of becoming tool failures.
+   - Otherwise returns `toolFailure(call, error)` so the model can read and recover from the failure.
+
+## Request Forwarding, System Prompts & Tool Merging
+
+`agentLoop()` accepts the same request shape as its underlying `model`:
+
+- **`request.tools`:** Appended after the loop's own `specs` (`[...specs, ...(request.tools ?? [])]`). `agentLoop()` has no runner for `request.tools`, so calls to those tools remain pending in history for the caller to resolve.
+- **All other fields:** `system`, `settings`, `shape`, `signal`, and any custom fields are forwarded to `model` unchanged on every turn.
+
+### Binding System Prompts
+
+`agentLoop()` does not bake in a `system` parameter or prompt-joining rule. Pass `system` on each request, or bind `system` in a provider closure using the same pattern used for `settings`:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import { textPart } from "@ai-patterns/conversation";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const researcherModel = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    system: [
+      textPart("You are a researcher."),
+      ...(request.system ?? []),
+    ],
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const ping = tool(
+  {
+    name: "ping",
+    description: "Check connectivity.",
+    schema: { type: "object", properties: {} },
+  },
+  async () => [textPart("pong")],
+);
+
+const researcher = agentLoop(researcherModel, [ping]);
+```
+
+Because `agentLoop()` returns a `Provider`, nesting `agentLoop()` layers tools (`agentLoop(agentLoop(model, [x]), [y])`), and `agentLoop(model, [])` behaves identically to `model`.
+
+### Human-in-the-Loop & Approval Tools
+
+Pass a runnerless `ToolSpec` in `request.tools` whenever an agent loop must ask a user for input or approval before proceeding. When the model calls that tool, `agentLoop()` yields the call and stops; the caller answers it with `toolResult()` and invokes the loop again to continue (see [Pending Tool Calls](/guide/pending-tool-calls)):
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import {
+  append,
+  pendingToolCalls,
+  textPart,
+  toolResult,
+  user,
+  type AnyMessage,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+import { agentLoop } from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const researcher = agentLoop(model, []);
+
+const askPerson = {
+  name: "ask_person",
+  description: "Ask the user a clarifying question.",
+  schema: {
+    type: "object",
+    properties: { question: { type: "string" } },
+    required: ["question"],
+  },
+} as const satisfies ToolSpec;
+
+let history: readonly AnyMessage[] = [user(textPart("What is the capital?"))];
+
+for await (const chunk of researcher({ messages: history, tools: [askPerson] })) {
+  history = append(history, chunk);
+}
+
+// The loop stopped with an unanswered `ask_person` call.
+for (const call of pendingToolCalls(history)) {
+  history = append(history, toolResult(call, [textPart("Peru")]));
+}
+
+// Re-invoke the loop with the tool result appended to resume.
+for await (const chunk of researcher({ messages: history, tools: [askPerson] })) {
+  history = append(history, chunk);
+}
+```
+
+## Behavioral Rules & Limits
+
+### Fixed Rules of `agentLoop()`
+
+| Scenario | Behavior of `agentLoop()` |
+|---|---|
+| Multiple tool calls in one turn | Executed concurrently via `Promise.all` |
+| Turn count limit | Unlimited |
+| Paused turn (`end === "pause"`) | Re-sent to `model` automatically with updated history |
+| Tool runner throws a runtime error | Converted to `toolFailure(call, error)` for the model; loop continues |
+| Schema error (`isSchemaError`) or aborted `signal` | Rethrown to the caller; not sent to the model |
+| Tool call with no matching runner | Left pending; stream returns so the caller can answer it |
+| `request.tools` provided | Appended after the loop's own `tools` |
+| Duplicate name among loop's own `tools` | `agentLoop()` throws synchronously on creation |
+| Name collision between loop `tools` and `request.tools` | Returned stream throws on first read, before calling `model` |
+| Other request fields (`system`, `settings`, `shape`, `signal`, etc.) | Forwarded to `model` unchanged |
+
+### Customizations Without Forking `agentLoop()`
+
+Four common changes require no fork of `agentLoop()`—each is a small wrapper shown in [Middleware Around an Agent](/patterns/middleware):
+
+- **Observability:** Wrap `model` or the agent loop with `traced()` from [`@ai-patterns/observer`](/packages/observer) (see [Tracing Providers](/patterns/tracing)).
+- **Turn limits:** Wrap the agent loop in a provider that stops reading after a fixed number of `End` chunks. Calling it again with the folded history resumes from where it stopped.
+- **Approval before tool execution:** Pass a runnerless `ToolSpec` in `request.tools` (see [Human-in-the-Loop & Approval Tools](#human-in-the-loop-approval-tools)).
+- **Sequential tool execution:** Wrap each tool's `run` function with a promise queue/lock. `loop()` still starts the calls together, and the wrappers execute them one at a time in call order.
+
+### Limits
+
+- **Strip unfinished turns before resuming:** Stop-and-resume equivalence applies only between complete turns and between tool results. If a stream terminated before its `End` chunk, `history` ends with a model message lacking `end`. Remove that incomplete message before calling the agent loop again.
+- **Sub-agent internals are hidden from the outer stream:** When a nested provider runs inside a tool runner, the outer stream receives only the tool result, not the sub-agent's intermediate turns or token usage. Wrap the sub-agent provider with `traced()` from [`@ai-patterns/observer`](/packages/observer) to observe sub-agent work out-of-band without modifying either agent (see [Observing Sub-Agents](/patterns/observing-sub-agents)).
+- **Sub-agents cannot pause for external tool calls inside `text()`:** Calling a sub-agent inside a tool runner via `text(subAgent(...))` expects it to run to completion. If the sub-agent stops on an unhandled tool call, `text()` throws and the outer model receives a `toolFailure`. Resuming a paused sub-agent requires persisting the sub-agent's own history externally.
+- **Unique tool names per model call:** Two tools on the same `agentLoop()` with the same name throw at creation. A collision between a loop tool and `request.tools` throws on the first read of the stream—this includes wrapping one `agentLoop()` inside another, because the outer loop's tools arrive in the inner loop's `request.tools`. By contrast, a sub-agent invoked inside a tool runner receives its own request and may reuse tool names.
+- **Closure boundary:** `agentLoop()` closes over `model`, `tools`, and `loop()`. Wrapping an already-created loop sees only the outer stream; it cannot wrap individual tool runners or modify requests sent to `model` on subsequent turns inside a single run (such as reloading history edited on disk mid-run). Export plain `{ system, tools }` definitions when callers need those hooks (see [Sharing Agents as Plain Data](/patterns/sharing-an-agent)).
+
+## Invariants
+
+Every agent loop satisfies four tested invariants regardless of model output:
+
+1. **Nested loops compose:** `loop(loop(model, innerAnswer), outerAnswer)` resolves every tool call to the same result as a single loop combining both `Answer` functions. Only the ordering of `ToolResult` entries inside a tool message can differ when an outer-loop call precedes an inner-loop call in the same turn.
+2. **Nested agent loops compose:** `agentLoop(agentLoop(model, [x]), [y])` sends the exact same tools (`[x, y]`) and forwarded request fields on every model request as `agentLoop(model, [x, y])` and produces the same history (up to that same tool-result ordering).
+3. **Unhandled calls propagate outward:** Any call without a matching runner stays unanswered in history. Enclosing loops forward calls they do not own in the same way, so each call reaches the first enclosing loop with a runner for it, or the top-level caller.
+4. **Stop-and-resume equivalence:** Folding an agent loop's stream onto `history`, stopping after any completed turn (with none, some, or all of that turn's tool calls answered), and calling it again with the folded `history` yields the same final history as running uninterrupted (for a deterministic model).

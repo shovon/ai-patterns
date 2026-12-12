@@ -60,8 +60,8 @@ Every part has a `type` discriminator and optional provider-scoped `settings` (i
 
 `@ai-patterns/conversation` deliberately excludes higher-level orchestration so you can compose only what you need:
 
-- **No built-in agent loop, retries, turn limits, or approval flows:** Write your own `for` loop or use [`@ai-patterns/agent`](/packages/agent).
-- **No automatic tool execution:** `@ai-patterns/conversation` describes tool schemas and results; executing tools is your code (or use `tool()` in [`@ai-patterns/agent`](/packages/agent)).
+- **No built-in agent loop, retries, turn limits, or approval flows:** Write your own `for` loop or use [`@ai-patterns/agent-loop`](/packages/agent-loop).
+- **No automatic tool execution:** `@ai-patterns/conversation` describes tool schemas and results; executing tools is your code (or use `tool()` in [`@ai-patterns/agent-loop`](/packages/agent-loop)).
 - **No retrieval, persistence, or scheduling:** Store message arrays in whatever database or file format your app uses.
 - **No hidden provider defaults:** Bind shared request settings explicitly with a closure.
 - **No synthetic structured output emulation:** If a vendor API does not support schema-constrained outputs, embed the schema in your prompt and validate the response with `parse()`.

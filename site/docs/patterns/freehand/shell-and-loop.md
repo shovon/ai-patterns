@@ -4,7 +4,7 @@ A single call to `claude(...)` cannot inspect the local machine or run commands.
 
 ## Shell Tool Definition (`bash.ts`)
 
-Use `tool()` from `@ai-patterns/agent` to keep the JSON Schema and its execution function side by side while inferring `command: string` directly from `schema`. Wrap the tool in a `bashSimpleIn(cwd)` factory so tests and callers can point `bash` at any directory without relying on `process.cwd()` (see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring)):
+Use `tool()` from `@ai-patterns/agent-loop` to keep the JSON Schema and its execution function side by side while inferring `command: string` directly from `schema`. Wrap the tool in a `bashSimpleIn(cwd)` factory so tests and callers can point `bash` at any directory without relying on `process.cwd()` (see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring)):
 
 <<< ./bash-simple.ts#bash-simple
 
@@ -16,7 +16,7 @@ const out = await bashSimpleIn("/tmp").run({ command: "pwd" });
 
 ## Parameterized Loop (`run`)
 
-Instead of closing over `let messages` inside `agent()`, keep `@ai-patterns/agent`'s smaller building blocks (`tool()`, `answerWith()`) and write the `for (;;)` loop directly. Once Chapter 3 moves history onto disk, owning these 15 lines avoids maintaining a second in-memory copy of `messages` (see [Decorators & Middleware: When to Stop Wrapping](/foundations/decorators-and-middleware)).
+Instead of closing over `let messages` inside `agentLoop()`, keep `@ai-patterns/agent-loop`'s smaller building blocks (`tool()`, `answerWith()`) and write the `for (;;)` loop directly. Once Chapter 3 moves history onto disk, owning these 15 lines avoids maintaining a second in-memory copy of `messages` (see [Decorators & Middleware: When to Stop Wrapping](/foundations/decorators-and-middleware)).
 
 Place the loop inside an exported `run()` function that accepts `model`, `system`, `specs`, and `answer` as explicit inputs so every chapter stays testable without touching live APIs:
 
@@ -38,7 +38,7 @@ import {
   anthropic,
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
-import { answerWith } from "@ai-patterns/agent";
+import { answerWith } from "@ai-patterns/agent-loop";
 import { bashSimpleIn } from "./bash.ts";
 import { run } from "./step-2.ts";
 

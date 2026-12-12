@@ -58,7 +58,7 @@ flowchart TD
 
 ## Diagram-to-Code Mapping
 
-Every box in the diagram corresponds to a single line in the loop from [Tool Calling & Agent Loop](/guide/tools-and-loop#writing-an-agent-loop) (or the reusable [`looping()`](/packages/agent) helper in `@ai-patterns/agent`):
+Every box in the diagram corresponds to a single line in the loop from [Tool Calling & Agent Loop](/guide/tools-and-loop#writing-an-agent-loop) (or the reusable [`loop()`](/packages/agent-loop) helper in `@ai-patterns/agent-loop`):
 
 | Diagram Box | Loop Code (`tools-and-loop.md`) |
 |---|---|
@@ -109,5 +109,5 @@ Most agent architectures are the same six-step loop with one step modified:
 ## Next Steps
 
 - Write and customize the runnable loop in [Tool Calling & Agent Loop](/guide/tools-and-loop).
-- Use the ready-made reusable loop in [`@ai-patterns/agent`](/packages/agent) or [Custom Agent Loop](/patterns/agent-loop).
+- Use the ready-made reusable loop in [`@ai-patterns/agent-loop`](/packages/agent-loop) or [Custom Agent Loop](/patterns/agent-loop).
 - Explore how `pendingToolCalls()` handles partial, interrupted, and multi-call histories in [Pending Tool Calls](/guide/pending-tool-calls).

@@ -26,7 +26,7 @@ import {
   type ReasoningPart,
 } from "@ai-patterns/conversation";
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
-import { answerWith } from "@ai-patterns/agent";
+import { answerWith } from "@ai-patterns/agent-loop";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
 import { bashSimpleIn } from "./bash-simple.ts";
 import { bashIn, cleanEnv, clipOutput } from "./bash.ts";

@@ -18,7 +18,7 @@ import {
   type Takes,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { agent, tool, type Tool } from "@ai-patterns/agent";
+import { agentLoop, tool, type Tool } from "@ai-patterns/agent-loop";
 import { researcherModel, textIn, type Model } from "./stand-ins.ts";
 
 const capitals: Record<string, string> = {
@@ -43,10 +43,9 @@ const lookUp = tool(
   },
 );
 
-const instructions = [textPart("You are a researcher.")];
 const question = [user(textPart("What is the capital of Peru?"))];
 
-const researcher = agent(researcherModel, instructions, [lookUp]);
+const researcher = agentLoop(researcherModel, [lookUp]);
 // #endregion agent
 
 // What the plain researcher comes to, for each example to be held against.
@@ -91,7 +90,7 @@ const askAPerson = {
 } as const satisfies ToolSpec;
 
 await text(
-  agent(inView, instructions, [lookUp])({
+  agentLoop(inView, [lookUp])({
     messages: question,
     system: [textPart("Answer in French.")],
     tools: [askAPerson],
@@ -102,12 +101,12 @@ await text(
 assert.deepEqual(sent, [
   {
     messages: 1,
-    system: "You are a researcher.\n\nAnswer in French.",
+    system: "Answer in French.",
     tools: ["look_up", "ask_a_person"],
   },
   {
     messages: 3,
-    system: "You are a researcher.\n\nAnswer in French.",
+    system: "Answer in French.",
     tools: ["look_up", "ask_a_person"],
   },
 ]);
@@ -127,7 +126,7 @@ const oneTurnOfTools = askedWith(seen, (request) =>
   spoken(request.messages) < 1 ? request : { ...request, tools: [] },
 );
 
-const history = await folded(agent(oneTurnOfTools, instructions, [lookUp]));
+const history = await folded(agentLoop(oneTurnOfTools, [lookUp]));
 
 assert.deepEqual(told, [["look_up"], []]);
 // What the caller folds is as it was: only what was sent differs.
@@ -157,7 +156,7 @@ const reported = <S extends ToolSpec>(
 });
 
 const runs: Run[] = [];
-const watchful = agent(researcherModel, instructions, [
+const watchful = agentLoop(researcherModel, [
   reported(lookUp, (run) => void runs.push(run)),
 ]);
 
@@ -193,7 +192,7 @@ const guarded = <S extends ToolSpec>(
   },
 });
 
-const wary = agent(researcherModel, instructions, [
+const wary = agentLoop(researcherModel, [
   guarded(lookUp, async (_, input) => !JSON.stringify(input).includes("Peru")),
 ]);
 
@@ -233,7 +232,7 @@ assert.deepEqual(await folded(capped(researcher, 1000)), plain);
 // Nor does a tool that is reported, or one that is allowed.
 assert.deepEqual(
   await folded(
-    agent(researcherModel, instructions, [
+    agentLoop(researcherModel, [
       guarded(reported(lookUp, () => {}), async () => true),
     ]),
   ),

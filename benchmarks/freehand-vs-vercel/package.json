@@ -9,7 +9,7 @@
     "report": "node src/report.ts"
   },
   "dependencies": {
-    "@ai-patterns/agent": "file:../../packages/agent",
+    "@ai-patterns/agent-loop": "file:../../packages/agent-loop",
     "@ai-patterns/conversation": "file:../../packages/conversation",
     "@ai-patterns/observer": "file:../../packages/observer",
     "@ai-patterns/provider-anthropic": "file:../../packages/provider-anthropic",

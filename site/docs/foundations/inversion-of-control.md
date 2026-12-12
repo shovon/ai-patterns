@@ -23,18 +23,18 @@ In `ai-patterns`, every extension point is a narrow single-function contract:
 | Function Contract | Signature | Used By |
 |---|---|---|
 | `Provider` / `Takes<R, Out>` | `(request: R) => AsyncIterable<Out \| End>` | Every provider, agent, fallback, pipeline, and router |
-| `Answer` | `(call: ToolCall, signal?: AbortSignal) => Promise<ToolResult \| undefined> \| ToolResult \| undefined` | `looping()` in `@ai-patterns/agent` |
+| `Answer` | `(call: ToolCall, signal?: AbortSignal) => Promise<ToolResult \| undefined> \| ToolResult \| undefined` | `loop()` in `@ai-patterns/agent-loop` |
 | `see` | `(seen: Seen<R, Out>) => void` | `traced()` in `@ai-patterns/observer` |
 | `pick` | `(request: R) => Provider \| Promise<Provider>` | `routed()` in [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `change` | `(request: R) => R` | `askedWith()` in [Middleware Around an Agent](/patterns/middleware) |
 
-## Plugging Custom Behavior into `looping()` (`Answer`)
+## Plugging Custom Behavior into `loop()` (`Answer`)
 
-`looping(model, answer)` owns the turn loop, parallel execution, and pause continuation, while inverting tool dispatch to `answer`. Returning `undefined` from `answer` pauses the loop and hands control back to the caller—enabling human-in-the-loop approval with a plain function and no subclassing:
+`loop(model, answer)` owns the turn loop, parallel execution, and pause continuation, while inverting tool dispatch to `answer`. Returning `undefined` from `answer` pauses the loop and hands control back to the caller—enabling human-in-the-loop approval with a plain function and no subclassing:
 
 <<< ./inversion-of-control.test.ts#custom-answer
 
-The same `Answer` contract handles schema validation (`answerWith()`), custom authorization queues, tool-call correlation by `call.id`, or rich `FilePart` error payloads without changing `looping()`.
+The same `Answer` contract handles schema validation (`answerWith()`), custom authorization queues, tool-call correlation by `call.id`, or rich `FilePart` error payloads without changing `loop()`.
 
 ## Single-Function Routing (`routed`)
 
@@ -53,6 +53,6 @@ When you invert control in your own agent utilities, keep contracts minimal so c
 
 ## Related Recipes
 
-- [Custom Agent Loop](/patterns/agent-loop) — Full `looping()` source and custom `Answer` examples.
+- [Custom Agent Loop](/patterns/agent-loop) — Full `loop()` source and custom `Answer` examples.
 - [Pipelines & Routers](/patterns/pipelines-and-routers) — Synchronous rule-based and asynchronous model-based `routed()` implementations.
 - [Pending Tool Calls](/guide/pending-tool-calls) — Resuming paused conversations after human or external tool approval.

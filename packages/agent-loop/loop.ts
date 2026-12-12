@@ -1,8 +1,8 @@
 // The loop of an agent, as a function from a provider to a provider. The
-// site's page "An agent" shows this file from its first import to the end of
-// `looping`, for a reader to copy and change.
+// site's page "Custom Agent Loop" embeds this file from its first import to
+// the end of `loop`, for a reader to copy and modify.
 
-// #region looping
+// #region loop
 import {
   append,
   pendingToolCalls,
@@ -13,7 +13,7 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 
-/** The result of a call, or nothing when the call is not this agent's. */
+/** The result of a call, or `undefined` when the call is not owned by this loop. */
 export type Answer = (
   call: ToolCall,
   signal?: AbortSignal,
@@ -24,8 +24,8 @@ type Asked = { messages: readonly AnyMessage[]; signal?: AbortSignal };
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
 
-/** Asks `model` again and again, until no call of its own is waiting. */
-export const looping =
+/** Invokes `model` repeatedly until no pending tool calls owned by `answer` remain. */
+export const loop =
   <R extends Asked, Out extends Part>(
     model: Takes<R, Out | ToolResult>,
     answer: Answer,
@@ -59,4 +59,4 @@ export const looping =
       if (calls.length === 0) return;
     }
   };
-// #endregion looping
+// #endregion loop

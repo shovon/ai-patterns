@@ -1,22 +1,22 @@
 {
-  "name": "@ai-patterns/agent",
+  "name": "@ai-patterns/agent-loop",
   "version": "0.0.0",
-  "description": "A model, its instructions and its tools as one provider for @ai-patterns/conversation: the tool loop as a function, and an agent made from it.",
+  "description": "Stateless tool-execution loop for @ai-patterns/conversation: composable `loop()` and `agentLoop()` provider wrappers with typed `tool()` and `answerWith()`.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shovon/ai-core.git",
-    "directory": "packages/agent"
+    "directory": "packages/agent-loop"
   },
   "type": "module",
-  "types": "./dist/agent.d.ts",
+  "types": "./dist/agent-loop.d.ts",
   "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
   "exports": {
     ".": {
-      "@ai-patterns/source": "./agent.ts",
-      "types": "./dist/agent.d.ts",
-      "default": "./dist/agent.js"
+      "@ai-patterns/source": "./agent-loop.ts",
+      "types": "./dist/agent-loop.d.ts",
+      "default": "./dist/agent-loop.js"
     }
   },
   "files": [

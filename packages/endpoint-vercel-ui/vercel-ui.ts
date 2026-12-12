@@ -567,7 +567,7 @@ const toolErrorText = (result: ToolResult): string => {
 
 /**
  * Translates any `@ai-patterns/conversation` stream (single-turn `Provider` or
- * multi-turn `@ai-patterns/agent`) into Vercel AI SDK UI Message Stream v1
+ * multi-turn `@ai-patterns/agent-loop`) into Vercel AI SDK UI Message Stream v1
  * chunks (`UIMessageChunk`).
  *
  * Enforces strict `*-start` → `*-delta` → `*-end` sequencing required by
@@ -911,7 +911,7 @@ const jsonErrorResponse = (
 
 /**
  * Exposes any `@ai-patterns/conversation` provider, fallback chain, traced
- * provider, or `@ai-patterns/agent` as a stateless Vercel AI SDK `useChat`
+ * provider, or `@ai-patterns/agent-loop` as a stateless Vercel AI SDK `useChat`
  * (UI Message Stream v1) Web Fetch handler (`(request: Request) => Promise<Response>`).
  *
  * Performs no socket or server I/O of its own: feed the returned handler into

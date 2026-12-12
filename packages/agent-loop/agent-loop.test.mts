@@ -1,6 +1,6 @@
-// Every model here is a stand-in: a provider that says what a function of the
-// history gives. So each test is about what an agent sends and what a history
-// holds, never about what a model says.
+// Every model here is a stand-in: a provider that returns what a function of
+// the history gives. So each test verifies what an agent loop sends and what
+// a history holds, never what a live model says.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -29,13 +29,12 @@ import type {
   AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
 import {
-  agent,
+  agentLoop,
   answerWith,
-  joined,
-  looping,
+  loop,
   tool,
   type Answer,
-} from "./agent.ts";
+} from "./agent-loop.ts";
 
 // ── Stand-ins, and what the tests are made of ───────────────────────────────
 
@@ -161,11 +160,7 @@ const outside = {
 } as const satisfies ToolSpec;
 
 const question = [user(textPart("Go."))];
-const [INNER, OUTER, CALLER]: [Parts, Parts, Parts] = [
-  [textPart("INNER")],
-  [textPart("OUTER")],
-  [textPart("CALLER")],
-];
+const CALLER: Parts = [textPart("CALLER")];
 const [x, y, z] = [
   calls("1", "x", {}),
   calls("2", "y", {}),
@@ -174,13 +169,13 @@ const [x, y, z] = [
 
 // ── It is asked and read as a model is ──────────────────────────────────────
 
-test("an agent is asked as a model is", async () => {
-  const made = agent(calling([x]), INNER, [named("x")]);
+test("an agent loop is asked as a model is", async () => {
+  const made = agentLoop(calling([x]), [named("x")]);
   assert.equal(await text(made({ messages: question })), "x ran");
 });
 
 test("its stream is everything that happened, and folds onto the caller's history", async () => {
-  const made = agent(calling([x]), INNER, [named("x")]);
+  const made = agentLoop(calling([x]), [named("x")]);
   const history = await run(made, { messages: question });
   assert.deepEqual(
     history.map((message) => message.from),
@@ -189,7 +184,7 @@ test("its stream is everything that happened, and folds onto the caller's histor
 });
 
 test("asked again with a longer history, it carries on: it keeps nothing itself", async () => {
-  const made = agent(calling([x]), INNER, [named("x")]);
+  const made = agentLoop(calling([x]), [named("x")]);
   const first = await run(made, { messages: question });
   const second = await run(made, {
     messages: [...first, user(textPart("Again."))],
@@ -204,7 +199,7 @@ test("a runner that throws is a failure the model reads, and the loop goes on", 
   const failing = tool({ name: "x", description: "x", schema: none }, async () => {
     throw new Error("x is out of order");
   });
-  const made = agent(calling([x]), INNER, [failing]);
+  const made = agentLoop(calling([x]), [failing]);
   const history = await run(made, { messages: question });
   const told = history[2]!;
   assert.ok(told.from === "tool" && told.content[0]?.error === true);
@@ -226,7 +221,7 @@ test("a mistake in a schema is thrown, not told to the model", async () => {
     async () => [textPart("ran")],
   );
   const log: Asked[] = [];
-  const made = agent(calling([x], log), INNER, [mistaken]);
+  const made = agentLoop(calling([x], log), [mistaken]);
   await assert.rejects(run(made, { messages: question }), isSchemaError);
   // The model made its call, and was not asked again.
   assert.equal(log.length, 1);
@@ -238,7 +233,7 @@ test("a cancelled call is thrown, not told to the model", async () => {
     controller.abort(new Error("stopped by the caller"));
     throw new Error("x gave up");
   });
-  const made = agent(calling([x]), INNER, [stopped]);
+  const made = agentLoop(calling([x]), [stopped]);
   await assert.rejects(
     run(made, { messages: question, signal: controller.signal }),
     /stopped by the caller/,
@@ -263,63 +258,61 @@ test("a runner is given the call's input, read by its schema, and the request's 
       return [textPart(city)];
     },
   );
-  const made = agent(calling([calls("1", "x", { city: "Lima" })]), INNER, [echo]);
+  const made = agentLoop(calling([calls("1", "x", { city: "Lima" })]), [echo]);
   await run(made, { messages: question, signal: controller.signal });
   assert.deepEqual(given, ["Lima", controller.signal]);
 });
 
 test("a call to a tool of the request's has no runner here, and is left waiting", async () => {
-  const made = agent(calling([z]), INNER, [named("x")]);
+  const made = agentLoop(calling([z]), [named("x")]);
   const history = await run(made, { messages: question, tools: [outside] });
   assert.equal(waitingOn(history), "z");
 });
 
-test("an agent is a model to another agent", async () => {
-  const inner = agent(calling([x]), INNER, [named("x")]);
-  const outer = agent(inner, OUTER, []);
+test("an agent loop is a model to another agent loop", async () => {
+  const inner = agentLoop(calling([x]), [named("x")]);
+  const outer = agentLoop(inner, []);
   assert.equal(await text(outer({ messages: question })), "x ran");
 });
 
-// ── What it is asked with is added to its own ───────────────────────────────
+// ── Request forwarding and tool merging ─────────────────────────────────────
 
-test("the request's instructions go after the agent's, with a blank line between, and its tools after the agent's", async () => {
+test("the request's tools go after the loop's own, and `system` forwards untouched on every turn", async () => {
   const log: Asked[] = [];
-  const made = agent(calling([x], log), INNER, [named("x")]);
+  const made = agentLoop(calling([x], log), [named("x")]);
   await run(made, { messages: question, system: CALLER, tools: [outside] });
   // On every request of the run, not only the first.
   assert.deepEqual(log.map(sent), [
-    { system: "INNER\n\nCALLER", tools: "x, z" },
-    { system: "INNER\n\nCALLER", tools: "x, z" },
+    { system: "CALLER", tools: "x, z" },
+    { system: "CALLER", tools: "x, z" },
   ]);
-});
-
-test("a request with no instructions is sent the agent's alone", async () => {
-  const log: Asked[] = [];
-  await run(agent(calling([], log), INNER, []), { messages: question });
-  assert.deepEqual(log[0]!.system, INNER);
+  assert.equal(log[0]!.system, CALLER);
+  assert.equal(log[1]!.system, CALLER);
 });
 
 test("every other field of the request goes to the model as it is", async () => {
   const log: Asked[] = [];
   const settings = { some_provider: { model: "a-model" } };
   const shape = { schema: { type: "object" } };
-  await run(agent(calling([], log), INNER, []), {
+  await run(agentLoop(calling([], log), []), {
     messages: question,
+    system: CALLER,
     settings,
     shape,
   });
+  assert.equal(log[0]!.system, CALLER);
   assert.equal(log[0]!.settings, settings);
   assert.equal(log[0]!.shape, shape);
   assert.equal(log[0]!.messages, question);
 });
 
-test("an agent with nothing of its own is the model", async () => {
+test("an agent loop with no tools of its own is the model", async () => {
   for (const system of [CALLER, [textPart("CALL"), textPart("ER")], undefined]) {
     const [through, straight]: [Asked[], Asked[]] = [[], []];
     const request = { messages: question, system, tools: [outside] };
     // Its stream is the model's.
     assert.deepEqual(
-      await read(agent(calling([], through), [], []), request),
+      await read(agentLoop(calling([], through), []), request),
       await read(calling([], straight), request),
     );
     // And the model is sent the instructions as they were given, and the same tools.
@@ -328,29 +321,14 @@ test("an agent with nothing of its own is the model", async () => {
   }
 });
 
-test("`joined` is the same whichever pair is joined first, and what says nothing adds nothing", () => {
-  const [a, b, c]: Parts[] = [
-    [textPart("A")],
-    [textPart("B1"), textPart("B2")],
-    [textPart("C")],
-  ];
-  assert.deepEqual(joined(joined(a, b), c), joined(a, joined(b, c)));
-  assert.equal(textIn(joined(joined(a, b), c)!), "A\n\nB1B2\n\nC");
-  for (const nothing of [undefined, [], [textPart("")]]) {
-    assert.equal(joined<Parts | undefined>(a, nothing), a);
-    assert.equal(joined<Parts | undefined>(nothing, a), a);
-  }
-});
-
-test("`agent` is `looping` over `answerWith`, with the request added to its own", async () => {
+test("`agentLoop` is `loop` over `answerWith`, with the request's tools added after its own", async () => {
   const tools = [named("x"), named("y")] as const;
   const request = { messages: question, system: CALLER, tools: [outside] };
-  const byHand = looping(calling([x, y]), answerWith(tools));
+  const byHand = loop(calling([x, y]), answerWith(tools));
   assert.deepEqual(
-    await read(agent(calling([x, y]), INNER, tools), request),
+    await read(agentLoop(calling([x, y]), tools), request),
     await read(byHand, {
       ...request,
-      system: joined(INNER, CALLER),
       tools: [...tools.map((known) => known.spec), outside],
     }),
   );
@@ -382,10 +360,10 @@ test("a loop inside a loop gives every call the result one loop with both gives 
     [x, y],
     [y, x],
   ]) {
-    const nested = await run(looping(looping(calling(turn), a), b), {
+    const nested = await run(loop(loop(calling(turn), a), b), {
       messages: question,
     });
-    const flat = await run(looping(calling(turn), either(a, b)), {
+    const flat = await run(loop(calling(turn), either(a, b)), {
       messages: question,
     });
     assert.deepEqual(ordered(nested), ordered(flat));
@@ -397,16 +375,16 @@ test("a loop inside a loop gives every call the result one loop with both gives 
 test("a call neither loop answers is left waiting by both", async () => {
   const lost = calling([z]);
   assert.deepEqual(
-    await run(looping(looping(lost, a), b), { messages: question }),
-    await run(looping(lost, either(a, b)), { messages: question }),
+    await run(loop(loop(lost, a), b), { messages: question }),
+    await run(loop(lost, either(a, b)), { messages: question }),
   );
 });
 
 test("the same loop twice is that loop once", async () => {
   const model = calling([x]);
   assert.deepEqual(
-    await read(looping(looping(model, a), a), { messages: question }),
-    await read(looping(model, a), { messages: question }),
+    await read(loop(loop(model, a), a), { messages: question }),
+    await read(loop(model, a), { messages: question }),
   );
 });
 
@@ -414,30 +392,26 @@ test("a loop that answers nothing is the model", async () => {
   for (const turn of [[], [x]]) {
     const model = calling(turn);
     assert.deepEqual(
-      await read(looping(model, nobody), { messages: question }),
+      await read(loop(model, nobody), { messages: question }),
       await read(model, { messages: question }),
     );
   }
 });
 
-// ── Law 2. An agent inside an agent is one agent with both ──────────────────
+// ── Law 2. An agent loop inside an agent loop is one agent loop with both ───
 
-test("an agent inside an agent is one agent with both sets of instructions and both lists of tools", async () => {
+test("an agent loop inside an agent loop is one agent loop with both lists of tools", async () => {
   for (const turn of [
     [x, y],
     [y, x],
   ])
     for (const system of [CALLER, undefined]) {
       const [nestedLog, flatLog]: [Asked[], Asked[]] = [[], []];
-      const nested = agent(
-        agent(calling(turn, nestedLog), INNER, [named("x")]),
-        OUTER,
+      const nested = agentLoop(
+        agentLoop(calling(turn, nestedLog), [named("x")]),
         [named("y")],
       );
-      const flat = agent(calling(turn, flatLog), joined(INNER, OUTER), [
-        named("x"),
-        named("y"),
-      ]);
+      const flat = agentLoop(calling(turn, flatLog), [named("x"), named("y")]);
       const request = { messages: question, system, tools: [outside] };
       assert.deepEqual(
         ordered(await run(nested, request)),
@@ -446,7 +420,7 @@ test("an agent inside an agent is one agent with both sets of instructions and b
       // The model is sent the same by both, request for request.
       assert.deepEqual(nestedLog.map(sent), flatLog.map(sent));
       assert.deepEqual(nestedLog.map(sent)[0], {
-        system: system ? "INNER\n\nOUTER\n\nCALLER" : "INNER\n\nOUTER",
+        system: system ? "CALLER" : "",
         tools: "x, y, z",
       });
       assert.equal(nestedLog.length, 2);
@@ -455,19 +429,15 @@ test("an agent inside an agent is one agent with both sets of instructions and b
 
 // ── Law 3. A call that is not its own passes outward as it was made ─────────
 
-test("a turn with a call of the inner agent's, one of the outer agent's and one of neither, in each of the six orders", async () => {
+test("a turn with a call of the inner loop's, one of the outer loop's and one of neither, in each of the six orders", async () => {
   let exactly = 0;
   for (const turn of orders([x, y, z])) {
     const [nestedLog, flatLog]: [Asked[], Asked[]] = [[], []];
-    const nested = agent(
-      agent(calling(turn, nestedLog), INNER, [named("x")]),
-      OUTER,
+    const nested = agentLoop(
+      agentLoop(calling(turn, nestedLog), [named("x")]),
       [named("y")],
     );
-    const flat = agent(calling(turn, flatLog), joined(INNER, OUTER), [
-      named("x"),
-      named("y"),
-    ]);
+    const flat = agentLoop(calling(turn, flatLog), [named("x"), named("y")]);
     const request = { messages: question, system: CALLER, tools: [outside] };
 
     // Both answer their own two and leave the third waiting, for whoever asked.
@@ -498,14 +468,14 @@ test("a turn with a call of the inner agent's, one of the outer agent's and one 
     assert.deepEqual(nestedLog.map(sent), flatLog.map(sent));
     assert.equal(nestedLog.length, 2);
   }
-  // Exactly the same where the inner agent's call comes before the outer one's.
+  // Exactly the same where the inner loop's call comes before the outer one's.
   assert.equal(exactly, 3);
 });
 
 // ── Law 4. Stopped where it is waiting and asked again, it comes to the same end ──
 //
 // Each run is cut after each of its chunks. What was read is folded onto the
-// history, and the agent is asked again with that.
+// history, and the agent loop is asked again with that.
 
 const pause: End = { type: "end", reason: "pause" };
 const scripts: {
@@ -551,7 +521,7 @@ const scripts: {
 for (const script of scripts)
   test(`stopped after each chunk and asked again: ${script.name}`, async () => {
     const log: Asked[] = [];
-    const made = agent(speaking(script.turn, log), INNER, [
+    const made = agentLoop(speaking(script.turn, log), [
       named("x"),
       named("y"),
     ]);
@@ -588,7 +558,7 @@ for (const script of scripts)
 
 test("asked again on a call that is not its own, with nothing answered: nothing is added and the model is not asked", async () => {
   const log: Asked[] = [];
-  const made = agent(calling([z], log), INNER, [named("x")]);
+  const made = agentLoop(calling([z], log), [named("x")]);
   const stopped = await run(made, { messages: question, tools: [outside] });
   assert.equal(waitingOn(stopped), "z");
   assert.deepEqual(
@@ -609,7 +579,7 @@ test("a limit on turns is a wrapper that stops reading, and the run carries on f
       }
     };
   const log: Asked[] = [];
-  const made = agent(speaking(scripts[1]!.turn, log), INNER, [
+  const made = agentLoop(speaking(scripts[1]!.turn, log), [
     named("x"),
     named("y"),
   ]);
@@ -624,19 +594,19 @@ test("a limit on turns is a wrapper that stops reading, and the run carries on f
 
 // ── Every tool needs a name of its own ──────────────────────────────────────
 
-test("a name on two of an agent's own tools is refused when the agent is made", () => {
+test("a name on two of a loop's own tools is refused when the loop is made", () => {
   const log: Asked[] = [];
   assert.throws(
-    () => agent(calling([x], log), INNER, [named("x"), named("y"), named("x")]),
+    () => agentLoop(calling([x], log), [named("x"), named("y"), named("x")]),
     /two tools are named x/,
   );
   assert.equal(log.length, 0);
 });
 
-test("a name on one of its tools and on one of the request's is refused when the agent is asked, at the first read", async () => {
+test("a name on one of its tools and on one of the request's is refused when the loop is asked, at the first read", async () => {
   const log: Asked[] = [];
   const shared = { ...outside, name: "x" };
-  const made = agent(calling([x], log), INNER, [named("x")]);
+  const made = agentLoop(calling([x], log), [named("x")]);
   // Asking gives a stream as ever. It is the first read that throws.
   const stream = made({ messages: question, tools: [outside, shared] });
   await assert.rejects(
@@ -649,11 +619,11 @@ test("a name on one of its tools and on one of the request's is refused when the
   assert.equal(log.length, 0);
 });
 
-test("two nested agents with one name between them are refused when the outer one is asked", async () => {
-  // Each agent's own names differ, so both are made. The outer agent's tools
+test("two nested agent loops with one name between them are refused when the outer one is asked", async () => {
+  // Each loop's own names differ, so both are made. The outer loop's tools
   // reach the inner one as the request's.
   const log: Asked[] = [];
-  const nested = agent(agent(calling([x], log), INNER, [named("x")]), OUTER, [
+  const nested = agentLoop(agentLoop(calling([x], log), [named("x")]), [
     named("x"),
   ]);
   await assert.rejects(
@@ -663,11 +633,11 @@ test("two nested agents with one name between them are refused when the outer on
   assert.equal(log.length, 0);
 });
 
-test("an agent used as a tool of another may share a tool's name with it", async () => {
-  // The inner agent is asked with a request of its own there, with none of
-  // the outer agent's tools on it.
-  const inner = agent(calling([x]), INNER, [named("x", "the inner x")]);
-  const outer = agent(calling([x, y]), OUTER, [
+test("an agent loop used as a tool of another may share a tool's name with it", async () => {
+  // The inner loop is asked with a request of its own there, with none of
+  // the outer loop's tools on it.
+  const inner = agentLoop(calling([x]), [named("x", "the inner x")]);
+  const outer = agentLoop(calling([x, y]), [
     named("x", "the outer x"),
     tool({ name: "y", description: "y", schema: none }, async () => [
       textPart(await text(inner({ messages: question }))),
@@ -681,7 +651,7 @@ test("an agent used as a tool of another may share a tool's name with it", async
 
 test("what a request repeats among its own tools is not looked at", async () => {
   const log: Asked[] = [];
-  await run(agent(calling([], log), [], []), {
+  await run(agentLoop(calling([], log), []), {
     messages: question,
     tools: [outside, outside],
   });
@@ -715,52 +685,35 @@ const weather = tool(
 );
 
 void (() => {
-  const model = calling([]);
-  // @ts-expect-error instructions are text parts in order, never one string
-  agent(model, "You are a researcher.", [weather]);
   // @ts-expect-error a runner gives back a promise of text and file parts
   tool({ name: "t", description: "t", schema: none }, () => "done");
   // @ts-expect-error a runner reads only what its schema names
   tool(weather.spec, async ({ country }) => [textPart(country)]);
 });
 
-// A model whose request names no `system` still takes text parts for an
-// agent's instructions, and nothing else.
+// A model whose request names no `system` works directly with `agentLoop`.
 void ((model: Takes<{ messages: readonly AnyMessage[] }, Part>) => {
-  agent(model, [textPart("Hello.")], []);
-  // @ts-expect-error a string is not instructions
-  agent(model, "Hello.", []);
+  agentLoop(model, [weather]);
 });
 
 // Against Anthropic's provider, which is named here for its types alone.
 void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
-  // The agent's instructions may be anything the model's own may: here, a
-  // part that asks to be cached.
-  const cached = agent(
-    claude,
-    [
+  // What `agentLoop` returns accepts the exact same request (including
+  // Anthropic-specific `system` hints like `cache_control`) and yields the
+  // provider's own parts, so it substitutes anywhere `claude` does.
+  const looped = agentLoop(claude, [weather]);
+  looped satisfies Takes<AnthropicRequest, AnthropicOut | ToolResult | End>;
+
+  const nested = agentLoop(looped, []);
+  return nested({
+    messages: [],
+    system: [
       {
         type: "text",
         text: "You say what the weather is.",
         settings: { anthropic: { cache_control: { type: "ephemeral" } } },
       },
     ],
-    [weather],
-  );
-  agent(
-    claude,
-    // @ts-expect-error a hint Anthropic does not take is refused
-    [{ type: "text", text: "Hello.", settings: { anthropic: { cache_control: "yes" } } }],
-    [],
-  );
-
-  // What it gives back takes the same request and yields the provider's own
-  // parts, so it goes where the model does, another agent included.
-  cached satisfies Takes<AnthropicRequest, AnthropicOut | ToolResult | End>;
-  const french = agent(cached, [textPart("Answer in French.")], []);
-  return french({
-    messages: [],
-    system: [textPart("Be brief.")],
     settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });

@@ -38,7 +38,7 @@ import {
   answerWith,
   tool,
   type Answer,
-} from "@ai-patterns/agent";
+} from "@ai-patterns/agent-loop";
 import { createMeter } from "./meter.ts";
 
 export type Validate = (req: {

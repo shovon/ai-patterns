@@ -1,0 +1,130 @@
+// An agent loop: a model and its tools as one stateless provider.
+//
+// Everything here is a function over `@ai-patterns/conversation`'s values, and
+// nothing is kept between calls. `agentLoop` is a few lines over the rest of
+// what this file exports, so a different rule is a copy of its body with a
+// line changed.
+
+import {
+  isSchemaError,
+  parse,
+  toolFailure,
+  toolResult,
+  type AnyMessage,
+  type Infer,
+  type Output,
+  type Part,
+  type Takes,
+  type ToolResult,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+import { loop, type Answer } from "./loop.ts";
+
+export { loop, type Answer };
+
+// ── A tool, and answering calls to a list of them ───────────────────────────
+//
+// A tool pairs its `ToolSpec` with its typed execution function. `answerWith`
+// turns a list of tools into an `Answer` callback for `loop` or a custom loop.
+
+/** A tool: its schema spec and the runner that executes calls to it. */
+export type Tool<S extends ToolSpec> = {
+  spec: S;
+  run: (input: Infer<S["schema"]>, signal?: AbortSignal) => Promise<Output>;
+};
+
+type AnyTool = {
+  spec: ToolSpec;
+  run: (input: never, signal?: AbortSignal) => Promise<Output>;
+};
+
+/**
+ * Pairs a `ToolSpec` and its runner into one value. The runner's `input` is
+ * inferred from `spec.schema` without needing `as const`.
+ */
+export const tool = <const S extends ToolSpec>(
+  spec: S,
+  run: Tool<S>["run"],
+): Tool<S> => ({ spec, run });
+
+/**
+ * Builds an `Answer` callback for `loop` from a list of `tools`: validates
+ * `call.input` against the matching tool's schema and invokes its runner.
+ *
+ * - A call to any other tool returns `undefined` and stays pending.
+ * - A runner that throws returns a `toolFailure` for the model to read.
+ * - A schema error (`isSchemaError`) or cancelled `signal` is rethrown.
+ */
+export const answerWith =
+  (tools: readonly AnyTool[]): Answer =>
+  async (call, signal) => {
+    const found = tools.find((known) => known.spec.name === call.name);
+    if (!found) return undefined;
+    try {
+      return toolResult(
+        call,
+        await found.run(parse(found.spec.schema, call.input) as never, signal),
+      );
+    } catch (error) {
+      if (isSchemaError(error)) throw error;
+      signal?.throwIfAborted();
+      return toolFailure(call, error);
+    }
+  };
+
+// ── The agent loop ──────────────────────────────────────────────────────────
+
+/** What `agentLoop` reads of a request. Every other field (`system`, `settings`, `shape`, etc.) forwards to `model` unchanged. */
+type Asked = {
+  messages: readonly AnyMessage[];
+  tools?: readonly ToolSpec[];
+  signal?: AbortSignal;
+};
+
+/** Returns the first duplicate tool name in `specs`, if any. */
+const repeated = (specs: readonly ToolSpec[]) =>
+  specs
+    .map((known) => known.name)
+    .find((name, at, names) => names.indexOf(name) !== at);
+
+/**
+ * Wraps `model` and `tools` into a single stateless `Provider`. Repeatedly
+ * invokes `model` and answers calls to `tools` until no owned calls remain.
+ *
+ * Caller-supplied `request.tools` are appended after `tools`; calls to those
+ * tools have no runner here and remain pending for the caller. All other
+ * request fields (`system`, `settings`, `shape`, `signal`, etc.) pass through
+ * to `model` unchanged.
+ *
+ * Every tool must have a unique name: duplicate names in `tools` throw
+ * synchronously at creation, and a collision with `request.tools` throws on
+ * the first stream read before `model` is invoked.
+ */
+export const agentLoop = <
+  R extends Asked,
+  Out extends Part,
+  const T extends readonly AnyTool[],
+>(
+  model: Takes<R, Out | ToolResult>,
+  tools: T,
+): Takes<R, Out | ToolResult> => {
+  const specs = tools.map((known) => known.spec);
+  const twice = repeated(specs);
+  if (twice !== undefined)
+    throw new Error(
+      `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
+    );
+  const looped = loop(model, answerWith(tools));
+  const own = new Set(specs.map((known) => known.name));
+  return async function* (request) {
+    const shared = request.tools?.find((known) => own.has(known.name));
+    if (shared)
+      throw new Error(
+        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
+      );
+    yield* looped({
+      ...request,
+      tools: [...specs, ...(request.tools ?? [])],
+    });
+  };
+};

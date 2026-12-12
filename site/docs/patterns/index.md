@@ -28,7 +28,7 @@ Three patterns ship as dedicated packages whose source code is also shown inline
 
 | Package | Exports | Pattern Guides |
 |---|---|---|
-| [`@ai-patterns/agent`](/packages/agent) | `agent`, `tool`, `looping`, `answerWith`, `joined` | [Custom Agent Loop](/patterns/agent-loop), [Sharing Agents as Plain Data](/patterns/sharing-an-agent) |
+| [`@ai-patterns/agent-loop`](/packages/agent-loop) | `agentLoop`, `loop`, `tool`, `answerWith` | [Custom Agent Loop](/patterns/agent-loop), [Sharing Agents as Plain Data](/patterns/sharing-an-agent) |
 | [`@ai-patterns/observer`](/packages/observer) | `traced` | [Tracing Providers](/patterns/tracing), [Observing Sub-Agents](/patterns/observing-sub-agents) |
 | [`@ai-patterns/fallback`](/packages/fallback) | `fallback` | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
 

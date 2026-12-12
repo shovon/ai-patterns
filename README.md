@@ -5,7 +5,7 @@ Plain TypeScript values and functions for calling AI models. `ai-patterns` is a 
 - **Conversations are plain JSON arrays.** Store and load them with `JSON.stringify` / `JSON.parse` without needing the library.
 - **Providers are functions.** A provider takes a `Request` and returns an `AsyncIterable` of chunks.
 - **Tools are plain data.** A `ToolSpec` describes a tool's name, description, and JSON Schema; your code executes it.
-- **Agents are loops.** Write a `for` loop directly, or compose one with [`@ai-patterns/agent`](packages/agent/README.md).
+- **Agents are loops.** Write a `for` loop directly, or compose one with [`@ai-patterns/agent-loop`](packages/agent-loop/README.md).
 
 **Documentation:** [shovon.github.io/ai-patterns](https://shovon.github.io/ai-patterns/)
 
@@ -49,7 +49,7 @@ All twelve packages ship as ES modules with TypeScript types included.
 | Package | Description | Docs | Published |
 | --- | --- | --- | --- |
 | [`@ai-patterns/conversation`](packages/conversation/README.md) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, schema validation, and tool-loop utilities. Zero dependencies. | [Guide](https://shovon.github.io/ai-patterns/guide/) | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
-| [`@ai-patterns/agent`](packages/agent/README.md) | Reusable tool loop (`looping`) and `agent()` wrapper returning a `Provider`. | [Reference](https://shovon.github.io/ai-patterns/packages/agent) | [npm](https://www.npmjs.com/package/@ai-patterns/agent) |
+| [`@ai-patterns/agent-loop`](packages/agent-loop/README.md) | Reusable tool loop (`loop`) and `agentLoop()` wrapper returning a `Provider`. | [Reference](https://shovon.github.io/ai-patterns/packages/agent-loop) | Not yet |
 | [`@ai-patterns/observer`](packages/observer/README.md) | Non-invasive provider tracing (`traced`). | [Reference](https://shovon.github.io/ai-patterns/packages/observer) | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
 | [`@ai-patterns/fallback`](packages/fallback/README.md) | Automatic failover on errors (`fallback`). | [Reference](https://shovon.github.io/ai-patterns/packages/fallback) | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
 | [`@ai-patterns/provider-anthropic`](packages/provider-anthropic/README.md) | Anthropic Messages API provider. Bring your own `@anthropic-ai/sdk`. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/anthropic/) | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |

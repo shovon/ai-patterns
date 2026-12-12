@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { textPart } from "@ai-patterns/conversation";
-import { tool } from "@ai-patterns/agent";
+import { tool } from "@ai-patterns/agent-loop";
 
 export const MAX_OUTPUT_CHARS = 250_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;

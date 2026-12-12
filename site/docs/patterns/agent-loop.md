@@ -2,15 +2,15 @@
 
 An agent wraps a `Provider` in a tool-execution loop, repeatedly calling the model and executing its tool calls until the model produces a final turn or an unhandled tool call pauses execution. Because the loop returns a `Provider`, callers consume it with `text()`, `collect()`, or `append()` and compose it like any base model.
 
-[Tools & Loop](/guide/tools-and-loop) writes this loop imperatively at the call site. This page packages the same loop as a reusable `Provider` wrapper (`looping()` from [`@ai-patterns/agent`](/packages/agent)), and shows how `agent()` builds on it. See [`@ai-patterns/agent`](/packages/agent) for the complete package API reference.
+[Tools & Loop](/guide/tools-and-loop) writes this loop imperatively at the call site. This page packages the same loop as a reusable `Provider` wrapper (`loop()` from [`@ai-patterns/agent-loop`](/packages/agent-loop)), and shows how `agentLoop()` builds on it. See [`@ai-patterns/agent-loop`](/packages/agent-loop) for the complete package API reference.
 
-## Loop Implementation (`looping`)
+## Loop Implementation (`loop`)
 
-`looping(model, answer)` is the core generator function from `@ai-patterns/agent`:
+`loop(model, answer)` is the core generator function from `@ai-patterns/agent-loop`:
 
-<<< ../../../packages/agent/looping.ts#looping
+<<< ../../../packages/agent-loop/loop.ts#loop
 
-Key properties of `looping()`:
+Key properties of `loop()`:
 
 - **Live streaming:** Yields every chunk of every model turn and every `ToolResult` as soon as it becomes available.
 - **Resumable from pending calls:** Inspects `pendingToolCalls(request.messages)` before calling `model`, so a persisted history with unanswered tool calls resumes cleanly.
@@ -20,7 +20,7 @@ Key properties of `looping()`:
 
 ## Building a Custom Agent (`researcherWith`)
 
-To build a custom agent on top of `looping()`, supply an `Answer` callback, system instructions, and `ToolSpec` definitions:
+To build a custom agent on top of `loop()`, supply an `Answer` callback, system instructions, and `ToolSpec` definitions:
 
 <<< ./researcher.ts#tool
 
@@ -48,24 +48,24 @@ Because `researcher` is stateless, multi-turn conversation state lives in your `
 
 ## Unhandled Tool Calls (`pendingToolCalls`)
 
-When `answer` returns `undefined` for a tool call, `looping()` stops after yielding any local tool results and leaves the unhandled call in `history`. The caller inspects `pendingToolCalls()`, supplies the `ToolResult` (for example, after prompting a user or checking permissions), and invokes the agent again to resume. See [Pending Tool Calls](/guide/pending-tool-calls) for full details.
+When `answer` returns `undefined` for a tool call, `loop()` stops after yielding any local tool results and leaves the unhandled call in `history`. The caller inspects `pendingToolCalls()`, supplies the `ToolResult` (for example, after prompting a user or checking permissions), and invokes the agent again to resume. See [Pending Tool Calls](/guide/pending-tool-calls) for full details.
 
 <<< ./an-agent.test.ts#waiting
 
-## Package Helper (`agent` & `tool`)
+## Package Helper (`agentLoop` & `tool`)
 
-`@ai-patterns/agent` provides `agent()` and `tool()` to combine a model, instructions, and schema-validated tool runners without writing `Answer` dispatch manually:
+`@ai-patterns/agent-loop` provides `agentLoop()` and `tool()` to combine a model and schema-validated tool runners without writing `Answer` dispatch manually:
 
 <<< ./an-agent.test.ts#package
 
-Unlike `researcherWith()` above—which replaces `request.system` and `request.tools`—`agent()` appends `request.system` and `request.tools` after the agent's own instructions and tools. See [`@ai-patterns/agent`](/packages/agent) for the full list of rules, invariants, and exports.
+Unlike `researcherWith()` above—which replaces `request.system` and `request.tools`—`agentLoop()` appends `request.tools` after its own tools and forwards `request.system` (and all other fields) unchanged. See [`@ai-patterns/agent-loop`](/packages/agent-loop) for the full list of rules, invariants, and exports.
 
 ## Customizing Loop Behavior
 
-Copy `looping()` into your codebase when you need custom loop-level control flow:
+Copy `loop()` into your codebase when you need custom loop-level control flow:
 
 - **Turn limits:** Count model requests inside the `for (;;)` loop and return when the limit is reached.
 - **Sequential tool execution:** Replace `Promise.all()` with a `for ... of` loop that awaits each `answer(call, signal)` call in order.
 - **Inline approval checks:** Gate tool execution inside `answer` before invoking the underlying runner.
 
-[Tools & Loop](/guide/tools-and-loop) demonstrates these modifications on the imperative loop, and they apply directly here. When using `agent()`, however, most of these policies do not require copying `looping()`—see [Middleware Around an Agent](/patterns/middleware) for composable wrappers around the model, tools, and outer stream, or [Inversion of Control with Functions](/foundations/inversion-of-control) and [Combinators](/foundations/combinators) for the underlying function patterns.
+[Tools & Loop](/guide/tools-and-loop) demonstrates these modifications on the imperative loop, and they apply directly here. When using `agentLoop()`, however, most of these policies do not require copying `loop()`—see [Middleware Around an Agent](/patterns/middleware) for composable wrappers around the model, tools, and outer stream, or [Inversion of Control with Functions](/foundations/inversion-of-control) and [Combinators](/foundations/combinators) for the underlying function patterns.

@@ -1,6 +1,6 @@
 # Sub-Agents
 
-An agent delegates work to another agent by exposing a tool whose runner invokes a child `Provider`. Because every composed workflow is a `Provider`, the child can be a base model, a [custom agent loop](/patterns/agent-loop), an `agent()` instance, or a multi-stage pipeline.
+An agent delegates work to another agent by exposing a tool whose runner invokes a child `Provider`. Because every composed workflow is a `Provider`, the child can be a base model, a [custom agent loop](/patterns/agent-loop), an `agentLoop()` instance, or a multi-stage pipeline.
 
 ## Delegating Through a Tool (`leadWith`)
 
@@ -14,7 +14,7 @@ An agent delegates work to another agent by exposing a tool whose runner invokes
 
 ## Parallel Sub-Agent Execution
 
-When the lead's model emits multiple `research` calls in one turn, `looping()` runs all child sub-agents concurrently via `Promise.all()`:
+When the lead's model emits multiple `research` calls in one turn, `loop()` runs all child sub-agents concurrently via `Promise.all()`:
 
 <<< ./sub-agents.test.ts#ask
 

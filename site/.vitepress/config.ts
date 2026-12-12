@@ -24,7 +24,7 @@ export default defineConfig({
     outline: [2, 3],
     nav: [
       { text: "Guide", link: "/guide/" },
-      { text: "Packages", link: "/packages/agent" },
+      { text: "Packages", link: "/packages/agent-loop" },
       { text: "Providers", link: "/providers/anthropic/" },
       { text: "Endpoints", link: "/endpoints/anthropic/" },
       { text: "Foundations", link: "/foundations/" },
@@ -52,7 +52,7 @@ export default defineConfig({
         text: "Packages",
         collapsed: false,
         items: [
-          { text: "@ai-patterns/agent", link: "/packages/agent" },
+          { text: "@ai-patterns/agent-loop", link: "/packages/agent-loop" },
           { text: "@ai-patterns/observer", link: "/packages/observer" },
           { text: "@ai-patterns/fallback", link: "/packages/fallback" },
         ],

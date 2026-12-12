@@ -11,16 +11,16 @@ Exporting a pre-wired class instance or closure locks every caller to one model,
 ```ts
 // Avoid: module-level client and premature closure remove every extension seam.
 const claude = anthropic(new Anthropic());
-export const researcher = agent(claude, system, [lookUp]);
+export const researcher = agentLoop(claude, [lookUp]);
 ```
 
 Callers cannot wrap `claude` in a fallback, add an approval guard to `lookUp`, or run a unit test without monkey-patching imports or hitting a live API.
 
-Instead, export a factory returning plain `{ system, tools }` data and let the call site wire `agent()`:
+Instead, export a factory returning plain `{ system, tools }` data and let the call site wire `agentLoop()`:
 
 <<< ./deferred-wiring.test.ts#plain-data
 
-Because `def.system` and `def.tools` remain plain arrays until the final `agent()` call, callers keep full access to both the model seam and the tool seam without the module exposing a single configuration flag.
+Because `def.system` and `def.tools` remain plain arrays until the final `agentLoop()` call, callers keep full access to both the model seam and the tool seam without the module exposing a single configuration flag.
 
 ## Closure-Based Dependency Injection & Partial Application
 
@@ -39,7 +39,7 @@ When nested components—such as sub-agents running inside tools—need to repor
 
 <<< ./deferred-wiring.test.ts#capability-passing
 
-Neither `agent()` nor the intermediate `delegate` tool needs to know whether anyone is listening, and no global state is shared between concurrent runs.
+Neither `agentLoop()` nor the intermediate `delegate` tool needs to know whether anyone is listening, and no global state is shared between concurrent runs.
 
 ## Boundary Rule: When to Close Over Dependencies
 
@@ -47,7 +47,7 @@ Neither `agent()` nor the intermediate `delegate` tool needs to know whether any
 |---|---|---|
 | Shared modules and packages | Plain data (`{ system, tools }`) or factories (`toolIn(deps)`) | Preserves model, tool, and loop seams for callers and tests. |
 | Nested observable agents | Factory accepting a sub-agent provider (wrapped with `traced()`) | Lets callers wire out-of-band sub-agent telemetry per request without globals or synthetic stream parts. |
-| Application entrypoints & HTTP handlers | Final `agent(model, system, tools)` closure | Seals wiring in one place so downstream consumers only see a `Provider`. |
+| Application entrypoints & HTTP handlers | Final `agentLoop(model, tools)` closure | Seals wiring in one place so downstream consumers only see a `Provider`. |
 
 ## Related Recipes
 

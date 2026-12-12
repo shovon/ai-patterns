@@ -1,6 +1,6 @@
 # @ai-patterns/endpoint-vercel-ui
 
-Expose any [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/) provider, fallback chain, traced provider, or [`@ai-patterns/agent`](https://shovon.github.io/ai-patterns/packages/agent) as a stateless Vercel AI SDK `useChat` (UI Message Stream v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler (`(request: Request) => Promise<Response>`). Zero runtime dependencies beyond `@ai-patterns/conversation` — no `ai` or `@ai-sdk/*` required.
+Expose any [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/) provider, fallback chain, traced provider, or [`@ai-patterns/agent-loop`](https://shovon.github.io/ai-patterns/packages/agent-loop) as a stateless Vercel AI SDK `useChat` (UI Message Stream v1, `x-vercel-ai-ui-message-stream: v1`) Web Fetch handler (`(request: Request) => Promise<Response>`). Zero runtime dependencies beyond `@ai-patterns/conversation` — no `ai` or `@ai-sdk/*` required.
 
 **Full documentation:** [shovon.github.io/ai-patterns/endpoints/vercel-ui/](https://shovon.github.io/ai-patterns/endpoints/vercel-ui/)
 

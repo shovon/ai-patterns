@@ -174,7 +174,7 @@ export type DecodedAnthropicRequest = {
 };
 
 /**
- * How multi-turn streams (such as `@ai-patterns/agent`, which emit `ToolResult`
+ * How multi-turn streams (such as `@ai-patterns/agent-loop`, which emit `ToolResult`
  * and multiple `End` chunks) are emitted:
  * - `"stream"` (default for `encodeEvents` / streaming requests): streams chunks
  *   with zero buffering, skips `ToolResult` chunks, sums usage across turns, and
@@ -1647,7 +1647,7 @@ const parseBetaHeader = (header: string | null): string[] | undefined => {
 
 /**
  * Exposes any `@ai-patterns/conversation` provider, fallback chain, traced
- * provider, or `@ai-patterns/agent` as a stateless Anthropic Messages API
+ * provider, or `@ai-patterns/agent-loop` as a stateless Anthropic Messages API
  * (`/v1/messages`) Web Fetch handler (`(request: Request) => Promise<Response>`).
  *
  * Performs no socket or server I/O of its own: feed the returned handler into

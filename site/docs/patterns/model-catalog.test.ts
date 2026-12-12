@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agent, tool } from "@ai-patterns/agent";
+import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import {
   parse,
   text,
@@ -422,8 +422,7 @@ const clock = tool(
   },
   async () => [textPart("2026-12-11T00:00:00Z")],
 );
-const harness = (entry: ModelEntry) =>
-  agent(entry.model, [textPart("Be concise.")], [clock]);
+const harness = (entry: ModelEntry) => agentLoop(entry.model, [clock]);
 
 // Works identically with a JSON-resolved model or a code-defined catalog entry.
 assert.equal(
