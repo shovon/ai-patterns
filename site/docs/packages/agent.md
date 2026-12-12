@@ -111,7 +111,7 @@ export const agent: <
 ) => Takes<R, Out | ToolResult>;
 ```
 
-`agent()` is a thin wrapper over the package's exported primitives (`specsOf()`, `runnersOf()`, `answerWith()`, `looping()`, and `joined()`). Apart from duplicate tool-name validation, its full implementation is:
+`agent()` is a thin wrapper over the package's exported primitives (`answerWith()`, `looping()`, and `joined()`). Apart from duplicate tool-name validation, its full implementation is:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
@@ -120,14 +120,7 @@ import {
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
 import { textPart } from "@ai-patterns/conversation";
-import {
-  answerWith,
-  joined,
-  looping,
-  runnersOf,
-  specsOf,
-  tool,
-} from "@ai-patterns/agent";
+import { answerWith, joined, looping, tool } from "@ai-patterns/agent";
 
 const claude = anthropic(new Anthropic());
 const model = (request: Omit<AnthropicRequest, "settings">) =>
@@ -148,8 +141,8 @@ const tools = [
   ),
 ] as const;
 
-const specs = specsOf(tools);
-const loop = looping(model, answerWith(specs, runnersOf(tools)));
+const specs = tools.map((t) => t.spec);
+const loop = looping(model, answerWith(tools));
 
 const customAgent: typeof model = (request) =>
   loop({
@@ -201,52 +194,6 @@ const weather = tool(
 - **Cancellation:** `request.signal` is passed as the second parameter (`signal`) to `run`.
 - **Return value:** `run` resolves to `Output` (an ordered array of text and file parts accepted by `toolResult()`).
 - **Error handling:** If `run` throws a runtime error, `answerWith()` returns a `toolFailure` part to the model and the loop continues.
-
-### `specsOf(tools)` and `runnersOf(tools)`
-
-Split a tuple of `Tool` values back into the two structures needed by a custom tool loop: the `ToolSpec` array for `request.tools` and the runner dispatch table matching `@ai-patterns/conversation`'s [`Runs`](/guide/tools-and-loop) type.
-
-```ts
-export const specsOf: <const T extends readonly AnyTool[]>(
-  tools: T,
-) => SpecsOf<T>;
-
-export const runnersOf: <const T extends readonly AnyTool[]>(
-  tools: T,
-) => Runs<SpecsOf<T>, [signal?: AbortSignal]>;
-```
-
-```ts
-import { textPart } from "@ai-patterns/conversation";
-import { runnersOf, specsOf, tool } from "@ai-patterns/agent";
-
-const lookUp = tool(
-  {
-    name: "look_up",
-    description: "Look up a capital.",
-    schema: {
-      type: "object",
-      properties: { country: { type: "string" } },
-      required: ["country"],
-    },
-  },
-  async ({ country }) => [textPart(country)],
-);
-
-const ping = tool(
-  {
-    name: "ping",
-    description: "Check connectivity.",
-    schema: { type: "object", properties: {} },
-  },
-  async () => [textPart("pong")],
-);
-
-const tools = [lookUp, ping] as const;
-
-const specs = specsOf(tools); // readonly [typeof lookUp.spec, typeof ping.spec]
-const runners = runnersOf(tools); // { look_up: ..., ping: ... }
-```
 
 ### `looping(model, answer)`
 
@@ -301,21 +248,18 @@ Execution order inside `looping(model, answer)`:
 
 See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `looping()` and examples of modifying it directly.
 
-### `answerWith(specs, table)`
+### `answerWith(tools)`
 
 Builds the `Answer` function used by `agent()`.
 
 ```ts
-export const answerWith: <T extends readonly ToolSpec[]>(
-  specs: T,
-  table: Runs<T, [signal?: AbortSignal]>,
-) => Answer;
+export const answerWith: (tools: readonly AnyTool[]) => Answer;
 ```
 
-For each incoming `ToolCall`, `answerWith(specs, table)`:
+For each incoming `ToolCall`, `answerWith(tools)`:
 
-1. Finds the matching spec in `specs` by `call.name`. If none matches, returns `undefined` (leaving the call pending).
-2. Validates `call.input` with `parse(spec.schema, call.input)` and awaits `table[spec.name](parsed, signal)`.
+1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `undefined` (leaving the call pending).
+2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal)`.
 3. Wraps the returned `Output` with `toolResult(call, output)`.
 4. On thrown errors:
    - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).

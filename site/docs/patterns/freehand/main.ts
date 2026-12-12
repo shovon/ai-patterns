@@ -36,8 +36,6 @@ import {
 } from "@ai-patterns/provider-anthropic";
 import {
   answerWith,
-  runnersOf,
-  specsOf,
   tool,
   type Answer,
 } from "@ai-patterns/agent";
@@ -568,8 +566,8 @@ if (import.meta.main) {
   };
   const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
   const tools = [meter.wrap(bashIn(cwd))];
-  const specs = specsOf(tools);
-  const answer = answerWith(specs, runnersOf(tools));
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
 

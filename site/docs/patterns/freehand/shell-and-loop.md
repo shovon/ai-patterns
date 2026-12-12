@@ -16,7 +16,7 @@ const out = await bashSimpleIn("/tmp").run({ command: "pwd" });
 
 ## Parameterized Loop (`run`)
 
-Instead of closing over `let messages` inside `agent()`, keep `@ai-patterns/agent`'s smaller building blocks (`tool()`, `specsOf()`, `runnersOf()`, `answerWith()`) and write the `for (;;)` loop directly. Once Chapter 3 moves history onto disk, owning these 15 lines avoids maintaining a second in-memory copy of `messages` (see [Decorators & Middleware: When to Stop Wrapping](/foundations/decorators-and-middleware)).
+Instead of closing over `let messages` inside `agent()`, keep `@ai-patterns/agent`'s smaller building blocks (`tool()`, `answerWith()`) and write the `for (;;)` loop directly. Once Chapter 3 moves history onto disk, owning these 15 lines avoids maintaining a second in-memory copy of `messages` (see [Decorators & Middleware: When to Stop Wrapping](/foundations/decorators-and-middleware)).
 
 Place the loop inside an exported `run()` function that accepts `model`, `system`, `specs`, and `answer` as explicit inputs so every chapter stays testable without touching live APIs:
 
@@ -38,7 +38,7 @@ import {
   anthropic,
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
-import { answerWith, runnersOf, specsOf } from "@ai-patterns/agent";
+import { answerWith } from "@ai-patterns/agent";
 import { bashSimpleIn } from "./bash.ts";
 import { run } from "./step-2.ts";
 
@@ -46,8 +46,8 @@ if (import.meta.main) {
   const claude = anthropic(new Anthropic());
   const settings = { model: "claude-opus-5-5", max_tokens: 1024 };
   const tools = [bashSimpleIn(process.cwd())];
-  const specs = specsOf(tools);
-  const answer = answerWith(specs, runnersOf(tools));
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
 
   const output = await run({
     model: (req) => claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),

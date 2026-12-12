@@ -13,7 +13,7 @@ import {
   type AnyMessage,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { answerWith, runnersOf, specsOf, tool } from "@ai-patterns/agent";
+import { answerWith, tool } from "@ai-patterns/agent";
 import { traced, type Seen } from "@ai-patterns/observer";
 import type { Model } from "../patterns/stand-ins.ts";
 
@@ -36,7 +36,7 @@ const divide = tool(
 );
 
 const tools = [divide] as const;
-const answer = answerWith(specsOf(tools), runnersOf(tools));
+const answer = answerWith(tools);
 
 // 1. Expected runtime tool failure -> value (`ToolResult` with `error: true`) for the model.
 const zeroResult = await answer({
@@ -71,7 +71,7 @@ const slowTool = tool(
     return [textPart("done")];
   },
 );
-const slowAnswer = answerWith(specsOf([slowTool]), runnersOf([slowTool]));
+const slowAnswer = answerWith([slowTool]);
 await assert.rejects(
   Promise.resolve(
     slowAnswer({ type: "tool_call", id: "call-3", name: "slow", input: {} }, aborted.signal),
