@@ -19,6 +19,7 @@ import {
   isToolInput,
   join,
   parse,
+  parseMessages,
   partial,
   pendingToolCalls,
   stripped,
@@ -2739,6 +2740,228 @@ export const vendorsOwn = () => {
   const flat: TextPart = { type: "text", text: "hi", details: "from anyone" };
   return [parts, messages, ended, tool, shape, bare, loose, named, flat];
 };
+
+// ── parseMessages: boundary parsing and tool-pair validation ────────────────
+
+test("parseMessages accepts valid histories, preserves references, and allows open extensions", () => {
+  const call1: ToolCall = { type: "tool_call", id: "c1", name: "lookup", input: { q: "Peru" } };
+  const call2: ToolCall = { type: "tool_call", id: "c2", name: "ask", input: {} };
+  const reasoning: ReasoningPart = { type: "reasoning", text: "thinking..." };
+  const native: NativePart = { type: "native", provider: "anthropic", value: { type: "thinking", signature: "sig" } };
+  const toolInput: ToolInputPart = { type: "tool_input", id: "c1", name: "lookup", text: '{"q":"Peru"}' };
+  const source: SourcePart = { type: "source", span: 5, quote: "Lima", title: "Atlas", url: "https://example.com" };
+  const full: AnyMessage[] = [
+    {
+      ...user(
+        textPart("Hi"),
+        { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=" },
+        { type: "file", mediaType: "application/pdf", url: "https://example.com/a.pdf" },
+        { type: "custom_ui_hint", tag: "pinned" } as Part,
+      ),
+      settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+    },
+    {
+      from: "model",
+      content: [reasoning, native, toolInput, call1, call2],
+      end: "stop",
+      usage: { input: 100, output: 25, cacheRead: 10, cacheWrite: 5, reasoning: 8 },
+      id: "msg_1",
+      model: "claude-opus-5-5",
+      details: { anthropic: { stop_reason: "tool_use" } },
+    },
+    {
+      from: "tool",
+      content: [
+        toolResult(call1, [textPart("Lima"), { type: "file", mediaType: "image/png", data: "abc" }]),
+        toolResult(call2, [], { error: true }),
+      ],
+    },
+    {
+      from: "model",
+      content: [textPart("It is Lima."), source],
+      end: "stop",
+    },
+  ];
+  assert.equal(parseMessages(full), full);
+  assert.deepEqual(parseMessages([]), []);
+
+  // Trailing pending tool calls on a final model turn are valid.
+  const trailingPending: AnyMessage[] = [
+    user(textPart("Go")),
+    { from: "model", content: [call1], end: "stop" },
+  ];
+  assert.equal(parseMessages(trailingPending), trailingPending);
+
+  // Partially answered final tool message stays valid for `pendingToolCalls()` resume.
+  const partialTrailing: AnyMessage[] = [
+    user(textPart("Go")),
+    { from: "model", content: [call1, call2], end: "stop" },
+    { from: "tool", content: [toolResult(call1, [textPart("Lima")])] },
+  ];
+  assert.equal(parseMessages(partialTrailing), partialTrailing);
+  assert.deepEqual(
+    pendingToolCalls(partialTrailing).map((c) => c.id),
+    ["c2"],
+  );
+});
+
+test("parseMessages rejects non-arrays, bad message envelopes, and invalid fields", () => {
+  assert.throws(() => parseMessages(null), /messages must be an array/);
+  assert.throws(() => parseMessages({ from: "user", content: [] }), /messages must be an array/);
+  assert.throws(() => parseMessages([null]), /messages\[0\]: message must be an object/);
+  assert.throws(
+    () => parseMessages([{ from: "assistant", content: [textPart("hi")] }]),
+    /messages\[0\]: message\.from must be "user", "model", or "tool"/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "user", content: "hello" }]),
+    /messages\[0\]: message\.content must be an array/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "user", content: [], settings: "bad" }]),
+    /settings must be an object/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [], end: "done" }]),
+    /invalid model end reason/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [], usage: { input: "10", output: 5 } }]),
+    /usage\.input must be a finite number/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [], id: 123 }]),
+    /model id must be a string/,
+  );
+});
+
+test("parseMessages validates built-in part shapes and role restrictions", () => {
+  assert.throws(
+    () => parseMessages([{ from: "user", content: [{ type: "text", text: 42 }] }]),
+    /text part requires a string text field/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "user", content: [{ type: "file", mediaType: "image/png" }] }]),
+    /file part requires a string data or url field/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "user", content: [{ type: "tool_call", id: "c1", name: "x", input: {} }] }]),
+    /user message cannot contain a "tool_call" part/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "tool_result", id: "c1", content: [] }] }]),
+    /model message cannot contain a "tool_result" part/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "end", reason: "stop" }] }]),
+    /model message cannot contain a "end" part/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "tool_call", id: "", name: "x", input: {} }] }]),
+    /tool_call requires a non-empty string id/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "tool_call", id: "c1", name: "x" }] }]),
+    /tool_call requires an input field/,
+  );
+  assert.throws(
+    () =>
+      parseMessages([
+        {
+          from: "model",
+          content: [
+            { type: "tool_call", id: "c1", name: "x", input: {} },
+            { type: "tool_call", id: "c1", name: "y", input: {} },
+          ],
+        },
+      ]),
+    /duplicate tool_call id "c1"/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "native", provider: "anthropic" }] }]),
+    /native part requires a value field/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "tool", content: [] }]),
+    /tool message must contain at least one tool_result/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "tool", content: [textPart("hi")] }]),
+    /tool message cannot contain a "text" part/,
+  );
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "model", content: [{ type: "tool_call", id: "c1", name: "x", input: {} }] },
+        {
+          from: "tool",
+          content: [{ type: "tool_result", id: "c1", content: [{ type: "reasoning", text: "nope" }] }],
+        },
+      ]),
+    /tool_result content cannot contain a "reasoning" part/,
+  );
+});
+
+test("parseMessages enforces bidirectional tool_call / tool_result pairing", () => {
+  const c1: ToolCall = { type: "tool_call", id: "c1", name: "bash", input: { command: "ls" } };
+  const c2: ToolCall = { type: "tool_call", id: "c2", name: "bash", input: { command: "pwd" } };
+
+  // Tool message not preceded by model message
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "tool", content: [{ type: "tool_result", id: "c1", content: [] }] },
+      ]),
+    /tool message must follow a model message/,
+  );
+
+  // Orphaned tool_result
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "model", content: [c1], end: "stop" },
+        { from: "tool", content: [{ type: "tool_result", id: "missing", content: [] }] },
+      ]),
+    /orphaned tool_result for unknown tool_call id "missing"/,
+  );
+
+  // Duplicate tool_result IDs in the same tool message
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "model", content: [c1], end: "stop" },
+        {
+          from: "tool",
+          content: [
+            toolResult(c1, [textPart("a")]),
+            toolResult(c1, [textPart("b")]),
+          ],
+        },
+      ]),
+    /duplicate tool_result for tool_call id "c1"/,
+  );
+
+  // Unanswered mid-history tool_call followed by a non-tool message
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "model", content: [c1], end: "stop" },
+        user(textPart("next turn without tool result")),
+      ]),
+    /unanswered tool_call "c1" must be followed by a tool message/,
+  );
+
+  // Partially answered mid-history tool message followed by another turn
+  assert.throws(
+    () =>
+      parseMessages([
+        { from: "model", content: [c1, c2], end: "stop" },
+        { from: "tool", content: [toolResult(c1, [textPart("ok")])] },
+        { from: "model", content: [textPart("Done.")], end: "stop" },
+      ]),
+    /unanswered tool_call "c2"/,
+  );
+});
 
 // Where a vendor's settings may go on a request, and where they may not.
 export const settings = (

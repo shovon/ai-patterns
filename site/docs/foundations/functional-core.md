@@ -57,4 +57,4 @@ Because the shell accepts `model` and `runTool` as plain functions, testing the 
 - [Patterns & Test Stand-Ins](/patterns/#test-stand-ins-standin) — Building deterministic `standIn()` fakes for zero-cost testing.
 - [Streaming & Folding](/guide/streaming) — How `append()` and `collect()` fold chunk streams immutably.
 - [Middleware Around an Agent](/patterns/middleware) — Stateless request transforms over `request.messages` with `askedWith()`.
-- [Freehand Agent Harness](/patterns/freehand/) — Pure transcript helpers (`stripForDisc`, `checkToolPairs`, `parseHistory`, `addUsage`) driving a thin disk-backed loop tested with `standIn()`.
+- [Freehand Agent Harness](/patterns/freehand/) — Pure transcript helpers (`stripForDisc`, `parseHistory`, `addUsage`) and `@ai-patterns/conversation`'s `parseMessages()` driving a thin disk-backed loop tested with `standIn()`.

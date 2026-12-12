@@ -17,6 +17,7 @@ import {
   collect,
   isText,
   isToolCall,
+  parseMessages,
   pendingToolCalls,
   textPart,
   toolFailure,
@@ -319,28 +320,6 @@ export const restoreThinking = (
   });
 };
 
-export const checkToolPairs = (messages: readonly AnyMessage[]): boolean =>
-  messages.every((msg, i) => {
-    if (msg.from === "tool") {
-      const prev = messages[i - 1];
-      const ids = new Set(
-        prev?.from === "model"
-          ? prev.content.filter(isToolCall).map((c) => c.id)
-          : [],
-      );
-      return msg.content.every((r) => ids.delete(r.id));
-    }
-    if (msg.from === "model" && i < messages.length - 1) {
-      const callIds = msg.content.filter(isToolCall).map((c) => c.id);
-      if (callIds.length === 0) return true;
-      const next = messages[i + 1];
-      if (next?.from !== "tool") return false;
-      const answered = new Set(next.content.map((r) => r.id));
-      return callIds.every((id) => answered.has(id));
-    }
-    return true;
-  });
-
 export const isHttp400 = (err: unknown): boolean => {
   const e = err as {
     status?: number;
@@ -361,26 +340,18 @@ export const isRevertable = (err: unknown): boolean =>
   );
 
 export const validateHistory = (
-  messages: readonly AnyMessage[],
+  messages: unknown,
   check?: (messages: readonly AnyMessage[]) => void,
 ): readonly AnyMessage[] => {
-  check?.(messages);
-  if (!checkToolPairs(messages)) {
-    throw new Error(
-      "orphaned or duplicate tool_result, or unanswered tool_call",
-    );
-  }
-  return messages;
+  const valid = parseMessages(messages);
+  check?.(valid);
+  return valid;
 };
 
 export const parseHistory = (
   json: string,
   check?: (messages: readonly AnyMessage[]) => void,
-): readonly AnyMessage[] => {
-  const parsed: unknown = JSON.parse(json);
-  if (!Array.isArray(parsed)) throw new Error("expected a JSON array");
-  return validateHistory(parsed as AnyMessage[], check);
-};
+): readonly AnyMessage[] => validateHistory(JSON.parse(json), check);
 
 export const read = (
   file: string,

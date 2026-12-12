@@ -124,3 +124,28 @@ const compact = stripped(history);
 - **Non-mutating and reference-preserving:** Returns a new array without mutating `messages`, reuses unchanged message and part references, and returns `messages` unchanged by reference when nothing needed removal.
 - **Idempotent:** Calling `stripped(stripped(messages))` returns the same reference and content as `stripped(messages)`.
 - **Vendor-blind by design:** `stripped()` never inspects `NativePart.provider` or `details`/`settings` keys. When you need to keep one provider's own `native` parts (such as Anthropic thinking blocks across turns), use that provider's `cleaned()` instead of `stripped()`.
+
+## Boundary Parsing & Validation (`parseMessages`)
+
+When loading conversation history from outside memory—disk files, SQLite or Postgres rows, HTTP request bodies, or a history-compaction/editing step—validate the untrusted JSON at the boundary with `parseMessages()` from `@ai-patterns/conversation`:
+
+```ts
+import { readFileSync } from "node:fs";
+import { parseMessages, type AnyMessage } from "@ai-patterns/conversation";
+
+const raw: unknown = JSON.parse(readFileSync("transcript.json", "utf8"));
+const history: AnyMessage[] = parseMessages(raw);
+```
+
+`parseMessages(value)` checks structural invariants of `@ai-patterns/conversation` without requiring any vendor SDK or imposing storage or recovery policies:
+
+| Check | What `parseMessages()` enforces |
+| --- | --- |
+| Message envelope | `value` is an array of objects with `from: "user" \| "model" \| "tool"`, array `content`, and valid optional `end`, `usage`, `id`, `model`, `settings`, and `details`. |
+| Built-in `Part` shapes | Validates `text`, `reasoning`, `file`, `tool_call`, `tool_input`, `source`, `tool_result`, and `native` fields, rejects duplicate `tool_call.id`s within one turn, and enforces role placement (for example, no `tool_result` or `end` inside `"user"`/`"model"` turns). |
+| Open extensibility | Custom `Part` types (`{ type: string }`) and extra fields on `Message`/`Part` remain allowed. |
+| `"tool"` message rules | Must contain at least one `tool_result`, every part must be a valid `tool_result` (containing only `text` or `file` parts), and the message must immediately follow a `"model"` turn. |
+| Bidirectional tool pairing | Every `tool_result.id` must match a distinct `tool_call.id` in the preceding `"model"` turn (no orphans or duplicates). Every mid-history `"model"` turn with `tool_call` parts must be immediately followed by a `"tool"` message answering all of them; trailing pending calls (on a final `"model"` turn or partially answered final `"tool"` message) stay valid for [`pendingToolCalls()`](/guide/pending-tool-calls). |
+
+- **Non-mutating and zero-copy on success:** Returns `value` as `AnyMessage[]` without cloning when valid, or throws a descriptive `Error` pinpointing the failing index and violation.
+- **Detection only, never recovery:** Callers choose how to handle invalid histories—return HTTP `400`, fall back to `answerToolCalls()`, shift a compaction cut point, or revert an edited transcript (see [Freehand: Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing)).

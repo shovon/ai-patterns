@@ -1046,6 +1046,291 @@ const told = (error: unknown): string =>
 export const toolFailure = (call: ToolCall, error: unknown): ToolResult =>
   toolResult(call, [textPart(told(error))], { error: true });
 
+// ── History boundary parsing ────────────────────────────────────────────────
+
+const REASONS: ReadonlySet<string> = new Set<Reason>([
+  "stop",
+  "length",
+  "refusal",
+  "pause",
+  "unknown",
+]);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const checkOpen = (value: Record<string, unknown>, at: string): void => {
+  if (value.settings !== undefined && !isRecord(value.settings)) {
+    throw new Error(`${at}: settings must be an object`);
+  }
+  if (value.details !== undefined && !isRecord(value.details)) {
+    throw new Error(`${at}: details must be an object`);
+  }
+};
+
+const checkUsage = (value: unknown, at: string): void => {
+  if (!isRecord(value)) throw new Error(`${at}: usage must be an object`);
+  if (!isFiniteNumber(value.input)) {
+    throw new Error(`${at}: usage.input must be a finite number`);
+  }
+  if (!isFiniteNumber(value.output)) {
+    throw new Error(`${at}: usage.output must be a finite number`);
+  }
+  for (const field of ["cacheRead", "cacheWrite", "reasoning"] as const) {
+    if (value[field] !== undefined && !isFiniteNumber(value[field])) {
+      throw new Error(`${at}: usage.${field} must be a finite number`);
+    }
+  }
+};
+
+const checkPart = (
+  part: unknown,
+  at: string,
+  context: "user" | "model" | "tool" | "tool_output",
+): void => {
+  if (!isRecord(part)) throw new Error(`${at}: part must be an object`);
+  if (typeof part.type !== "string" || part.type === "") {
+    throw new Error(`${at}: part.type must be a non-empty string`);
+  }
+  checkOpen(part, at);
+
+  const { type } = part;
+  if (context === "tool" && type !== "tool_result") {
+    throw new Error(`${at}: tool message cannot contain a "${type}" part`);
+  }
+  if (context === "tool_output" && type !== "text" && type !== "file") {
+    throw new Error(`${at}: tool_result content cannot contain a "${type}" part`);
+  }
+  if (
+    context === "user" &&
+    (type === "tool_result" ||
+      type === "tool_call" ||
+      type === "tool_input" ||
+      type === "end")
+  ) {
+    throw new Error(`${at}: user message cannot contain a "${type}" part`);
+  }
+  if (context === "model" && (type === "tool_result" || type === "end")) {
+    throw new Error(`${at}: model message cannot contain a "${type}" part`);
+  }
+
+  switch (type) {
+    case "text":
+    case "reasoning":
+      if (typeof part.text !== "string") {
+        throw new Error(`${at}: ${type} part requires a string text field`);
+      }
+      break;
+    case "file": {
+      if (typeof part.mediaType !== "string" || part.mediaType === "") {
+        throw new Error(`${at}: file part requires a non-empty string mediaType`);
+      }
+      const hasData = part.data !== undefined;
+      const hasUrl = part.url !== undefined;
+      if (hasData && typeof part.data !== "string") {
+        throw new Error(`${at}: file part data must be a string`);
+      }
+      if (hasUrl && typeof part.url !== "string") {
+        throw new Error(`${at}: file part url must be a string`);
+      }
+      if (!hasData && !hasUrl) {
+        throw new Error(`${at}: file part requires a string data or url field`);
+      }
+      break;
+    }
+    case "tool_call":
+      if (typeof part.id !== "string" || part.id === "") {
+        throw new Error(`${at}: tool_call requires a non-empty string id`);
+      }
+      if (typeof part.name !== "string" || part.name === "") {
+        throw new Error(`${at}: tool_call requires a non-empty string name`);
+      }
+      if (!("input" in part)) {
+        throw new Error(`${at}: tool_call requires an input field`);
+      }
+      break;
+    case "tool_input":
+      if (typeof part.id !== "string") {
+        throw new Error(`${at}: tool_input requires a string id`);
+      }
+      if (typeof part.name !== "string") {
+        throw new Error(`${at}: tool_input requires a string name`);
+      }
+      if (typeof part.text !== "string") {
+        throw new Error(`${at}: tool_input requires a string text field`);
+      }
+      break;
+    case "source":
+      if (part.span !== undefined && !isFiniteNumber(part.span)) {
+        throw new Error(`${at}: source.span must be a finite number`);
+      }
+      for (const field of ["quote", "title", "url"] as const) {
+        if (part[field] !== undefined && typeof part[field] !== "string") {
+          throw new Error(`${at}: source.${field} must be a string`);
+        }
+      }
+      break;
+    case "tool_result":
+      if (typeof part.id !== "string" || part.id === "") {
+        throw new Error(`${at}: tool_result requires a non-empty string id`);
+      }
+      if (!Array.isArray(part.content)) {
+        throw new Error(`${at}: tool_result.content must be an array`);
+      }
+      if (part.error !== undefined && typeof part.error !== "boolean") {
+        throw new Error(`${at}: tool_result.error must be a boolean`);
+      }
+      for (let k = 0; k < part.content.length; k++) {
+        checkPart(part.content[k], `${at}.content[${k}]`, "tool_output");
+      }
+      break;
+    case "native":
+      if (typeof part.provider !== "string" || part.provider === "") {
+        throw new Error(`${at}: native part requires a non-empty string provider`);
+      }
+      if (!("value" in part)) {
+        throw new Error(`${at}: native part requires a value field`);
+      }
+      break;
+    default:
+      // Unknown custom `Part` types are permitted to preserve open extensibility.
+      break;
+  }
+};
+
+/**
+ * Validates an untrusted value (such as parsed JSON loaded from disk, a
+ * database, or an HTTP body) as a structurally valid `AnyMessage[]` history.
+ *
+ * Checks message envelopes, built-in `Part` shapes (while preserving open
+ * extensibility for custom part types and `settings`/`details`), non-empty
+ * `ToolResult`-only `"tool"` messages, and bidirectional `tool_call` /
+ * `tool_result` pairing:
+ *
+ * - Every `"tool"` message must immediately follow a `"model"` message and
+ *   answer distinct `tool_call.id`s from that preceding turn.
+ * - Every non-trailing `"model"` message containing `tool_call` parts must be
+ *   immediately followed by a `"tool"` message, and every mid-history
+ *   `tool_call` (before any subsequent turn) must be answered. Trailing
+ *   pending calls—either on a final `"model"` turn or a partially answered
+ *   final `"tool"` message—remain valid for stop-and-resume with
+ *   `pendingToolCalls()`.
+ *
+ * Pure and non-mutating: returns `value` as `AnyMessage[]` on success, or
+ * throws a descriptive `Error` on the first structural violation.
+ */
+export const parseMessages = (value: unknown): AnyMessage[] => {
+  if (!Array.isArray(value)) {
+    throw new Error("messages must be an array");
+  }
+
+  for (let i = 0; i < value.length; i++) {
+    const at = `messages[${i}]`;
+    const msg = value[i];
+    if (!isRecord(msg)) {
+      throw new Error(`${at}: message must be an object`);
+    }
+    checkOpen(msg, at);
+
+    const { from, content } = msg;
+    if (from !== "user" && from !== "model" && from !== "tool") {
+      throw new Error(
+        `${at}: message.from must be "user", "model", or "tool" (got ${JSON.stringify(from)})`,
+      );
+    }
+    if (!Array.isArray(content)) {
+      throw new Error(`${at}: message.content must be an array`);
+    }
+
+    if (from === "user") {
+      for (let j = 0; j < content.length; j++) {
+        checkPart(content[j], `${at}.content[${j}]`, "user");
+      }
+    } else if (from === "model") {
+      if (msg.end !== undefined && (typeof msg.end !== "string" || !REASONS.has(msg.end))) {
+        throw new Error(`${at}: invalid model end reason ${JSON.stringify(msg.end)}`);
+      }
+      if (msg.usage !== undefined) checkUsage(msg.usage, at);
+      if (msg.id !== undefined && typeof msg.id !== "string") {
+        throw new Error(`${at}: model id must be a string`);
+      }
+      if (msg.model !== undefined && typeof msg.model !== "string") {
+        throw new Error(`${at}: model name must be a string`);
+      }
+      const seenCalls = new Set<string>();
+      for (let j = 0; j < content.length; j++) {
+        checkPart(content[j], `${at}.content[${j}]`, "model");
+        const part = content[j] as Part;
+        if (isToolCall(part)) {
+          if (seenCalls.has(part.id)) {
+            throw new Error(`${at}: duplicate tool_call id "${part.id}"`);
+          }
+          seenCalls.add(part.id);
+        }
+      }
+    } else {
+      if (content.length === 0) {
+        throw new Error(`${at}: tool message must contain at least one tool_result`);
+      }
+      for (let j = 0; j < content.length; j++) {
+        checkPart(content[j], `${at}.content[${j}]`, "tool");
+      }
+    }
+  }
+
+  const messages = value as AnyMessage[];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]!;
+    if (msg.from === "tool") {
+      const prev = messages[i - 1];
+      if (prev?.from !== "model") {
+        throw new Error(`messages[${i}]: tool message must follow a model message`);
+      }
+      const callIds = new Set(
+        prev.content.filter(isToolCall).map((call) => call.id),
+      );
+      const answered = new Set<string>();
+      for (const result of msg.content) {
+        if (!callIds.has(result.id)) {
+          throw new Error(
+            `messages[${i}]: orphaned tool_result for unknown tool_call id "${result.id}"`,
+          );
+        }
+        if (answered.has(result.id)) {
+          throw new Error(
+            `messages[${i}]: duplicate tool_result for tool_call id "${result.id}"`,
+          );
+        }
+        answered.add(result.id);
+      }
+    } else if (msg.from === "model" && i < messages.length - 1) {
+      const callIds = msg.content.filter(isToolCall).map((call) => call.id);
+      if (callIds.length === 0) continue;
+      const next = messages[i + 1];
+      if (next?.from !== "tool") {
+        throw new Error(
+          `messages[${i}]: unanswered tool_call "${callIds[0]}" must be followed by a tool message`,
+        );
+      }
+      // A partially answered final tool message stays valid for `pendingToolCalls()` stop-and-resume;
+      // once another turn follows `next`, every call in this turn must have been answered.
+      if (i + 1 < messages.length - 1) {
+        const answered = new Set(next.content.map((result) => result.id));
+        for (const id of callIds) {
+          if (!answered.has(id)) {
+            throw new Error(`messages[${i}]: unanswered tool_call "${id}"`);
+          }
+        }
+      }
+    }
+  }
+
+  return messages;
+};
+
 // ── Schemas, and JSON that is still being written ───────────────────────────
 //
 // A tool's input and an answer asked for in a shape are both described by a

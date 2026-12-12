@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import {
   collect,
   isSchemaError,
-  isToolCall,
   parse,
+  parseMessages,
   textPart,
   toolFailure,
   user,
@@ -111,39 +111,13 @@ assert.deepEqual(lifecycle, ["asked", "chunk", "chunk", "finished"]);
 // #region parse-history
 type ParseResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 
-/** Checks that every tool result matches an unanswered tool call without duplicates. */
-const hasValidToolPairs = (messages: readonly AnyMessage[]): boolean => {
-  const open = new Set<string>();
-  for (const message of messages) {
-    if (message.from === "model") {
-      for (const part of message.content) {
-        if (isToolCall(part)) open.add(part.id);
-      }
-    } else if (message.from === "tool") {
-      for (const result of message.content) {
-        if (!open.delete(result.id)) return false;
-      }
-    }
-  }
-  return true;
-};
-
 /** Parse, don't validate: turns untrusted JSON text into a verified history or tagged failure. */
 const parseHistory = (raw: string): ParseResult<readonly AnyMessage[]> => {
-  let data: unknown;
   try {
-    data = JSON.parse(raw);
+    return { ok: true, value: parseMessages(JSON.parse(raw)) };
   } catch (error) {
-    return { ok: false, reason: `invalid JSON: ${(error as Error).message}` };
+    return { ok: false, reason: (error as Error).message };
   }
-  if (!Array.isArray(data)) {
-    return { ok: false, reason: "history must be a JSON array" };
-  }
-  const messages = data as AnyMessage[];
-  if (!hasValidToolPairs(messages)) {
-    return { ok: false, reason: "orphaned or duplicate tool_result" };
-  }
-  return { ok: true, value: messages };
 };
 
 const ok = parseHistory(JSON.stringify([user(textPart("Hello"))]));
@@ -152,8 +126,6 @@ assert.equal(ok.ok, true);
 const orphaned = parseHistory(
   JSON.stringify([{ from: "tool", content: [toolFailure({ type: "tool_call", id: "missing", name: "x", input: {} }, "boom")] }]),
 );
-assert.deepEqual(orphaned, {
-  ok: false,
-  reason: "orphaned or duplicate tool_result",
-});
+assert.equal(orphaned.ok, false);
+assert.match(orphaned.reason, /tool message must follow a model message/);
 // #endregion parse-history
