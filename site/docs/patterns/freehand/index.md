@@ -10,6 +10,9 @@ Treat Freehand here as a **starting-point pattern**, not a finished product or t
 
 Every chapter starts from the previous working program, hits one concrete limitation, and adds a small, digestible fix—ending with [Going Beyond Freehand](/patterns/freehand/complete-and-deploy#going-beyond-freehand) so you can extend this baseline with domain tools, custom truncation policies, multi-vendor routing, or sub-agents as your requirements grow. Each stage keeps its helpers exported and testable with plain [`standIn()`](/patterns/#test-stand-ins-standin) fakes so you can verify edge cases (corrupt JSON, HTTP `400` rollback, paused turns, token budgets) deterministically without spending API credits.
 
+> [!NOTE]
+> **Frontier-model scope:** A central finding of *Freehand* (`arXiv:2612.02442`) is a *crutch-to-cage* reversal: removing preset workflows and specialized tools helps **frontier** models outperform heavily scaffolded harnesses at lower cost, whereas **smaller or lower-tier** models still perform better with structured tool suites and guardrails. See [Paper and Reference Alignment Notes](/patterns/freehand/complete-and-deploy#paper-and-reference-alignment-notes) in Chapter 7 for full tradeoffs.
+
 ## Chapter Map
 
 | Chapter | Focus | Key Addition |
