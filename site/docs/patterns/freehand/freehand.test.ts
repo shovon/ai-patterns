@@ -38,7 +38,6 @@ import {
   type Price,
 } from "./meter.ts";
 import {
-  checkToolPairs,
   editableSystem,
   freehandSystem,
   isContextWindowExceeded,
@@ -150,7 +149,17 @@ const checkParseHistory = () => {
   assert.throws(() => parseHistory("not json"), SyntaxError);
 
   // Non-array JSON
-  assert.throws(() => parseHistory('{"from":"user"}'), /JSON array/);
+  assert.throws(() => parseHistory('{"from":"user"}'), /messages must be an array/);
+
+  // Invalid role or non-array content (caught locally with zero vendor SDKs)
+  assert.throws(
+    () => parseHistory(JSON.stringify([{ from: "assistant", content: [textPart("hi")] }])),
+    /message\.from must be "user", "model", or "tool"/,
+  );
+  assert.throws(
+    () => parseHistory(JSON.stringify([{ from: "user", content: "hello" }])),
+    /message\.content must be an array/,
+  );
 
   // Orphaned tool_result without matching preceding tool_call
   assert.throws(
@@ -163,44 +172,50 @@ const checkParseHistory = () => {
           },
         ]),
       ),
-    /orphaned or duplicate tool_result/,
+    /tool message must follow a model message/,
   );
 
   // Duplicate tool_result IDs in the same tool message
-  assert.equal(
-    checkToolPairs([
-      {
-        from: "model",
-        content: [calls("c1", "bash", { command: "ls" })],
-        end: "stop",
-      },
-      {
-        from: "tool",
-        content: [
-          { type: "tool_result", id: "c1", content: [textPart("a")] },
-          { type: "tool_result", id: "c1", content: [textPart("b")] },
-        ],
-      },
-    ]),
-    false,
+  assert.throws(
+    () =>
+      parseHistory(
+        JSON.stringify([
+          {
+            from: "model",
+            content: [calls("c1", "bash", { command: "ls" })],
+            end: "stop",
+          },
+          {
+            from: "tool",
+            content: [
+              { type: "tool_result", id: "c1", content: [textPart("a")] },
+              { type: "tool_result", id: "c1", content: [textPart("b")] },
+            ],
+          },
+        ]),
+      ),
+    /duplicate tool_result for tool_call id "c1"/,
   );
 
   // Unanswered historical tool_call followed by another message
-  assert.equal(
-    checkToolPairs([
-      {
-        from: "model",
-        content: [calls("c1", "bash", { command: "ls" })],
-        end: "stop",
-      },
-      user(textPart("next turn without tool result")),
-    ]),
-    false,
+  assert.throws(
+    () =>
+      parseHistory(
+        JSON.stringify([
+          {
+            from: "model",
+            content: [calls("c1", "bash", { command: "ls" })],
+            end: "stop",
+          },
+          user(textPart("next turn without tool result")),
+        ]),
+      ),
+    /unanswered tool_call "c1"/,
   );
 };
 // #endregion test-ch4-parse
 
-test("Chapter 4: parseHistory & checkToolPairs reject corrupt JSON, orphans, and duplicates", () => {
+test("Chapter 4: parseHistory (via parseMessages) rejects corrupt JSON, bad shapes, orphans, and duplicates", () => {
   checkParseHistory();
 });
 
@@ -259,7 +274,7 @@ test("Chapter 4: corrupt JSON and deleted trailing tool_call revert cleanly", as
       prompt: "Wipe the file.",
     });
 
-    assert.match(output, /orphaned or duplicate tool_result/);
+    assert.match(output, /tool message must follow a model message/);
   });
 });
 
@@ -793,12 +808,12 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
       settings,
     } as AnthropicRequest);
 
-  // Real Anthropic params() produces clear named errors without raw TypeError crashes
+  // parseMessages catches malformed shapes locally before even hitting Anthropic params()
   for (const [label, bad, pattern] of [
-    ["string content", JSON.stringify([{ from: "user", content: "hello" }]), /^anthropic: a "user" message needs a content list$/],
-    ["null entry", JSON.stringify([null]), /^anthropic: each message has to be an object$/],
-    ["assistant role", JSON.stringify([{ from: "assistant", content: [{ type: "text", text: "hi" }] }]), /^anthropic: cannot send a message from "assistant"$/],
-    ["non-tool_result in tool", JSON.stringify([{ from: "tool", content: [{ type: "text", text: "hi" }] }]), /^anthropic: cannot send a "text" part in a tool message$/],
+    ["string content", JSON.stringify([{ from: "user", content: "hello" }]), /message\.content must be an array/],
+    ["null entry", JSON.stringify([null]), /message must be an object/],
+    ["assistant role", JSON.stringify([{ from: "assistant", content: [{ type: "text", text: "hi" }] }]), /message\.from must be "user", "model", or "tool"/],
+    ["non-tool_result in tool", JSON.stringify([{ from: "tool", content: [{ type: "text", text: "hi" }] }]), /tool message cannot contain a "text" part/],
   ] as const) {
     assert.throws(() => parseHistory(bad, anthropicCheck), { message: pattern }, label);
   }
@@ -862,7 +877,7 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
         }
         if (hit === 2) {
           const outputs = toldSince(messages);
-          assert.match(outputs[0]!, /anthropic: cannot send a message from "assistant"/);
+          assert.match(outputs[0]!, /message\.from must be "user", "model", or "tool"/);
           // Valid multimodal screenshot append
           yield calls("m2", "bash", {
             command: `node -e 'const fs=require("fs"); const list=JSON.parse(fs.readFileSync(${JSON.stringify(mainFile)},"utf8")); list.push({from:"user",content:[{type:"file",mediaType:"image/png",data:"iVBORw0KGgo="}]}); fs.writeFileSync(${JSON.stringify(mainFile)},JSON.stringify(list,null,2));'`,
@@ -1145,7 +1160,6 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractFirstTsFence("boundary-parsing.md", "node:fs"),
       extractRegion("transcript.ts", "system-ch4"),
       extractRegion("transcript.ts", "naive-io"),
-      extractRegion("transcript.ts", "check-tool-pairs"),
       extractRegion("transcript.ts", "parse-history"),
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),
@@ -1158,7 +1172,6 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "imports"),
       extractRegion("transcript.ts", "system-ch4"),
       extractRegion("transcript.ts", "naive-io"),
-      extractRegion("transcript.ts", "check-tool-pairs"),
       extractRegion("transcript.ts", "parse-history"),
       extractRegion("transcript.ts", "strip-for-disc"),
       extractRegion("transcript.ts", "is-http-400"),
@@ -1176,7 +1189,6 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "system-ch4"),
       extractRegion("transcript.ts", "freehand-system"),
       extractRegion("transcript.ts", "naive-io"),
-      extractRegion("transcript.ts", "check-tool-pairs"),
       extractRegion("transcript.ts", "parse-history"),
       extractRegion("transcript.ts", "strip-for-disc"),
       extractRegion("transcript.ts", "is-http-400"),

@@ -38,11 +38,11 @@ This is why `fallback()` only catches thrown pre-stream failures: transport erro
 
 "Parse, don't validate" means checking untrusted data once at the boundary and returning a narrowed typed value (or a tagged failure), rather than sprinkling defensive `if (typeof x !== "string")` checks across internal code.
 
-`tool()` applies this to model-generated tool inputs via `parse(spec.schema, call.input)`. You can apply the exact same pattern to external persistence—such as loading a disk-backed `transcript.json` that an agent or user may have edited:
+`tool()` applies this to model-generated tool inputs via `parse(spec.schema, call.input)`, and `@ai-patterns/conversation` provides `parseMessages()` for validating untrusted conversation histories—such as loading a disk-backed `transcript.json` that an agent or user may have edited:
 
 <<< ./errors-as-values.test.ts#parse-history
 
-When `parseHistory()` returns `{ ok: false, reason }`, the imperative shell can revert to the previous snapshot and surface the reason cleanly—without corrupting the next model request or scattering `Array.isArray()` checks through the loop.
+When `parseHistory()` returns `{ ok: false, reason }`, the imperative shell can revert to the previous snapshot and surface the reason cleanly—without corrupting the next model request or scattering `Array.isArray()` checks through the loop. See [Boundary Parsing & Validation (`parseMessages`)](/guide/settings-and-history#boundary-parsing-validation-parsemessages) for the full list of invariants enforced.
 
 ## Related Recipes
 

@@ -9,13 +9,13 @@ The fix splits cleanly into two halves: prevent most mistakes with short rules i
 
 ## Prompt Mitigations (`system`)
 
-First expand the imports at the top of `transcript.ts` for the validation and revert helpers added in this chapter:
+First expand the imports at the top of `transcript.ts` to bring in `parseMessages` from `@ai-patterns/conversation` alongside the file and type imports for this chapter:
 
 ```ts
 // transcript.ts (updated imports)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
-  isToolCall,
+  parseMessages,
   textPart,
   type AnyMessage,
   type TextPart,
@@ -28,26 +28,18 @@ Document the file location and exact editing rules directly in `system` so the m
 
 <<< ./transcript.ts#system-ch4
 
-## Pure Tool-Pair Validation (`checkToolPairs`)
+## Boundary Parsing (`parseMessages` & `read`)
 
-Anthropic, OpenAI, and Gemini all reject histories where a `"tool"` message does not immediately follow a `"model"` turn, contains a `tool_result` whose `id` does not match a distinct `tool_call.id` in that preceding turn, or leaves an earlier `"model"` turn's `tool_call` unanswered.
+Instead of letting `read()` blindly cast `JSON.parse(...) as AnyMessage[]` or hand-rolling message and tool-pair checks, call [`parseMessages()`](/guide/settings-and-history#boundary-parsing-validation-parsemessages) from `@ai-patterns/conversation` directly at the read boundary (see [Errors as Values & Boundary Parsing](/foundations/errors-as-values)).
 
-`checkToolPairs()` checks both directions across any vendor's history:
-- Every `"tool"` message's `tool_result` IDs must delete a distinct `tool_call.id` from `messages[i - 1]` (catching orphans, duplicates, and consecutive `"tool"` messages).
-- Every non-trailing `"model"` message containing `tool_call` parts must be immediately followed by a `"tool"` message answering all of them.
-
-<<< ./transcript.ts#check-tool-pairs
-
-## Boundary Parsing (`parseHistory` & `read`)
-
-Instead of letting `read()` blindly cast `JSON.parse(...) as AnyMessage[]` and validating scattered places later, run all local checks at the read boundary (see [Errors as Values & Boundary Parsing](/foundations/errors-as-values)). Pass `required = true` on post-tool reads so deleting `transcript.json` (`rm transcript.json`) fails immediately instead of silently reading as `[]`:
+`parseMessages()` enforces all vendor-agnostic structural invariants out of the box—valid message envelopes (`from`, `content`), built-in `Part` shapes, non-empty `tool_result`-only `"tool"` messages, and bidirectional `tool_call` ↔ `tool_result` pairing—with zero vendor SDK dependencies. Pass `required = true` on post-tool reads so deleting `transcript.json` (`rm transcript.json`) fails immediately instead of silently reading as `[]`:
 
 <<< ./transcript.ts#parse-history
 
-When wired with `@ai-patterns/provider-anthropic`, pass a `validate` callback that runs Anthropic's `params()` serializer synchronously without sending an HTTP request—catching malformed roles, missing `content` arrays, and invalid parts locally with clear named errors (and without silently auto-repairing edits):
+For vendor-specific wire constraints beyond `@ai-patterns/conversation`'s shared structure (for example, Anthropic-specific block rules), you can also pass an optional `validate` callback that runs `@ai-patterns/provider-anthropic`'s synchronous `params()` serializer without sending an HTTP request:
 
 ```ts
-// Inside `if (import.meta.main)` with `@ai-patterns/provider-anthropic`:
+// Optional vendor-level check inside `if (import.meta.main)`:
 validate: (req) =>
   params({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
 ```
@@ -68,7 +60,7 @@ Notice that startup `read(file, check)` stays *outside* the `try/catch`: if a hu
 
 ## Sanity Checks
 
-Verify `parseHistory` and `checkToolPairs` directly in memory with zero files or network calls:
+Verify `parseHistory` (backed by `parseMessages`) directly in memory with zero files or network calls:
 
 <<< ./freehand.test.ts#test-ch4-parse
 
