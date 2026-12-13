@@ -1004,6 +1004,11 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       for (const [name, content] of Object.entries(files)) {
         writeFileSync(join(dir, name), content);
       }
+      const firstExisting = (candidates: string[]): string => {
+        const found = candidates.find((p) => existsSync(p));
+        assert.ok(found, `missing expected type declaration in: ${candidates.join(", ")}`);
+        return found;
+      };
       writeFileSync(
         join(dir, "tsconfig.json"),
         JSON.stringify(
@@ -1012,7 +1017,31 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
               customConditions: ["@ai-patterns/source"],
               paths: {
                 "@anthropic-ai/sdk": [
-                  join(repoDir, "node_modules", "@anthropic-ai", "sdk", "index.d.mts"),
+                  firstExisting([
+                    join(repoDir, "node_modules", "@anthropic-ai", "sdk", "index.d.mts"),
+                    join(siteDir, "node_modules", "@anthropic-ai", "sdk", "index.d.mts"),
+                  ]),
+                ],
+                "@ai-patterns/provider-openai": [
+                  join(repoDir, "packages", "provider-openai", "openai.ts"),
+                ],
+                "@ai-patterns/provider-gemini": [
+                  join(repoDir, "packages", "provider-gemini", "gemini.ts"),
+                ],
+                "@ai-patterns/provider-chat-completions": [
+                  join(repoDir, "packages", "provider-chat-completions", "chat-completions.ts"),
+                ],
+                openai: [
+                  firstExisting([
+                    join(repoDir, "node_modules", "openai", "index.d.mts"),
+                    join(repoDir, "packages", "provider-openai", "node_modules", "openai", "index.d.mts"),
+                  ]),
+                ],
+                "@google/genai": [
+                  firstExisting([
+                    join(repoDir, "node_modules", "@google", "genai", "dist", "node", "node.d.ts"),
+                    join(repoDir, "packages", "provider-gemini", "node_modules", "@google", "genai", "dist", "node", "node.d.ts"),
+                  ]),
                 ],
               },
               target: "esnext",
@@ -1114,5 +1143,12 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
   await typecheckStage("Chapter 7", {
     "meter.ts": extractRegion("meter.ts", "meter"),
     "main.ts": extractRegion("main.ts", "main"),
+  });
+
+  // Chapter 7 (Swapping Providers): multi-provider composition root in complete-and-deploy.md
+  await typecheckStage("Chapter 7 (Swapping Providers)", {
+    "meter.ts": extractRegion("meter.ts", "meter"),
+    "main.ts": extractRegion("main.ts", "main"),
+    "swap.ts": extractFirstTsFence("complete-and-deploy.md", "makeTarget"),
   });
 });

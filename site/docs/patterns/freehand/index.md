@@ -23,7 +23,7 @@ Every chapter starts from the previous working program, hits one concrete limita
 | [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseMessages()`, `parseHistory()`, `validateHistory()`, `revert()` |
 | [5. Hardening the Transcript](/patterns/freehand/hardening) | Transcript invariants & rollback | In-flight `reply`, `stripForDisc()`, `restoreNative()`, atomic `write()`, `end === "pause"`, `isRevertable()` |
 | [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `bashIn()`, `clipOutput()`, `cleanEnv()`, `cache_control`, `timeout_s`, `checkBudget` |
-| [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full listing, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, microVM isolation, benchmark link |
+| [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full listing, provider swapping, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, OpenAI/Gemini/Ollama swap, microVM isolation, benchmark link |
 
 ## Project Setup
 

@@ -45,11 +45,12 @@ jobs:
           node-version: 26
           package-manager-cache: false
 
-      # The site reads the packages as source. Four of them depend on
-      # `@ai-patterns/conversation`, and find it where the workspace links
-      # it: in the repo's own `node_modules`. So those four are installed
-      # from the workspace first, and no more of it.
-      - run: npm ci --workspace @ai-patterns/agent-loop --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/provider-anthropic
+      # The site reads the packages as source. They depend on
+      # `@ai-patterns/conversation` (and the vendor SDKs for provider typechecks),
+      # and find them where the workspace links them: in the repo's own
+      # `node_modules`. So those workspace packages are installed first, without
+      # installing unrelated workspaces such as `demos/desktop-app`.
+      - run: npm ci --workspace @ai-patterns/agent-loop --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/provider-anthropic --workspace @ai-patterns/provider-openai --workspace @ai-patterns/provider-gemini --workspace @ai-patterns/provider-chat-completions
         working-directory: .
 
       - run: npm ci

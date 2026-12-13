@@ -17,6 +17,181 @@ Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed 
 > [!TIP]
 > **Enabling adaptive thinking:** `main.ts` leaves thinking off by default to keep quick runs cheap and fast, while `microsoft/FreeHand` defaults to high reasoning effort. To enable it, add `thinking: { type: "adaptive" }` and `output_config: { effort: "high" }` to `settings` in `main.ts` (`max_tokens: 64000`, `stripForDisc()`, `restoreNative()`, and HTTP `400` rollback are already wired for it; Anthropic includes thinking tokens in `usage.output`, so `meter.ts` prices them automatically).
 
+## Swapping Providers & Models
+
+`run()`, `meter.ts`, `bashIn()`, `parseMessages()`, `stripForDisc()`, and `restoreNative()` have zero vendor SDK dependencies. Swapping Claude for OpenAI (Responses API), Gemini (Interactions API), or an Ollama / OpenAI-compatible server changes only the provider wiring inside `if (import.meta.main)`.
+
+Install whichever additional provider adapter and vendor SDK you want to target:
+
+```sh
+# OpenAI (Responses API)
+npm install @ai-patterns/provider-openai openai
+
+# Gemini (Interactions API)
+npm install @ai-patterns/provider-gemini @google/genai
+
+# Ollama or any OpenAI-compatible Chat Completions server
+npm install @ai-patterns/provider-chat-completions openai
+```
+
+Replace the Anthropic wiring in `if (import.meta.main)` with a provider selector (or swap in one vendor directly)—the rest of `main.ts` and `meter.ts` stay untouched:
+
+```ts
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
+import OpenAI from "openai";
+import type { AnyMessage, Part, Provider } from "@ai-patterns/conversation";
+import {
+  anthropic,
+  params as anthropicParams,
+  type AnthropicRequest,
+  type AnthropicSettings,
+} from "@ai-patterns/provider-anthropic";
+import {
+  openai,
+  params as openaiParams,
+  type OpenAIRequest,
+  type OpenAISettings,
+} from "@ai-patterns/provider-openai";
+import {
+  gemini,
+  params as geminiParams,
+  type GeminiRequest,
+  type GeminiSettings,
+} from "@ai-patterns/provider-gemini";
+import {
+  named as chatNamed,
+  type ChatCompletionsRequest,
+  type ChatCompletionsSettings,
+} from "@ai-patterns/provider-chat-completions";
+import { answerWith } from "@ai-patterns/agent-loop";
+import { bashIn, freehandSystem, run, type Validate } from "./main.ts";
+import { createMeter, type Price } from "./meter.ts";
+
+type Target = {
+  model: Provider<AnyMessage, Part>;
+  price: Price;
+  validate?: Validate;
+};
+
+const makeTarget = (vendor: string): Target => {
+  if (vendor === "openai") {
+    const gpt = openai(new OpenAI());
+    const settings: OpenAISettings = {
+      model: "gpt-6-astra",
+      store: false,
+      reasoning: { effort: "high" },
+      max_output_tokens: 32768,
+    };
+    return {
+      model: (req) =>
+        gpt({ ...(req as Omit<OpenAIRequest, "settings">), settings }),
+      price: { input: 10, cached: 1, caching: 12.5, output: 50 },
+      validate: (req) =>
+        openaiParams({ ...(req as Omit<OpenAIRequest, "settings">), settings }),
+    };
+  }
+
+  if (vendor === "gemini") {
+    const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const flash = gemini(client);
+    const settings: GeminiSettings = {
+      model: "gemini-4-carbon",
+      store: false,
+      generation_config: { max_output_tokens: 16384 },
+    };
+    return {
+      model: (req) =>
+        flash({ ...(req as Omit<GeminiRequest, "settings">), settings }),
+      price: { input: 2, cached: 0.1, caching: 2, output: 10 },
+      validate: (req) =>
+        geminiParams({ ...(req as Omit<GeminiRequest, "settings">), settings }),
+    };
+  }
+
+  if (vendor === "ollama") {
+    const adapter = chatNamed("ollama");
+    const local = adapter.provider(
+      new OpenAI({ baseURL: "http://localhost:11434/v1", apiKey: "ollama" }),
+    );
+    const settings: ChatCompletionsSettings = { model: "qwen3-coder:30b" };
+    return {
+      model: (req) =>
+        local({
+          ...(req as Omit<ChatCompletionsRequest<"ollama">, "settings">),
+          settings,
+        }),
+      price: { input: 0, cached: 0, caching: 0, output: 0 },
+      // Optional: omit `validate` or pass `adapter.params`; `parseMessages()` already checks structure.
+    };
+  }
+
+  const claude = anthropic(new Anthropic());
+  const settings: AnthropicSettings = {
+    model: "claude-opus-5-5",
+    max_tokens: 64000,
+    cache_control: { type: "ephemeral" },
+  };
+  return {
+    model: (req) =>
+      claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+    price: { input: 4, cached: 0.2, caching: 5, output: 20 },
+    validate: (req) =>
+      anthropicParams({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+  };
+};
+
+if (import.meta.main) {
+  const cwd = process.cwd();
+  const file = resolve(
+    process.env.FREEHAND_TRANSCRIPT ||
+      `./session/${new Date().toISOString().replaceAll(":", "-")}-${randomUUID().slice(0, 8)}.json`,
+  );
+  const target = makeTarget(process.env.FREEHAND_PROVIDER ?? "anthropic");
+  const meter = createMeter(target.price);
+  const tools = [meter.wrap(bashIn(cwd))];
+  const specs = tools.map((t) => t.spec);
+  const answer = answerWith(tools);
+  const prompt =
+    process.argv.slice(2).join(" ") || "What Node version is installed here?";
+
+  const output = await run({
+    model: meter.counting(target.model),
+    system: freehandSystem(file, cwd),
+    specs,
+    answer,
+    file,
+    prompt,
+    validate: target.validate,
+    checkBudget: () => {
+      const { turn, dollars } = meter.stats();
+      if (turn >= 30) throw new Error("maxTurns (30) reached");
+      if (dollars >= 5) throw new Error("maxDollars ($5) reached");
+    },
+  });
+  console.log(output);
+  console.error(`[harness] transcript: ${file}`);
+  console.error(meter.line());
+}
+```
+
+### Vendor-Specific Touchpoints
+
+Only three values change when moving from one provider to another:
+
+| Touchpoint | What Changes | What Stays Identical |
+| --- | --- | --- |
+| **`settings`** | Each provider passes its SDK's native request options verbatim (Anthropic `cache_control` / `thinking`, OpenAI `store: false` / `reasoning`, Gemini `store: false` / `generation_config`). | `run()`, `freehandSystem()`, `bashIn()`, and `pause` continuation (`end === "pause"`). |
+| **`createMeter()` rates** | Update `{ input, cached, caching, output }` per 1M tokens for the chosen model. | `addUsage()` and `meter.counting()`—every `@ai-patterns/provider-*` adapter normalizes `Usage.input` to total input tokens (including cache reads and writes), hiding Anthropic vs. OpenAI accounting differences. |
+| **Optional `validate`** | Pass the target provider's `params()` serializer for pre-flight wire checks, or omit `validate` entirely. | `parseMessages()`, `stripForDisc()`, `restoreNative()`, and `isRevertable()` handle structural validation, opaque `NativePart` preservation, and HTTP `400` / `INVALID_ARGUMENT` rollback across all providers. |
+
+### Cross-Vendor Resume, Fallbacks & Catalogs
+
+- **Resuming a transcript on another provider:** Because `stripForDisc()` writes `@ai-patterns/conversation`'s canonical `{ from, content }` JSON without vendor `NativePart` blocks or `details`, you can resume an existing session file on a different provider with zero migration (`FREEHAND_PROVIDER=openai FREEHAND_TRANSCRIPT=./session/<file>.json node main.ts "Continue from here"`). If you switch providers mid-process on an in-memory history that still contains `NativePart` blocks, wrap the incoming provider with its `cleaned()` helper.
+- **Automatic failover & dynamic configuration:** Because `target.model` is a plain `Provider<AnyMessage, Part>`, compose [`fallback()`](/patterns/fallbacks) directly around multiple targets for `429`/`5xx` failover, or load models from TypeScript/JSON via [Pluggable Model Catalogs](/patterns/model-catalog).
+
 ## Deployment & Isolation
 
 `main.ts` already passes a sanitized `env` to `bash` (hiding `ANTHROPIC_API_KEY`), writes its transcript atomically via `renameSync`, and stores per-run transcripts under `./session/` separate from `cwd`. The harness loop itself needs no changes to run safely in production—only the shell execution boundary changes:
@@ -40,7 +215,7 @@ Chapters 1–7 implement the Freehand paper's three primitives (single `bash` to
 
 | Extension | What Changes | Reference |
 | --- | --- | --- |
-| **Swapping providers or model catalogs** | Replace the Anthropic block inside `if (import.meta.main)` with OpenAI (`@ai-patterns/provider-openai`), Gemini (`@ai-patterns/provider-gemini`), Ollama/OpenAI-compatible servers (`@ai-patterns/provider-chat-completions`), a catalog resolver, or `fallback()`. Only three values in `main.ts` are vendor-specific: `settings` (no `cache_control` outside Anthropic), `createMeter()` pricing rates, and the optional `validate` hook (`parseMessages()` already validates shared structure with zero vendor SDKs). | [Pluggable Model Catalogs](/patterns/model-catalog), [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
+| **Swapping providers or model catalogs** | Swap only the composition-root provider block as shown in [Swapping Providers & Models](#swapping-providers-models), or compose `fallback()` / a declarative catalog without touching `run()` or `meter.ts`. | [Pluggable Model Catalogs](/patterns/model-catalog), [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
 | **Auto-continuing `max_tokens` cutoffs (`end === "length"`)** | The starter loop exits cleanly on `end === "length"` rather than encoding a continuation policy. If your tasks produce long single-shot outputs that hit `max_tokens`, branch on `tail.end === "length"`: fail loudly on context-window exhaustion (e.g., Anthropic's `details.anthropic.stop_reason === "model_context_window_exceeded"`), answer any cut-off `tool_call` parts with `toolFailure`, drop empty reasoning-only turns, append a continuation `user` turn (avoiding trailing assistant prefill `400`s), and accumulate answer text across continuation turns. | [Turn Endings](/guide/streaming#turn-endings-end), [Anthropic Provider](/providers/anthropic/) |
 | **Adding local or approval tools** | Add more `tool()` definitions to `tools` (`specs = tools.map((t) => t.spec)`, `answer = answerWith(tools)`), or pass a runnerless `ToolSpec` in `specs` so the loop pauses on pending calls for user approval before resuming. | [Pending Tool Calls](/guide/pending-tool-calls), [Middleware Around an Agent](/patterns/middleware) |
 | **Enabling vendor-hosted server tools** | Freehand omits hosted tools (`web_search`, server code execution) by design. If you add them on Anthropic/OpenAI/Gemini, note that `stripForDisc()` drops all `NativePart`s (so raw server-tool payloads are hidden from `transcript.json`, leaving text and `SourcePart` citations). `restoreNative()` restores unedited post-last-user turns verbatim (preserving interleaved part order); if the model edits visible text inside a turn containing interleaved server tools, prepend-restoration assumes native blocks precede text. | [Anthropic Tools](/providers/anthropic/tools-and-compatibility), [OpenAI Provider](/providers/openai/) |
