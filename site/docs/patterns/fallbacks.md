@@ -24,6 +24,16 @@ Because `fallback()` returns a `Provider`, chain multiple providers with `Array.
 
 <<< ./a-fallback.test.ts#ask
 
+## Same-Provider Retries
+
+`fallback()` calls `first` at most once and switches to a different provider. To retry the same provider after a backoff delay—while keeping per-attempt failures visible to `traced()`—disable SDK-internal retries (`maxRetries: 0` on the vendor client) and wrap the traced provider in a pre-chunk retry combinator:
+
+<<< ./a-fallback.test.ts#retry
+
+- **Pre-chunk retries only:** Just like `fallback()`, `retrying()` stops retrying once the provider has yielded any chunk so downstream consumers never receive duplicated output.
+- **Cancellation-safe backoff:** Passing `request.signal` to `delay` (`setTimeout` from `node:timers/promises`) aborts pending backoff delays immediately.
+- **Per-attempt observability:** Placing `traced()` *inside* `retrying()` records each transient failure (`failed`) and the eventual `finished` attempt separately instead of folding silent SDK backoffs into one slow span (see [Tracing Providers](/patterns/tracing#transport-and-wire-limitations)).
+
 ## Refusal Handling at the Call Site
 
 A provider that declines a request does not throw—it finishes with an `End` chunk where `reason === "refusal"`. Checking `end === "refusal"` after `collect()` keeps buffering and side-effect trade-offs explicit at the call site instead of hiding full-stream buffering inside a provider combinator:
