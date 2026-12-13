@@ -204,7 +204,7 @@ export const bashIn = (
         required: ["command"],
       },
     },
-    async ({ command, timeout_s = 120 }, signal) => {
+    async ({ command, timeout_s = 120 }, { signal }) => {
       const wait = Math.min(86_400, Math.max(1, timeout_s));
       const out = await runBash(command, { cwd, env, wait, signal });
       return [textPart(out)];

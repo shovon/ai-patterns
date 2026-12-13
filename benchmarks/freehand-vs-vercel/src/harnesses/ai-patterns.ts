@@ -195,7 +195,7 @@ export async function runAiPatternsHarness(input: HarnessRunInput): Promise<Harn
         required: ["command"],
       },
     },
-    async ({ command, timeout_s = 120 }, signal) => {
+    async ({ command, timeout_s = 120 }, { signal }) => {
       totalToolCalls++;
       if (input.verbose) {
         console.error(`[ai-patterns] $ ${command.slice(0, 140)}`);

@@ -62,7 +62,7 @@ const leadWith = (researcher: Model) =>
           required: ["task"],
         },
       },
-      async ({ task }, signal) => {
+      async ({ task }, { signal }) => {
         const asked = { messages: [user(textPart(task))], signal };
         return [textPart(await text(researcher(asked)))];
       },
@@ -181,7 +181,7 @@ const chiefWith = (subLead: Model) =>
           required: ["task"],
         },
       },
-      async ({ task }, signal) => {
+      async ({ task }, { signal }) => {
         const asked = { messages: [user(textPart(task))], signal };
         return [textPart(await text(subLead(asked)))];
       },

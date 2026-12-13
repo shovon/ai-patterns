@@ -46,7 +46,7 @@ A `Tool<S>` is a plain `{ spec, run }` object, so wrapping `run` returns a valid
 
 - **Raw error inspection:** `agentLoop()` converts thrown errors into `toolFailure()` messages, so conversation history contains only the error message string. `reported()` passes the original `Error` instance (including its class and stack trace) to `see`.
 - **Batch wrapping:** Wrap an array of tools with `tools.map((known) => reported(known, see))` when you do not need to preserve distinct per-tool `ToolSpec` types.
-- **Latency tracking:** Record `performance.now()` before and after `await known.run(input, signal)` to measure tool execution time.
+- **Latency tracking & call correlation:** Record `performance.now()` before and after `await known.run(input, context)` to measure tool execution time, and read `context?.call?.id` to correlate tool runs with `ToolCall` and `ToolResult` stream chunks.
 
 ## Tool Middleware: Authorization Guards (`guarded`)
 
@@ -70,15 +70,14 @@ Because an agent returns an async iterable stream, an outer wrapper can stop con
 
 ## Seam Limitations
 
-Four requirements fall outside these three middleware seams:
+Three requirements fall outside these three middleware seams:
 
 | Requirement | Reason | Workaround |
 |---|---|---|
-| Correlating a tool `run` to its `ToolCall.id` | A tool's `run(input, signal)` receives parsed arguments, not the `ToolCall` object; the stream exposes call IDs, while tool middleware sees runs. | Write a custom `Answer` callback for [`loop()`](/patterns/agent-loop). |
-| Streaming intermediate events during a tool run | `run` resolves to a single `Output` array upon completion and cannot yield chunks mid-execution. This is also why sub-agent turns do not appear in a parent stream. | Use [Observing Sub-Agents](/patterns/observing-sub-agents) for nested providers. |
+| Streaming intermediate events during a tool run | `run` resolves to a single `Output` array upon completion and cannot yield chunks mid-execution. This is also why sub-agent turns do not appear in a parent stream. | Use [Observing Sub-Agents](/patterns/observing-sub-agents) for nested providers, or emit out-of-band events tagged with `context.call?.id`. |
 | Returning tool failures with files or vendor settings | `tool()` converts thrown values to text-only `toolFailure()` results. | Write a custom `Answer` callback for [`loop()`](/patterns/agent-loop). |
 | Disabling duplicate tool-name checks | Duplicate-name validation runs inside `agentLoop()` itself. | Compose `loop()` and `answerWith()` directly (see [`@ai-patterns/agent-loop`](/packages/agent-loop)). |
 
-The first three limitations share one cause: a tool runner communicates with the loop through a single resolved return value.
+The first two limitations share one cause: a tool runner communicates with the loop through a single resolved return value.
 
 For the underlying decorator pattern, onion middleware, wrapper ordering with `pipe()`, and guidelines on when to stop wrapping, see [Decorators & Middleware](/foundations/decorators-and-middleware).

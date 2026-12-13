@@ -14,7 +14,7 @@ Split the meter into a **pure functional core** (`addUsage` and `defaultLine`) a
 
 - **`addUsage(spent, usage, price)`:** Pure token/cost reducer. In `@ai-patterns/conversation`, `Usage.input` already includes `cacheRead` and `cacheWrite`, so fresh uncached tokens are `Math.max(0, input - cacheRead - cacheWrite)`.
 - **`meter.counting(provider)`:** `Provider -> Provider` decorator that folds `chunk.usage` on every `End` chunk without altering the stream.
-- **`meter.wrap(tool)`:** `Tool -> Tool` decorator that appends the formatted line to both normal `Output` and thrown tool errors (while checking `signal?.throwIfAborted()` first so cancellations still abort cleanly).
+- **`meter.wrap(tool)`:** `Tool -> Tool` decorator that appends the formatted line to both normal `Output` and thrown tool errors (while checking `context?.signal?.throwIfAborted()` first so cancellations still abort cleanly).
 - **`meter.stats()`:** Exposes current `{ turn, context, in, cached, out, dollars, elapsedMs }` for budget checks.
 
 <<< ./meter.ts#meter

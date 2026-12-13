@@ -66,7 +66,7 @@ const slowTool = tool(
     description: "Wait until cancelled.",
     schema: { type: "object", properties: {} },
   },
-  async (_input, signal) => {
+  async (_input, { signal }) => {
     signal?.throwIfAborted();
     return [textPart("done")];
   },

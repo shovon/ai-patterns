@@ -171,8 +171,8 @@ const createTurnMeter = () => {
       },
     annotate: <S extends ToolSpec>(known: Tool<S>): Tool<S> => ({
       ...known,
-      run: async (input, signal) => [
-        ...(await known.run(input, signal)),
+      run: async (input, context) => [
+        ...(await known.run(input, context)),
         textPart(` [turn ${totals.turns}]`),
       ],
     }),

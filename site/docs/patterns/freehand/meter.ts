@@ -99,11 +99,11 @@ export const createMeter = (
     /** Tool decorator: appends the meter line to both normal outputs and tool errors. */
     wrap: <S extends ToolSpec>(t: Tool<S>): Tool<S> => ({
       ...t,
-      run: async (input, signal) => {
+      run: async (input, context) => {
         try {
-          return [...(await t.run(input, signal)), textPart(`\n${line()}`)];
+          return [...(await t.run(input, context)), textPart(`\n${line()}`)];
         } catch (err) {
-          signal?.throwIfAborted();
+          context?.signal?.throwIfAborted();
           const msg = err instanceof Error ? err.message : String(err);
           throw new Error(`${msg}\n${line()}`);
         }
