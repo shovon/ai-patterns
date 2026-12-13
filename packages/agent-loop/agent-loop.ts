@@ -15,6 +15,7 @@ import {
   type Output,
   type Part,
   type Takes,
+  type ToolCall,
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
@@ -27,29 +28,40 @@ export { loop, type Answer };
 // A tool pairs its `ToolSpec` with its typed execution function. `answerWith`
 // turns a list of tools into an `Answer` callback for `loop` or a custom loop.
 
+/** Execution context passed to a tool runner. */
+export type ToolContext = {
+  readonly signal?: AbortSignal;
+  readonly call?: ToolCall;
+};
+
 /** A tool: its schema spec and the runner that executes calls to it. */
 export type Tool<S extends ToolSpec> = {
   spec: S;
-  run: (input: Infer<S["schema"]>, signal?: AbortSignal) => Promise<Output>;
+  run: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Output>;
 };
 
 type AnyTool = {
   spec: ToolSpec;
-  run: (input: never, signal?: AbortSignal) => Promise<Output>;
+  run: (input: never, context?: ToolContext) => Promise<Output>;
 };
 
 /**
  * Pairs a `ToolSpec` and its runner into one value. The runner's `input` is
- * inferred from `spec.schema` without needing `as const`.
+ * inferred from `spec.schema` without needing `as const`, and `context` is
+ * always an object inside `run` (defaulting to `{}` on direct calls).
  */
 export const tool = <const S extends ToolSpec>(
   spec: S,
-  run: Tool<S>["run"],
-): Tool<S> => ({ spec, run });
+  run: (input: Infer<S["schema"]>, context: ToolContext) => Promise<Output>,
+): Tool<S> => ({
+  spec,
+  run: (input, context = {}) => run(input, context),
+});
 
 /**
  * Builds an `Answer` callback for `loop` from a list of `tools`: validates
- * `call.input` against the matching tool's schema and invokes its runner.
+ * `call.input` against the matching tool's schema and invokes its runner with
+ * `{ call, signal }`.
  *
  * - A call to any other tool returns `undefined` and stays pending.
  * - A runner that throws returns a `toolFailure` for the model to read.
@@ -61,9 +73,10 @@ export const answerWith =
     const found = tools.find((known) => known.spec.name === call.name);
     if (!found) return undefined;
     try {
+      const context: ToolContext = signal ? { call, signal } : { call };
       return toolResult(
         call,
-        await found.run(parse(found.spec.schema, call.input) as never, signal),
+        await found.run(parse(found.spec.schema, call.input) as never, context),
       );
     } catch (error) {
       if (isSchemaError(error)) throw error;

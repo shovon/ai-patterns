@@ -153,14 +153,19 @@ const customLoop: typeof model = (request) =>
 Pairs a `ToolSpec` with its typed execution function into a plain `Tool<S>` object (`{ spec, run }`).
 
 ```ts
+export type ToolContext = {
+  readonly signal?: AbortSignal;
+  readonly call?: ToolCall;
+};
+
 export type Tool<S extends ToolSpec> = {
   spec: S;
-  run: (input: Infer<S["schema"]>, signal?: AbortSignal) => Promise<Output>;
+  run: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Output>;
 };
 
 export const tool: <const S extends ToolSpec>(
   spec: S,
-  run: Tool<S>["run"],
+  run: (input: Infer<S["schema"]>, context: ToolContext) => Promise<Output>,
 ) => Tool<S>;
 ```
 
@@ -178,7 +183,7 @@ const weather = tool(
       required: ["city"],
     },
   },
-  async ({ city }, signal) => {
+  async ({ city }, { signal }) => {
     const response = await fetch(`https://weather.example/${city}`, { signal });
     return [textPart(await response.text())];
   },
@@ -187,7 +192,7 @@ const weather = tool(
 
 - **No `as const` needed:** `tool()` uses a `const` type parameter on `spec`, so `input` is inferred directly from `spec.schema`.
 - **Validated input:** Before `run` executes, `answerWith()` parses and validates `call.input` against `spec.schema`.
-- **Cancellation:** `request.signal` is passed as the second parameter (`signal`) to `run`.
+- **Execution context (`ToolContext`):** `answerWith()` passes `{ call, signal }` as the second parameter (`signal` is omitted when `request.signal` is undefined), giving runners access to `call.id`, provider metadata on `call`, and request cancellation. Inside `tool()`, `context` defaults to `{}` so direct calls such as `weather.run({ city: "Lima" })` work without constructing a dummy context or `ToolCall`.
 - **Return value:** `run` resolves to `Output` (an ordered array of text and file parts accepted by `toolResult()`).
 - **Error handling:** If `run` throws a runtime error, `answerWith()` returns a `toolFailure` part to the model and the loop continues.
 
@@ -255,7 +260,7 @@ export const answerWith: (tools: readonly AnyTool[]) => Answer;
 For each incoming `ToolCall`, `answerWith(tools)`:
 
 1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `undefined` (leaving the call pending).
-2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal)`.
+2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal ? { call, signal } : { call })`.
 3. Wraps the returned `Output` with `toolResult(call, output)`.
 4. On thrown errors:
    - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).

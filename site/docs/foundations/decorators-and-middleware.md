@@ -79,7 +79,7 @@ Decorators work best when the underlying contract stays intact. Stop adding wrap
 | Symptom | Better Alternative |
 |---|---|
 | Conversation history lives outside memory (for example, a `transcript.json` file that a `bash` tool edits mid-run) | Drop `agentLoop()`, keep `tool()` and `answerWith()`, and write a plain `for (;;)` loop over the external store. |
-| Tool execution needs `ToolCall.id`, custom failure attachments, or custom scheduling | Pass a custom `Answer` callback to [`loop()`](/patterns/agent-loop) or copy and modify `loop()` directly. |
+| Tool execution needs custom failure attachments or custom scheduling | Pass a custom `Answer` callback to [`loop()`](/patterns/agent-loop) or copy and modify `loop()` directly. |
 | Three decorators coordinate via hidden shared flags | Replace the trio with one explicit function whose control flow reads top-to-bottom. |
 
 ## Related Recipes

@@ -142,10 +142,10 @@ const reported = <S extends ToolSpec>(
   see: (run: Run) => void,
 ): Tool<S> => ({
   spec: known.spec,
-  run: async (input, signal) => {
+  run: async (input, context) => {
     const run = { name: known.spec.name, input };
     try {
-      const gave = await known.run(input, signal);
+      const gave = await known.run(input, context);
       see({ ...run, gave });
       return gave;
     } catch (threw) {
@@ -185,10 +185,10 @@ const guarded = <S extends ToolSpec>(
   allow: (name: string, input: unknown) => Promise<boolean>,
 ): Tool<S> => ({
   spec: known.spec,
-  run: async (input, signal) => {
+  run: async (input, context) => {
     if (!(await allow(known.spec.name, input)))
       throw new Error(`${known.spec.name} was not allowed`);
-    return known.run(input, signal);
+    return known.run(input, context);
   },
 });
 

@@ -240,7 +240,7 @@ test("a cancelled call is thrown, not told to the model", async () => {
   );
 });
 
-test("a runner is given the call's input, read by its schema, and the request's signal", async () => {
+test("a runner is given the call's input, read by its schema, and `{ call, signal }` context", async () => {
   const controller = new AbortController();
   const given: unknown[] = [];
   const echo = tool(
@@ -253,14 +253,50 @@ test("a runner is given the call's input, read by its schema, and the request's 
         required: ["city"],
       },
     },
-    async ({ city }, signal) => {
-      given.push(city, signal);
+    async ({ city }, { signal, call }) => {
+      given.push(city, signal, call);
       return [textPart(city)];
     },
   );
-  const made = agentLoop(calling([calls("1", "x", { city: "Lima" })]), [echo]);
+  const sentCall = calls("1", "x", { city: "Lima" });
+  const made = agentLoop(calling([sentCall]), [echo]);
   await run(made, { messages: question, signal: controller.signal });
-  assert.deepEqual(given, ["Lima", controller.signal]);
+  assert.deepEqual(given, ["Lima", controller.signal, sentCall]);
+});
+
+test("a tool invoked directly with no context defaults `context` to `{}` for destructuring", async () => {
+  const seen: unknown[] = [];
+  const echo = tool(
+    {
+      name: "x",
+      description: "x",
+      schema: {
+        type: "object",
+        properties: { city: { type: "string" } },
+        required: ["city"],
+      },
+    },
+    async ({ city }, { signal, call }) => {
+      seen.push(city, signal, call);
+      return [textPart(city)];
+    },
+  );
+  assert.deepEqual(await echo.run({ city: "Lima" }), [textPart("Lima")]);
+  assert.deepEqual(seen, ["Lima", undefined, undefined]);
+});
+
+test("`answerWith` omits `signal` from context when none was given", async () => {
+  let hasSignalKey = true;
+  let seenId: string | undefined;
+  const inspect = tool({ name: "x", description: "x", schema: none }, async (_input, ctx) => {
+    hasSignalKey = "signal" in ctx;
+    seenId = ctx.call?.id;
+    return [textPart("ok")];
+  });
+  const res = await answerWith([inspect])(x);
+  assert.ok(res && !res.error);
+  assert.equal(hasSignalKey, false);
+  assert.equal(seenId, "1");
 });
 
 test("a call to a tool of the request's has no runner here, and is left waiting", async () => {

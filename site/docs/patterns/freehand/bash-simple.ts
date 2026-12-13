@@ -19,7 +19,7 @@ export const bashSimpleIn = (cwd: string) =>
         required: ["command"],
       },
     },
-    async ({ command }, signal) => {
+    async ({ command }, { signal }) => {
       const { stdout, stderr } = await exec("bash", ["-c", command], {
         cwd,
         signal,

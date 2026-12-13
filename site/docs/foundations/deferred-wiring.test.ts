@@ -52,9 +52,9 @@ const researcherIn = (capitals: Record<string, string>) => ({
 const audited: string[] = [];
 const audit = <S extends ToolSpec>(known: Tool<S>): Tool<S> => ({
   ...known,
-  run: async (input, signal) => {
+  run: async (input, context) => {
     audited.push(known.spec.name);
-    return known.run(input, signal);
+    return known.run(input, context);
   },
 });
 
@@ -119,7 +119,7 @@ const leadWith = (onSubAgent?: (event: SubAgentEvent) => void) => {
         required: ["question"],
       },
     },
-    async ({ question }, signal) => [
+    async ({ question }, { signal }) => [
       textPart(
         await text(
           specialist({
