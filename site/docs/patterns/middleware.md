@@ -35,6 +35,9 @@ Passing a transforming `change` callback to `askedWith()` modifies what the mode
 - Because the transform inspects `request.messages` directly, it stays stateless across turns.
 - The caller's folded `history` matches the baseline run even though the model received modified requests. Use this seam for context window pruning, prompt-cache breakpoints, or wrapping `model` in a [fallback](/patterns/fallbacks).
 
+> [!NOTE]
+> **Prompt-caching caveat for injected feedback:** Do not use `askedWith()` to inject ephemeral per-turn text (such as resource meters, reminders, or budget warnings) onto only the latest turn without re-injecting prior turns' feedback in the same positions. When the prior turn's injected text disappears from `request.messages` on the next turn, the cached prefix changes and prompt caching misses on every turn. See [In-Band Harness Feedback and UI Display](/patterns/freehand/complete-and-deploy#in-band-harness-feedback-and-ui-display) for the two cache-safe options.
+
 ## Tool Middleware: Observing Runs & Raw Errors (`reported`)
 
 A `Tool<S>` is a plain `{ spec, run }` object, so wrapping `run` returns a valid `Tool<S>`:
