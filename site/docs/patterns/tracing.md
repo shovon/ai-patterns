@@ -47,6 +47,7 @@ Because every traced run emits one `asked` event and one terminal event (`finish
 
 ## Transport and Wire Limitations
 
-`traced()` operates on normalized `Request` and `Part | End` values. It does not expose raw HTTP request bodies, response headers, or vendor wire frames. To inspect raw HTTP traffic, wrap the vendor transport or build a custom client—see [Anthropic Provider](/providers/anthropic/) and [Custom Providers](/guide/custom-provider).
+- **Raw HTTP bodies and headers:** `traced()` operates on normalized `Request` and `Part | End` values and does not expose raw HTTP request bodies, response headers, or vendor wire frames. To inspect raw HTTP traffic or capture response headers, wrap the vendor transport or build a custom client—see [Capturing Response Headers](/providers/anthropic/betas-and-options#capturing-response-headers) and [Custom Providers](/guide/custom-provider).
+- **Hidden SDK-internal retries:** Vendor SDKs such as `@anthropic-ai/sdk` and `openai` retry transient `429` and `5xx` responses internally by default (`maxRetries: 2`). When an SDK retries underneath `traced()`, `traced()` records only a single `asked` event whose duration includes retry backoff and never sees the intermediate failures. To observe every attempt, error, and backoff directly, disable SDK retries (`maxRetries: 0`) on the client and place a retry wrapper **outside** `traced()`—see [Same-Provider Retries](/patterns/fallbacks#same-provider-retries).
 
 For wrapper ordering with `traced()` and modeling lifecycle states as discriminated unions, see [Decorators & Middleware](/foundations/decorators-and-middleware) and [Errors as Values & Boundary Parsing](/foundations/errors-as-values).

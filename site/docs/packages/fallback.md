@@ -267,7 +267,7 @@ To log or inspect why `second` was invoked when `fallback()` discards `first`'s 
 
 - **No error classification:** `fallback()` does not inspect why `first` failed. Request-level errors (such as a prompt exceeding the context window) are forwarded unchanged to `second` and may fail there as well.
 - **Compatible request shape required:** Both providers must accept the same `request`. For cross-vendor fallbacks, bind vendor-specific `settings` (along with `cleaned()` and `fitted()` when needed) inside each provider closure before composing them.
-- **No retries or backoff:** `first` is invoked at most once per request. Retrying the same provider after a delay requires a separate wrapper function (see [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks)).
+- **No retries or backoff:** `first` is invoked at most once per request. Retrying the same provider after a delay requires a separate wrapper function (see [Same-Provider Retries](/patterns/fallbacks#same-provider-retries)).
 
 ## Invariants
 
