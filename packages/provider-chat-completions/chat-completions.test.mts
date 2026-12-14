@@ -615,6 +615,152 @@ test("a call to a custom tool takes text, says its kind, and goes back as the ki
   });
 });
 
+test("vendor-owned fields on a streamed tool call are kept in details[name].unread and replayed on that call", async () => {
+  const reply = await folded([
+    chunk({
+      tool_calls: [
+        {
+          index: 0,
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":' },
+          extra_content: { google: { thought_signature: "sig-abc" } },
+          sig_piece: "part-",
+        } as any,
+      ],
+    }),
+    chunk({
+      tool_calls: [
+        {
+          index: 0,
+          function: { arguments: '"Lima"}' },
+          extra_content: null,
+          sig_piece: "two",
+        } as any,
+      ],
+    }),
+    ends("tool_calls"),
+  ]);
+
+  assert.deepEqual(reply[0]!.content, [
+    {
+      type: "tool_call",
+      id: "c1",
+      name: "get_weather",
+      input: { city: "Lima" },
+      details: {
+        acme: {
+          unread: {
+            extra_content: { google: { thought_signature: "sig-abc" } },
+            sig_piece: "part-two",
+          },
+        },
+      },
+    },
+  ]);
+
+  // Same provider replays unread fields on the outbound tool call.
+  const body = acme.params({
+    messages: [...hi, ...reply, { from: "tool", content: [answer("c1", "19°C")] }],
+    settings,
+  });
+  assert.deepEqual(body.messages[1], {
+    role: "assistant",
+    tool_calls: [
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"Lima"}' },
+        extra_content: { google: { thought_signature: "sig-abc" } },
+        sig_piece: "part-two",
+      },
+    ],
+  });
+
+  // Another vendor name ignores acme's unread fields completely.
+  const other = named("other");
+  const otherBody = other.params({
+    messages: [...hi, ...reply, { from: "tool", content: [answer("c1", "19°C")] }],
+    settings,
+  });
+  assert.deepEqual(otherBody.messages[1], {
+    role: "assistant",
+    tool_calls: [
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"Lima"}' },
+      },
+    ],
+  });
+});
+
+test("tool call unread fields can combine with custom tool calls and never overwrite canonical call fields", async () => {
+  const reply = await folded([
+    chunk({
+      tool_calls: [
+        {
+          index: 0,
+          id: "c1",
+          type: "custom",
+          custom: { name: "notes", input: "buy milk" },
+          vendor_tag: "v1",
+        } as any,
+      ],
+    }),
+    ends("tool_calls"),
+  ]);
+
+  assert.deepEqual(reply[0]!.content, [
+    {
+      type: "tool_call",
+      id: "c1",
+      name: "notes",
+      input: "buy milk",
+      details: { acme: { type: "custom", unread: { vendor_tag: "v1" } } },
+    },
+  ]);
+
+  // Even if stored unread tries to overwrite id/type/function/custom, canonical fields win.
+  const forged = [
+    ...hi,
+    {
+      from: "model" as const,
+      content: [
+        {
+          type: "tool_call" as const,
+          id: "c1",
+          name: "get_weather",
+          input: { city: "Lima" },
+          details: {
+            acme: {
+              unread: {
+                id: "spoofed",
+                type: "custom",
+                function: { name: "evil", arguments: "{}" },
+                extra_content: { ok: true },
+              },
+            },
+          },
+        },
+      ],
+    },
+    { from: "tool" as const, content: [answer("c1", "19°C")] },
+  ];
+  const body = acme.params({ messages: forged, settings });
+  assert.deepEqual(body.messages[1], {
+    role: "assistant",
+    tool_calls: [
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"Lima"}' },
+        extra_content: { ok: true },
+      },
+    ],
+  });
+});
+
 test("a refusal is the model's words as text, and the turn ends as a refusal", async () => {
   const parts = await readAll([chunk({ refusal: "I can't " }), chunk({ refusal: "help with that." }), ends()]);
 

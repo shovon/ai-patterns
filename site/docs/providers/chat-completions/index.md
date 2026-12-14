@@ -253,6 +253,6 @@ const readOllamaExtras = (turn: ChatCompletionsMessage<"ollama">) => {
 };
 ```
 
-- **Aggregation rules:** String fields across chunks are concatenated in order; non-string fields keep their last received value.
-- **Capture scope:** Inspects unrecognized fields on top-level stream chunks, choice objects, and choice deltas.
-- **Display & replay:** `unread` fields are never added to `turn.content` (neither `text` nor `reasoning` parts) and are never sent back on subsequent requests. To promote a vendor-specific field into a `reasoning` part, wrap `named(vendor).read` directly.
+- **Aggregation rules:** String fields across chunks or tool-call delta pieces are concatenated in order; non-string fields keep their last received non-null value.
+- **Capture scope:** Inspects unrecognized fields on top-level stream chunks, choice objects, choice deltas (under `turn.details[name].unread`), and streamed `delta.tool_calls` pieces (under `call.details[name].unread`).
+- **Display & replay:** Turn-level `turn.details[name].unread` fields are never added to `turn.content` and are never sent back on subsequent requests (wrap `named(vendor).read` directly to promote a vendor field into a `reasoning` part). Per-call `call.details[name].unread` fields *are* replayed on the outbound `assistant.tool_calls` entry for the same provider `name` (never overwriting `id`, `type`, `function`, or `custom`), so vendor tool-call extensions such as Google's `extra_content.google.thought_signature` round-trip intact without coupling the package to any vendor.
