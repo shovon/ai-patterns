@@ -81,13 +81,24 @@ type Finish = NonNullable<Choice["finish_reason"]>;
 type Breakpoint = OpenAI.Chat.ChatCompletionContentPartText["prompt_cache_breakpoint"];
 
 /**
+ * What a call carries under the provider's name in `details`: its kind where
+ * it is no call to a function, and any vendor-specific fields received on the
+ * streamed tool call piece (`unread`) so they go back untouched on replay.
+ */
+export type ChatCompletionsToolCallDetails = {
+  type?: "custom";
+  unread?: { [field: string]: unknown };
+};
+
+/**
  * A call as this API makes one: the shared fields, and in its `details`,
- * under the provider's name, its kind where it is no call to a function. A
- * call to a custom tool takes text where a function takes JSON, and it goes
- * back as the kind it was.
+ * under the provider's name, its kind where it is no call to a function and
+ * any vendor-specific fields the streamed call carried. A call to a custom
+ * tool takes text where a function takes JSON, and it goes back as the kind it
+ * was alongside any unread fields under this provider's name.
  */
 export type ChatCompletionsToolCall<Name extends string> = ToolCall & {
-  details?: MaybeUnder<Name, { type: "custom" }>;
+  details?: MaybeUnder<Name, ChatCompletionsToolCallDetails>;
 };
 
 /**
@@ -183,7 +194,7 @@ export type ChatCompletionsMessage<Name extends string> =
   | { from: "tool"; content: readonly ToolResult[] };
 type ModelPart<Name extends string> =
   | TextPart
-  | (ToolCall & { details?: MaybeUnder<Name, { type: "custom" }> })
+  | ChatCompletionsToolCall<Name>
   | FilePart
   | SourcePart
   | ReasoningPart
@@ -393,6 +404,7 @@ const known = {
     // Sound. It is not read here.
     "audio",
   ]),
+  toolCall: new Set(["index", "id", "type", "function", "custom"]),
 };
 
 /**
@@ -569,23 +581,32 @@ export const named = <Name extends string>(
   /**
    * A call as the API takes it back: as a call to a custom tool where it was
    * made as one, and as a call to a function otherwise. A function's input
-   * goes as JSON text, and a custom tool's as the text it is.
+   * goes as JSON text, and a custom tool's as the text it is. Any vendor-owned
+   * fields kept under this provider's `details[name].unread` go back on the
+   * call without ever replacing its standard fields.
    */
   const called = (call: ToolCall): OpenAI.Chat.ChatCompletionMessageToolCall => {
     const { id, input } = call;
+    const own = entry(call.details);
+    const extra = isRecord(own?.unread) ? own.unread : undefined;
     const text = typeof input === "string" ? input : JSON.stringify(input);
-    if (entry(call.details)?.type === "custom")
-      return { id, type: "custom", custom: { name: call.name, input: text } };
-    return {
-      id,
-      type: "function",
-      // A function's input is JSON. One kept as the text the model wrote,
-      // because it was no JSON, goes back as that text.
-      function: {
-        name: call.name,
-        arguments: typeof input === "string" ? input : JSON.stringify(input ?? {}),
-      },
-    };
+    const base: OpenAI.Chat.ChatCompletionMessageToolCall =
+      own?.type === "custom"
+        ? { id, type: "custom", custom: { name: call.name, input: text } }
+        : {
+            id,
+            type: "function",
+            // A function's input is JSON. One kept as the text the model wrote,
+            // because it was no JSON, goes back as that text.
+            function: {
+              name: call.name,
+              arguments:
+                typeof input === "string" ? input : JSON.stringify(input ?? {}),
+            },
+          };
+    return extra
+      ? ({ ...extra, ...base } as OpenAI.Chat.ChatCompletionMessageToolCall)
+      : base;
   };
 
   /**
@@ -867,7 +888,13 @@ export const named = <Name extends string>(
     // A call's input arrives in pieces, each naming the call by its place
     // among the turn's calls. Only the first piece of a call need say its id
     // and its name. None of this outlives the stream.
-    type Calling = { id: string; name: string; custom: boolean; text: string };
+    type Calling = {
+      id: string;
+      name: string;
+      custom: boolean;
+      text: string;
+      unread: { [field: string]: unknown };
+    };
     const calling = new Map<number, Calling>();
     // The call being written, by its place. A whole call follows its own
     // pieces directly, so each is closed before another begins.
@@ -879,13 +906,17 @@ export const named = <Name extends string>(
     let usage: ChatCompletionsReply["usage"];
     let refused = false;
     const unread: { [field: string]: unknown } = {};
-    // Whatever a chunk holds that is a vendor's own is kept as it came, and
-    // read as nothing.
-    const keep = (held: object, fields: ReadonlySet<string>) => {
+    // Whatever a chunk or call piece holds that is a vendor's own is kept as
+    // it came, and read as nothing.
+    const keep = (
+      held: object,
+      fields: ReadonlySet<string>,
+      into: { [field: string]: unknown } = unread,
+    ) => {
       for (const [field, value] of Object.entries(held)) {
         if (fields.has(field) || value === undefined || value === null) continue;
-        const before = unread[field];
-        unread[field] =
+        const before = Object.hasOwn(into, field) ? into[field] : undefined;
+        into[field] =
           typeof value === "string" && typeof before === "string"
             ? before + value
             : value;
@@ -902,20 +933,23 @@ export const named = <Name extends string>(
         throw new Error(
           `${name}: a call to "${call.name}" came with no id, so it could not be answered`,
         );
-      yield call.custom
-        ? {
-            type: "tool_call",
-            id: call.id,
-            name: call.name,
-            input: call.text,
-            details: under({ type: "custom" as const }),
-          }
-        : {
-            type: "tool_call",
-            id: call.id,
-            name: call.name,
-            input: written(call.text === "" ? "{}" : call.text),
-          };
+      const hasUnread = Object.keys(call.unread).length > 0;
+      const detail: ChatCompletionsToolCallDetails | undefined =
+        call.custom || hasUnread
+          ? {
+              ...(call.custom && { type: "custom" as const }),
+              ...(hasUnread && { unread: call.unread }),
+            }
+          : undefined;
+      yield {
+        type: "tool_call",
+        id: call.id,
+        name: call.name,
+        input: call.custom
+          ? call.text
+          : written(call.text === "" ? "{}" : call.text),
+        ...(detail && { details: under(plain(detail)) }),
+      };
     };
 
     for await (const chunk of stream) {
@@ -975,12 +1009,14 @@ export const named = <Name extends string>(
             name: piece.function?.name ?? piece.custom?.name ?? "",
             custom: piece.type === "custom" || piece.custom !== undefined,
             text: "",
+            unread: {},
           };
           calling.set(at, call);
           open = at;
           // That the call has begun is told before any of its input.
           yield { type: "tool_input", id: call.id, name: call.name, text: "" };
         }
+        keep(piece, known.toolCall, call.unread);
         if (more !== "") {
           call.text += more;
           yield { type: "tool_input", id: call.id, name: call.name, text: more };
