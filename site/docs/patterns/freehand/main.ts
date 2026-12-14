@@ -23,7 +23,6 @@ import {
   toolFailure,
   user,
   type AnyMessage,
-  type Output,
   type Part,
   type Provider,
   type Takes,
@@ -45,7 +44,6 @@ import {
   type Answer,
   type Execute,
   type Session,
-  type ToolContext,
 } from "@ai-patterns/agent-loop";
 import { capped, createMeter } from "./meter.ts";
 
@@ -54,11 +52,6 @@ export type Validate = (req: {
   messages: readonly AnyMessage[];
   tools: readonly ToolSpec[];
 }) => void;
-
-export type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
-};
 
 export const freehandSystem = (
   file: string,
@@ -465,43 +458,6 @@ export function freehandSession({
   };
 }
 
-export type FreehandOptions = {
-  model: Provider<AnyMessage, Part>;
-  tools: readonly AnyTool[];
-  file: string;
-  check?: (messages: readonly AnyMessage[]) => void;
-  policy?: FreehandSessionOptions["policy"];
-  meter?: ReturnType<typeof createMeter>;
-  checkBudget?: () => void;
-};
-
-/** Composes Freehand as a standard streaming `Provider` + `FreehandSession`. */
-export function freehandWith({
-  model,
-  tools,
-  file,
-  check,
-  policy,
-  meter,
-  checkBudget,
-}: FreehandOptions) {
-  const session = freehandSession({
-    file,
-    check,
-    policy,
-    footer: meter ? meter.line : undefined,
-  });
-  const counted = meter ? meter.counting(model) : model;
-  const backed = withRollback(
-    counted,
-    session.accept,
-    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-  );
-  const loop = agentWith(backed, tools, session, strictSequential);
-  const agent = checkBudget ? capped(loop, checkBudget) : loop;
-  return { agent, session };
-}
-
 if (import.meta.main) {
   const cwd = process.cwd();
   const file = resolve(
@@ -514,33 +470,37 @@ if (import.meta.main) {
     max_tokens: 64000,
     cache_control: { type: "ephemeral" },
   };
+  const model: Provider<AnyMessage, Part> = (req) =>
+    claude({ ...(req as Omit<AnthropicRequest, "settings">), settings });
   const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
   const tools = [bashIn(cwd)];
   const specs = tools.map((t) => t.spec);
   const system = freehandSystem(file, cwd);
+  const check = (messages: readonly AnyMessage[]) =>
+    params({
+      system,
+      messages: messages as AnthropicRequest["messages"],
+      tools: specs,
+      settings,
+    });
+  const checkBudget = () => {
+    const { turn, dollars } = meter.stats();
+    if (turn >= 30) throw new Error("maxTurns (30) reached");
+    if (dollars >= 5) throw new Error("maxDollars ($5) reached");
+  };
+
+  const session = freehandSession({ file, check, footer: meter.line });
+  const counted = meter.counting(model);
+  const backed = withRollback(
+    counted,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const loop = agentWith(backed, tools, session, strictSequential);
+  const agent = capped(loop, checkBudget);
+
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
-
-  const { agent, session } = freehandWith({
-    model: (req) =>
-      claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
-    tools,
-    file,
-    check: (messages) =>
-      params({
-        system,
-        messages: messages as AnthropicRequest["messages"],
-        tools: specs,
-        settings,
-      }),
-    meter,
-    checkBudget: () => {
-      const { turn, dollars } = meter.stats();
-      if (turn >= 30) throw new Error("maxTurns (30) reached");
-      if (dollars >= 5) throw new Error("maxDollars ($5) reached");
-    },
-  });
-
   const history = [...(await session.messages()), user(textPart(prompt))];
   const output = await text(agent({ system, messages: history }));
   console.log(output);

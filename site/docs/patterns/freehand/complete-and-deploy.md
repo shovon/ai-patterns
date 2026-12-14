@@ -1,6 +1,6 @@
 # Complete Code, Deployment & Next Steps
 
-Putting Chapters 1 through 6 together produces two small, copy-pasteable TypeScript files—`meter.ts` and `main.ts`—with every pure helper exported, zero bespoke `for (;;)` loops, zero hidden module globals, and a streaming `Provider` (`freehandWith()`) wired in one visible `if (import.meta.main)` composition root.
+Putting Chapters 1 through 6 together produces two small, copy-pasteable TypeScript files—`meter.ts` and `main.ts`—with every pure helper exported, zero bespoke `for (;;)` loops, zero hidden module globals, and a five-line streaming `Provider` pipeline wired directly in `if (import.meta.main)`.
 
 ## Complete Copy-Pasteable Code
 
@@ -19,7 +19,7 @@ Run it with `ANTHROPIC_API_KEY=... node main.ts "What Node version is installed 
 
 ## Swapping Providers & Models
 
-`freehandWith()`, `freehandSession()`, `withRollback()`, `meter.ts`, `bashWith()`, `parseMessages()`, `stripForDisc()`, and `restoreNative()` have zero vendor SDK dependencies. Swapping Claude for OpenAI (Responses API), Gemini (Interactions API), or an Ollama / OpenAI-compatible server changes only the provider wiring inside `if (import.meta.main)`.
+`freehandSession()`, `withRollback()`, `meter.ts`, `bashWith()`, `parseMessages()`, `stripForDisc()`, and `restoreNative()` have zero vendor SDK dependencies. Swapping Claude for OpenAI (Responses API), Gemini (Interactions API), or an Ollama / OpenAI-compatible server changes only the provider wiring inside `if (import.meta.main)`.
 
 Install whichever additional provider adapter and vendor SDK you want to target:
 
@@ -50,6 +50,7 @@ import {
   type Part,
   type Provider,
 } from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
 import {
   anthropic,
   params as anthropicParams,
@@ -75,11 +76,14 @@ import {
 } from "@ai-patterns/provider-chat-completions";
 import {
   bashIn,
+  freehandSession,
   freehandSystem,
-  freehandWith,
+  isRevertable,
+  strictSequential,
+  withRollback,
   type Validate,
 } from "./main.ts";
-import { createMeter, type Price } from "./meter.ts";
+import { capped, createMeter, type Price } from "./meter.ts";
 
 type Target = {
   model: Provider<AnyMessage, Part>;
@@ -168,20 +172,25 @@ if (import.meta.main) {
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
 
-  const { agent, session } = freehandWith({
-    model: target.model,
-    tools,
-    file,
-    check: target.validate
-      ? (messages) => target.validate!({ system, messages, tools: specs })
-      : undefined,
-    meter,
-    checkBudget: () => {
-      const { turn, dollars } = meter.stats();
-      if (turn >= 30) throw new Error("maxTurns (30) reached");
-      if (dollars >= 5) throw new Error("maxDollars ($5) reached");
-    },
-  });
+  const check = target.validate
+    ? (messages: readonly AnyMessage[]) =>
+        target.validate!({ system, messages, tools: specs })
+    : undefined;
+  const checkBudget = () => {
+    const { turn, dollars } = meter.stats();
+    if (turn >= 30) throw new Error("maxTurns (30) reached");
+    if (dollars >= 5) throw new Error("maxDollars ($5) reached");
+  };
+
+  const session = freehandSession({ file, check, footer: meter.line });
+  const counted = meter.counting(target.model);
+  const backed = withRollback(
+    counted,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const loop = agentWith(backed, tools, session, strictSequential);
+  const agent = capped(loop, checkBudget);
 
   const history = [...(await session.messages()), user(textPart(prompt))];
   const output = await text(agent({ system, messages: history }));
@@ -217,18 +226,18 @@ Only three values change when moving from one provider to another:
 
 ## Going Beyond Freehand
 
-Chapters 1–7 implement the Freehand paper's three primitives (single `bash` tool, editable `transcript.json`, resource meter) on top of `agentWith()` and `Session` as a clean starting point rather than a ceiling. Because `freehandWith()` returns a standard streaming `Provider`, you can build past barebones Freehand without rewriting the loop:
+Chapters 1–7 implement the Freehand paper's three primitives (single `bash` tool, editable `transcript.json`, resource meter) on top of `agentWith()` and `Session` as a clean starting point rather than a ceiling. Because the wired `agent` is a standard streaming `Provider`, you can build past barebones Freehand without rewriting the loop:
 
 | Extension | What Changes | Reference |
 | --- | --- | --- |
 | **Swapping providers or model catalogs** | Swap only the composition-root provider block as shown in [Swapping Providers & Models](#swapping-providers-models), or compose `fallback()` / a declarative catalog without touching `freehandSession()` or `meter.ts`. | [Pluggable Model Catalogs](/patterns/model-catalog), [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
-| **Streaming live progress (CLI, TUI, SSE)** | Because `agent` returned by `freehandWith()` is already a streaming `Provider`, replace `await text(agent(...))` with `for await (const chunk of agent(...))` to print live text, tool calls, and pure `ToolResult`s as they arrive—or pass `agent` directly into `@ai-patterns/endpoint-vercel-ui`. | [Streaming & Folding](/guide/streaming), [Vercel AI SDK Endpoint](/endpoints/vercel-ui/) |
+| **Streaming live progress (CLI, TUI, SSE)** | Because `agent` is already a streaming `Provider`, replace `await text(agent(...))` with `for await (const chunk of agent(...))` to print live text, tool calls, and pure `ToolResult`s as they arrive—or pass `agent` directly into `@ai-patterns/endpoint-vercel-ui`. | [Streaming & Folding](/guide/streaming), [Vercel AI SDK Endpoint](/endpoints/vercel-ui/) |
 | **Enforcing edit policy & mid-run steering** | Pass a `policy(before, after)` predicate to `freehandSession()` (for example, keeping `before[0]`, the original task, immutable), or queue mid-run user steering messages inside `freehandSession` and drain them at the end of `commitTurn()`. | [`@ai-patterns/agent-loop`](/packages/agent-loop#loopwithmodel-execute-session) |
 | **Auto-continuing `max_tokens` cutoffs (`end === "length"`)** | `loopWith()` saves the truncated reply to `session` and exits cleanly on `end === "length"`. If your tasks produce long single-shot outputs that hit `max_tokens`, wrap `agent` in an outer `Provider` that detects `reason === "length"`, fails loudly on context-window exhaustion (e.g., Anthropic's `details.anthropic.stop_reason === "model_context_window_exceeded"`), repairs any cut-off `tool_call` parts, and re-invokes `agent` with a continuation `user` message. | [Turn Endings](/guide/streaming#turn-endings-end), [Anthropic Provider](/providers/anthropic/) |
 | **Adding local or approval tools** | Add more `tool()` definitions to `tools`, or switch `dispatch` from `strictSequential` to plain `sequential` and pass a runnerless `ToolSpec` in `request.tools` so `agentWith()` pauses on pending calls for user approval before resuming. | [Pending Tool Calls](/guide/pending-tool-calls), [Middleware Around an Agent](/patterns/middleware) |
 | **Enabling vendor-hosted server tools** | Freehand omits hosted tools (`web_search`, server code execution) by design. If you add them on Anthropic/OpenAI/Gemini, note that `stripForDisc()` drops all `NativePart`s (so raw server-tool payloads are hidden from `transcript.json`, leaving text and `SourcePart` citations). `restoreNative()` restores unedited post-last-user turns verbatim (preserving interleaved part order); if the model edits visible text inside a turn containing interleaved server tools, prepend-restoration assumes native blocks precede text. | [Anthropic Tools](/providers/anthropic/tools-and-compatibility), [OpenAI Provider](/providers/openai/) |
 | **Observability & HTTP / UI frontends** | Wrap `model` or `agent` with `traced()` from `@ai-patterns/observer` for structured logs or OpenTelemetry spans, or expose a per-session worker over HTTP with `@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`, `@ai-patterns/endpoint-openai`, or `@ai-patterns/endpoint-chat-completions`. See [In-Band Harness Feedback and UI Display](#in-band-harness-feedback-and-ui-display) for keeping `[harness]` lines out of UI tool boxes without breaking prompt caching. | [Tracing Providers](/patterns/tracing), [Vercel AI SDK Endpoint](/endpoints/vercel-ui/) |
-| **Sub-agents & database storage** | Spawn isolated child `freehandWith()` runs on their own `transcript.json` inside a tool runner (observing them out-of-band with `traced()`), or swap `freehandSession()` for a SQLite/Postgres `Session` projecting an editable JSON snapshot for `bash`. | [Sub-Agents](/patterns/sub-agents), [Observing Sub-Agents](/patterns/observing-sub-agents) |
+| **Sub-agents & database storage** | Spawn isolated child `agentWith()` + `freehandSession()` runs on their own `transcript.json` inside a tool runner (observing them out-of-band with `traced()`), or swap `freehandSession()` for a SQLite/Postgres `Session` projecting an editable JSON snapshot for `bash`. | [Sub-Agents](/patterns/sub-agents), [Observing Sub-Agents](/patterns/observing-sub-agents) |
 
 ### In-Band Harness Feedback and UI Display
 

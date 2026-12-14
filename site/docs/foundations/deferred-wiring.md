@@ -54,4 +54,4 @@ Neither `agentLoop()` nor the intermediate `delegate` tool needs to know whether
 - [Sharing Agents as Plain Data](/patterns/sharing-an-agent) — Full walkthrough of exporting `{ system, tools }` across packages.
 - [Observing Sub-Agents](/patterns/observing-sub-agents) — Out-of-band sub-agent observation and usage aggregation with `traced()`.
 - [Sub-Agents](/patterns/sub-agents) — Delegating work from one agent to another `Provider` inside a tool runner.
-- [Freehand Agent Harness: Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) — Parameterizing `bashWith()` / `bashIn(cwd)` and `freehandWith()` so all Claude, session, tool, and meter wiring stays in `if (import.meta.main)`.
+- [Freehand Agent Harness: Shell Tool & Agent Loop](/patterns/freehand/shell-and-loop) — Parameterizing `bashWith()` / `bashIn(cwd)` and `freehandSession()` so all Claude, session, tool, and meter wiring stays in `if (import.meta.main)`.

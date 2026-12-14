@@ -5,24 +5,18 @@
 import {
   toolFailure,
   type AnyMessage,
-  type Output,
   type Part,
-  type Provider,
   type Takes,
-  type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
-  agentWith,
   attachTurn,
   sequential,
   type Answer,
   type Execute,
   type Session,
-  type ToolContext,
 } from "@ai-patterns/agent-loop";
 import {
   appendRevertNotice,
-  isRevertable,
   read,
   restoreNative,
   stripForDisc,
@@ -144,34 +138,4 @@ export const strictSequential = (answer: Answer): Execute =>
     (await answer(call, signal)) ??
     toolFailure(call, new Error(`unknown tool: ${call.name}`)),
   );
-
-export type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
-};
-
-export type Step5Options = {
-  model: Provider<AnyMessage, Part>;
-  tools: readonly AnyTool[];
-  file: string;
-  check?: (messages: readonly AnyMessage[]) => void;
-  policy?: FreehandSessionOptions["policy"];
-};
-
-export function createHardenedAgent({
-  model,
-  tools,
-  file,
-  check,
-  policy,
-}: Step5Options) {
-  const session = freehandSession({ file, check, policy });
-  const backedModel = withRollback(
-    model,
-    session.accept,
-    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-  );
-  const agent = agentWith(backedModel, tools, session, strictSequential);
-  return { agent, session };
-}
 // #endregion run
