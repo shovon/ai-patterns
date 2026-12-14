@@ -20,8 +20,25 @@ import {
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import { loop, type Answer } from "./loop.ts";
+import {
+  attachTurn,
+  loopWith,
+  parallel,
+  sequential,
+  type Execute,
+  type Session,
+} from "./session.ts";
 
-export { loop, type Answer };
+export {
+  attachTurn,
+  loop,
+  loopWith,
+  parallel,
+  sequential,
+  type Answer,
+  type Execute,
+  type Session,
+};
 
 // ── A tool, and answering calls to a list of them ───────────────────────────
 //
@@ -128,6 +145,45 @@ export const agentLoop = <
       `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
     );
   const looped = loop(model, answerWith(tools));
+  const own = new Set(specs.map((known) => known.name));
+  return async function* (request) {
+    const shared = request.tools?.find((known) => own.has(known.name));
+    if (shared)
+      throw new Error(
+        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
+      );
+    yield* looped({
+      ...request,
+      tools: [...specs, ...(request.tools ?? [])],
+    });
+  };
+};
+
+/**
+ * Wraps `model`, `tools`, and `session` into a single `Provider` backed by
+ * `loopWith()` and a pluggable tool-batch dispatcher (defaults to `parallel`).
+ *
+ * Mirrors `agentLoop()`'s tool-name uniqueness checks and `request.tools`
+ * merging, while delegating history management to `session` and tool-batch
+ * execution to `dispatch`.
+ */
+export const agentWith = <
+  R extends Asked,
+  Out extends Part,
+  const T extends readonly AnyTool[],
+>(
+  model: Takes<R, Out | ToolResult>,
+  tools: T,
+  session: Session,
+  dispatch: (answer: Answer) => Execute = parallel,
+): Takes<R, Out | ToolResult> => {
+  const specs = tools.map((known) => known.spec);
+  const twice = repeated(specs);
+  if (twice !== undefined)
+    throw new Error(
+      `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
+    );
+  const looped = loopWith(model, dispatch(answerWith(tools)), session);
   const own = new Set(specs.map((known) => known.name));
   return async function* (request) {
     const shared = request.tools?.find((known) => own.has(known.name));

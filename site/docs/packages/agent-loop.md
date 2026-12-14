@@ -2,7 +2,7 @@
 
 ## Overview & Install
 
-`@ai-patterns/agent-loop` composes a model provider and typed tool definitions into a single stateless [`@ai-patterns/conversation`](/guide/) provider. When called, `agentLoop()` repeatedly invokes the model, executes pending calls for its own tools, appends the results, and continues until no owned tool calls remain.
+`@ai-patterns/agent-loop` composes a model provider and typed tool definitions into a [`@ai-patterns/conversation`](/guide/) provider. Use stateless `agentLoop()` / `loop()` when history is append-only in memory and tools run concurrently, or `agentWith()` / `loopWith()` when you need pluggable `Session` history management (compaction, disk/DB persistence, editable transcripts, mid-run steering) or custom `Execute` tool-batch dispatch (`sequential`, `parallel`, bounded concurrency, fail-fast).
 
 ```sh
 npm install @ai-patterns/conversation @ai-patterns/agent-loop
@@ -13,7 +13,7 @@ Core design properties:
 - **Provider in, provider out:** `agentLoop()` accepts any provider (`model` can be a vendor provider, a bound provider closure, a custom provider, or another `agentLoop`) and returns a provider with the same streaming interface.
 - **Stateless:** An agent loop stores no state between calls. All conversation history enters through `request.messages`.
 - **Vendor-agnostic:** `request.system`, `request.settings`, `request.shape`, `request.signal`, and any other request fields pass through to `model` untouched.
-- **No configuration object:** `agentLoop()` uses a fixed set of rules (listed in [Behavioral Rules & Limits](#behavioral-rules-limits)). To change any rule, wrap the provider with middleware or compose a custom loop from `loop()`, `tool()`, and `answerWith()`.
+- **No configuration object:** `agentLoop()` uses a fixed set of rules (listed in [Behavioral Rules & Limits](#behavioral-rules-limits)). To change history management or tool-batch dispatch, use `loopWith()` / `agentWith()` with a `Session` and `Execute` dispatcher, wrap the provider with middleware, or compose a custom loop from `loop()`, `tool()`, and `answerWith()`.
 
 For reusable modules intended to be consumed by other packages or apps, export system instructions and tools as plain data rather than a pre-wired `agentLoop()` closure. See [Sharing Agents as Plain Data](/patterns/sharing-an-agent).
 
@@ -266,6 +266,126 @@ For each incoming `ToolCall`, `answerWith(tools)`:
    - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).
    - Calls `signal?.throwIfAborted()` so request cancellations propagate instead of becoming tool failures.
    - Otherwise returns `toolFailure(call, error)` so the model can read and recover from the failure.
+
+### `loopWith(model, execute, session)`
+
+Turns a provider into a looping provider backed by a pluggable `Execute` tool-batch dispatcher and a `Session` history owner.
+
+```ts
+export type Execute = (
+  calls: readonly ToolCall[],
+  signal?: AbortSignal,
+) => AsyncIterable<ToolResult>;
+
+export type Session = {
+  messages: () => readonly AnyMessage[] | Promise<readonly AnyMessage[]>;
+  set: (messages: readonly AnyMessage[]) => void | Promise<void>;
+  commitTurn: (
+    reply: readonly AnyMessage[],
+    results: readonly ToolResult[],
+  ) => void | Promise<void>;
+};
+
+export const loopWith: <
+  R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
+  Out extends Part,
+>(
+  model: Takes<R, Out | ToolResult>,
+  execute: Execute,
+  session: Session,
+) => Takes<R, Out | ToolResult>;
+```
+
+Key behaviors of `loopWith(model, execute, session)`:
+
+- **Full-history entry contract:** Calls `await session.set(request.messages)` on entry—pass `[...(await session.messages()), user(...)]` rather than delta messages so entry stays idempotent under retries.
+- **Entry resume & single-source-of-truth validation:** Checks `pendingToolCalls(await session.messages())` before calling `model` (passing `reply = []` to `session.commitTurn([], results)` on resumed calls), and checks `pendingToolCalls(...)` after folding yielded `results` to detect partial approval pauses and duplicate or mismatched `ToolResult.id`s.
+- **Pre-`End` persistence:** Persists non-tool replies (`isEnd(chunk) && pendingToolCalls(reply).length === 0`) *before* yielding `End`, so an early consumer `break` on `End` never drops a final or paused reply. In-flight `tool_call` turns stay off `session` until `execute` finishes (or are persisted via `session.set()` if zero calls were answered).
+- **Pure `ToolResult` streaming:** Yields each `ToolResult` from `execute` to the caller *before* calling `session.commitTurn(reply, results)`, so a `Session` can append in-band harness feedback (such as `[harness]` resource meters) onto a new copy for history without polluting live UI streams.
+- **Fail-fast concurrency guard:** A `Session` belongs to one active run at a time. Overlapping concurrent calls sharing the same `Session` instance throw immediately (`WeakSet<Session>` guard) instead of silently interleaving writes. Construct a fresh `Session` per concurrent request or user session at the composition root.
+
+### `agentWith(model, tools, session, dispatch?)`
+
+Wraps `model`, `tools`, and `session` into a single `Provider` backed by `loopWith()`—mirroring `agentLoop()`'s synchronous duplicate-name validation, `request.tools` collision check, and `ToolSpec` merging while accepting a `Session` and optional batch dispatcher (`dispatch`, defaulting to `parallel`).
+
+```ts
+export const agentWith: <
+  R extends {
+    messages: readonly AnyMessage[];
+    tools?: readonly ToolSpec[];
+    signal?: AbortSignal;
+  },
+  Out extends Part,
+  const T extends readonly AnyTool[],
+>(
+  model: Takes<R, Out | ToolResult>,
+  tools: T,
+  session: Session,
+  dispatch?: (answer: Answer) => Execute,
+) => Takes<R, Out | ToolResult>;
+```
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import {
+  text,
+  textPart,
+  user,
+  type AnyMessage,
+} from "@ai-patterns/conversation";
+import {
+  agentWith,
+  attachTurn,
+  sequential,
+  tool,
+  type Session,
+} from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+let live: readonly AnyMessage[] = [];
+const session: Session = {
+  messages: () => live,
+  set: (next) => {
+    live = next;
+  },
+  commitTurn: (reply, results) => {
+    live = attachTurn(live, reply, results);
+  },
+};
+
+const echo = tool(
+  {
+    name: "echo",
+    description: "Echo text.",
+    schema: {
+      type: "object",
+      properties: { value: { type: "string" } },
+      required: ["value"],
+    },
+  },
+  async ({ value }) => [textPart(value)],
+);
+
+const agent = agentWith(model, [echo], session, sequential);
+const history = [...(await session.messages()), user(textPart("Say hi"))];
+const answer = await text(agent({ messages: history }));
+```
+
+### `parallel(answer)`, `sequential(answer)`, and `attachTurn(base, reply, results)`
+
+- **`parallel(answer)`:** Runs all `calls` concurrently via `Promise.all` and yields defined `ToolResult`s once the batch settles (matching `loop()`).
+- **`sequential(answer)`:** Runs `calls` one at a time in order, yielding each defined `ToolResult` as soon as it finishes (ideal for stateful tools such as `bash`).
+- **`attachTurn(base, reply, results)`:** Folds `[...base, ...reply]` and each `ToolResult` using `append()`, handling both fresh turns (`reply = [modelTurn]`) and resumed partial turns (`reply = []`, merging new results into an existing trailing `ToolMessage`).
 
 ## Request Forwarding, System Prompts & Tool Merging
 
