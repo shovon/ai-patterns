@@ -1,141 +1,52 @@
-// Chapter 6: Complete Freehand harness loop with budget hook (`checkBudget`).
+// Chapter 6: Complete Freehand composition combining `freehandSession`, `withRollback`,
+// `agentWith(..., strictSequential)`, `meter.counting`, and `capped`.
 
 // #region run
+import type { AnyMessage, Part, Provider } from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
+import { capped, type createMeter } from "./meter.ts";
+import { isRevertable } from "./transcript.ts";
 import {
-  collect,
-  isText,
-  pendingToolCalls,
-  textPart,
-  toolFailure,
-  user,
-  type AnyMessage,
-  type Part,
-  type Provider,
-  type TextPart,
-  type ToolResult,
-  type ToolSpec,
-} from "@ai-patterns/conversation";
-import type { Answer } from "@ai-patterns/agent-loop";
-import {
-  isRevertable,
-  read,
-  restoreNative,
-  revert,
-  validateHistory,
-  write,
-  type Validate,
-} from "./transcript.ts";
+  freehandSession,
+  strictSequential,
+  withRollback,
+  type AnyTool,
+  type FreehandSessionOptions,
+} from "./step-5.ts";
 
-export type RunInput = {
+export type FreehandOptions = {
   model: Provider<AnyMessage, Part>;
-  system: readonly TextPart[];
-  specs: readonly ToolSpec[];
-  answer: Answer;
+  tools: readonly AnyTool[];
   file: string;
-  prompt: string;
-  validate?: Validate;
+  check?: (messages: readonly AnyMessage[]) => void;
+  policy?: FreehandSessionOptions["policy"];
+  meter?: ReturnType<typeof createMeter>;
   checkBudget?: () => void;
-  signal?: AbortSignal;
 };
 
-export async function run({
+export function freehandWith({
   model,
-  system,
-  specs,
-  answer,
+  tools,
   file,
-  prompt,
-  validate,
+  check,
+  policy,
+  meter,
   checkBudget,
-  signal,
-}: RunInput): Promise<string> {
-  const check = validate
-    ? (messages: readonly AnyMessage[]) =>
-        validate({ system, messages, tools: specs })
-    : undefined;
-
-  let history: readonly AnyMessage[] = [
-    ...read(file, check),
-    user(textPart(prompt)),
-  ];
-  write(file, history);
-
-  let fallback:
-    | { before: readonly AnyMessage[]; results: ToolResult[] }
-    | undefined;
-
-  for (;;) {
-    let reply: readonly AnyMessage[];
-    try {
-      reply = await collect(
-        model({ system, messages: history, tools: specs, signal }),
-      );
-      fallback = undefined;
-    } catch (err) {
-      if (fallback && isRevertable(err)) {
-        history = revert(file, fallback.before, fallback.results, err, write);
-        fallback = undefined;
-        continue;
-      }
-      throw err;
-    }
-
-    const tail = reply.at(-1);
-    const paused = tail?.from === "model" && tail.end === "pause";
-    const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      break;
-    }
-
-    checkBudget?.();
-
-    if (paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      continue;
-    }
-
-    // `transcript.json` holds only completed turns while tools run;
-    // `reply` (the active tool_call turn) stays in memory and is re-attached after.
-    const beforeDisk = read(file, check);
-    const beforeLive = history;
-
-    const results: ToolResult[] = [];
-    for (const call of calls) {
-      results.push(
-        (await answer(call, signal)) ??
-          toolFailure(call, new Error(`unknown tool: ${call.name}`)),
-      );
-    }
-
-    try {
-      const edited = read(file, check, true);
-      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
-      const next: AnyMessage[] = [
-        ...(changed ? restoreNative(edited, beforeLive) : beforeLive),
-        ...reply,
-        { from: "tool", content: results },
-      ];
-      if (changed) validateHistory(next, check);
-      fallback = changed
-        ? { before: [...beforeLive, ...reply], results }
-        : undefined;
-      history = next;
-      write(file, history);
-    } catch (err) {
-      fallback = undefined;
-      history = revert(file, [...beforeLive, ...reply], results, err, write);
-    }
-  }
-
-  const answerTurns = history.slice(
-    history.findLastIndex((m) => m.from !== "model") + 1,
+}: FreehandOptions) {
+  const session = freehandSession({
+    file,
+    check,
+    policy,
+    footer: meter ? meter.line : undefined,
+  });
+  const counted = meter ? meter.counting(model) : model;
+  const backed = withRollback(
+    counted,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
   );
-  return answerTurns
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+  const loop = agentWith(backed, tools, session, strictSequential);
+  const agent = checkBudget ? capped(loop, checkBudget) : loop;
+  return { agent, session };
 }
 // #endregion run

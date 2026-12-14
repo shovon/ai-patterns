@@ -5,11 +5,11 @@ Once a model is invited to edit `transcript.json` through `bash`, two failure mo
 1. **Corrupt JSON or truncated files:** Commands like `jq '...' transcript.json > transcript.json` truncate the file to zero bytes before `jq` opens it, crashing `JSON.parse` on the next read.
 2. **Valid JSON with broken conversation structure:** Models frequently guess OpenAI/Anthropic wire fields (`from: "assistant"`, string `content`) or delete a `model` turn containing a `tool_call` while leaving its `tool` message behind.
 
-The fix splits cleanly into two halves: prevent most mistakes with short rules in `system`, and catch everything else synchronously at the `read()` boundary before making an HTTP request.
+The fix splits cleanly into two halves: prevent most mistakes with short rules in `system`, and catch everything else synchronously at the `read()` boundary inside `Session.commitTurn()` before making an HTTP request.
 
 ## Prompt Mitigations (`system`)
 
-First expand the imports at the top of `transcript.ts` to bring in `parseMessages` from `@ai-patterns/conversation` alongside the file and type imports for this chapter:
+Expand the imports at the top of `transcript.ts` to bring in `parseMessages` from `@ai-patterns/conversation` alongside the file and type imports for this chapter:
 
 ```ts
 // transcript.ts (updated imports)
@@ -36,23 +36,28 @@ Instead of letting `read()` blindly cast `JSON.parse(...) as AnyMessage[]` or ha
 
 <<< ./transcript.ts#parse-history
 
-For vendor-specific wire constraints beyond `@ai-patterns/conversation`'s shared structure (for example, Anthropic-specific block rules), you can also pass an optional `validate` callback that runs `@ai-patterns/provider-anthropic`'s synchronous `params()` serializer without sending an HTTP request:
+For vendor-specific wire constraints beyond `@ai-patterns/conversation`'s shared structure (for example, Anthropic-specific block rules), pass an optional `check` callback that runs `@ai-patterns/provider-anthropic`'s synchronous `params()` serializer without sending an HTTP request:
 
 ```ts
 // Optional vendor-level check inside `if (import.meta.main)`:
-validate: (req) =>
-  params({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+check: (messages) =>
+  params({
+    system,
+    messages: messages as AnthropicRequest["messages"],
+    tools: specs,
+    settings,
+  }),
 ```
 
-## Reverting Invalid Edits (`revert`)
+## Reverting Invalid Edits (`withFooter` & `appendRevertNotice`)
 
-When a tool leaves `transcript.json` unreadable or invalid, do not attempt to auto-repair half-written JSON (which silently loses messages). Restore the pre-tool snapshot `before` and attach a `[harness]` notice to the last `ToolResult` so the model reads what went wrong and retries cleanly:
+When a tool leaves `transcript.json` unreadable or invalid, do not attempt to auto-repair half-written JSON (which silently loses messages). Restore the pre-tool snapshot and attach a `[harness]` notice onto a new copy of the trailing `ToolResult` so the model reads what went wrong and retries cleanly (without mutating the `ToolResult` already yielded to the stream):
 
 <<< ./transcript.ts#revert
 
-## Loop With Local Guardrails (`step-4.ts`)
+## Validated Disk Session (`validatedDiskSession`)
 
-Snapshot `const before = read(file, check)` before running tools, then wrap the post-tool read and write in `try/catch` calling `revert()`:
+Replace `naiveDiskSession` with `validatedDiskSession(file, check)`—still with zero changes to `agentWith()`:
 
 <<< ./step-4.ts#run
 

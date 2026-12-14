@@ -1,15 +1,13 @@
-// Resource meter: pure pricing core behind a thin stateful Provider + Tool decorator pair.
+// Resource meter: pure pricing core behind a `Provider` usage counter and budget cap decorator.
 
 // #region meter
 import {
   isEnd,
-  textPart,
+  isToolCall,
   type Part,
   type Takes,
-  type ToolSpec,
   type Usage,
 } from "@ai-patterns/conversation";
-import type { Tool } from "@ai-patterns/agent-loop";
 
 export type Price = {
   /** Dollars per 1M tokens. */
@@ -95,20 +93,29 @@ export const createMeter = (
           yield chunk;
         }
       },
-
-    /** Tool decorator: appends the meter line to both normal outputs and tool errors. */
-    wrap: <S extends ToolSpec>(t: Tool<S>): Tool<S> => ({
-      ...t,
-      run: async (input, context) => {
-        try {
-          return [...(await t.run(input, context)), textPart(`\n${line()}`)];
-        } catch (err) {
-          context?.signal?.throwIfAborted();
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(`${msg}\n${line()}`);
-        }
-      },
-    }),
   };
 };
+
+/**
+ * Outer Provider decorator: checks `checkBudget` after each End chunk that
+ * requests more work (tool calls or `pause`), letting a final answer on the
+ * last allowed turn finish cleanly.
+ */
+export const capped =
+  <R, Out extends Part>(
+    provider: Takes<R, Out>,
+    checkBudget: () => void,
+  ): Takes<R, Out> =>
+  async function* (request) {
+    let hasCalls = false;
+    for await (const chunk of provider(request)) {
+      if (isToolCall(chunk)) hasCalls = true;
+      yield chunk;
+      if (isEnd(chunk)) {
+        const more = hasCalls || chunk.reason === "pause";
+        hasCalls = false;
+        if (more) checkBudget();
+      }
+    }
+  };
 // #endregion meter

@@ -1,64 +1,54 @@
-// Chapter 2: In-memory agent loop behind a parameterized `run()` function.
+// Chapter 2: In-memory session-backed agent using `agentWith()` and `sequential`.
 
 // #region run
 import {
-  collect,
-  isText,
-  pendingToolCalls,
-  textPart,
   toolFailure,
-  user,
   type AnyMessage,
+  type Output,
   type Part,
   type Provider,
-  type TextPart,
-  type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import type { Answer } from "@ai-patterns/agent-loop";
+import {
+  agentWith,
+  attachTurn,
+  sequential,
+  type Answer,
+  type Execute,
+  type Session,
+  type ToolContext,
+} from "@ai-patterns/agent-loop";
 
-export type Step2Input = {
-  model: Provider<AnyMessage, Part>;
-  system: readonly TextPart[];
-  specs: readonly ToolSpec[];
-  answer: Answer;
-  prompt: string;
-  signal?: AbortSignal;
+type AnyTool = {
+  spec: ToolSpec;
+  run: (input: never, context?: ToolContext) => Promise<Output>;
 };
 
-export async function run({
-  model,
-  system,
-  specs,
-  answer,
-  prompt,
-  signal,
-}: Step2Input): Promise<string> {
-  const messages: AnyMessage[] = [user(textPart(prompt))];
+/** In-memory `Session` backed by a plain `AnyMessage[]` reference. */
+export const memorySession = (initial: readonly AnyMessage[] = []): Session => {
+  let live: readonly AnyMessage[] = initial;
+  return {
+    messages: () => live,
+    set: (next) => {
+      live = next;
+    },
+    commitTurn: (reply, results) => {
+      live = attachTurn(live, reply, results);
+    },
+  };
+};
 
-  for (;;) {
-    messages.push(
-      ...(await collect(
-        model({ system, messages, tools: specs, signal }),
-      )),
-    );
+/** Sequential dispatcher that converts unknown tool names into `toolFailure`. */
+export const strictSequential = (answer: Answer): Execute =>
+  sequential(async (call, signal) =>
+    (await answer(call, signal)) ??
+    toolFailure(call, new Error(`unknown tool: ${call.name}`)),
+  );
 
-    const calls = pendingToolCalls(messages);
-    if (calls.length === 0) break;
-
-    const results: ToolResult[] = [];
-    for (const call of calls) {
-      results.push(
-        (await answer(call, signal)) ??
-          toolFailure(call, new Error(`unknown tool: ${call.name}`)),
-      );
-    }
-    messages.push({ from: "tool", content: results });
-  }
-
-  const last = messages.at(-1);
-  return last?.from === "model"
-    ? last.content.filter(isText).map((p) => p.text).join("")
-    : "";
-}
+export const createAgent = (
+  model: Provider<AnyMessage, Part>,
+  tools: readonly AnyTool[],
+  session: Session = memorySession(),
+): Provider<AnyMessage, Part> =>
+  agentWith(model, tools, session, strictSequential);
 // #endregion run

@@ -14,55 +14,59 @@ Because `bashSimpleIn(cwd)` returns a plain `{ spec, run }` object, you can test
 const out = await bashSimpleIn("/tmp").run({ command: "pwd" });
 ```
 
-## Parameterized Loop (`run`)
+## Session-Backed Agent Loop (`agentWith`)
 
-Instead of closing over `let messages` inside `agentLoop()`, keep `@ai-patterns/agent-loop`'s smaller building blocks (`tool()`, `answerWith()`) and write the `for (;;)` loop directly. Once Chapter 3 moves history onto disk, owning these 15 lines avoids maintaining a second in-memory copy of `messages` (see [Decorators & Middleware: When to Stop Wrapping](/foundations/decorators-and-middleware)).
+Instead of hand-writing a `for (;;)` loop or fighting `agentLoop()`'s private in-memory `messages` array when Chapter 3 moves history onto disk, compose the agent directly with [`agentWith()`](/packages/agent-loop#agentwithmodel-tools-session-dispatch) from `@ai-patterns/agent-loop`.
 
-Place the loop inside an exported `run()` function that accepts `model`, `system`, `specs`, and `answer` as explicit inputs so every chapter stays testable without touching live APIs:
+`agentWith(model, tools, session, dispatch)` delegates history ownership to a `Session` (`{ messages, set, commitTurn }`) and tool-batch execution to a `dispatch` function—while returning a standard streaming `Provider` you can consume with `text()`, `for await`, or `traced()`:
 
 <<< ./step-2.ts#run
 
 Notice two deliberate choices:
-- **Sequential `for (const call of calls)`:** Unlike read-only lookups, two `bash` calls in the same turn often depend on side effects from the first command.
-- **Explicit `specs` + `answer`:** Passing `specs` and `answer` from the caller keeps `run()` completely decoupled from `bashSimpleIn()` and lets tests plug in any toolset or fake handler.
+
+- **Sequential dispatch (`strictSequential`):** Unlike read-only lookups, two `bash` calls in the same turn often depend on side effects from the first command. Wrapping `sequential()` with `?? toolFailure(...)` also turns hallucinated unknown tool names into readable errors for the model instead of pausing the loop (omit that fallback and pass plain `sequential` if you want unknown tools to pause for caller approval).
+- **Swappable `Session` (`memorySession()`):** Starting with an in-memory `Session` built on `attachTurn()` means Chapters 3 through 6 only swap or upgrade the `Session`—`agentWith()` never changes.
 
 ## Anthropic CLI Entrypoint (`main.ts`)
 
-Guard the live CLI entrypoint behind `if (import.meta.main)` so importing `bashSimpleIn` or `run` in a test file never triggers a live API call:
+Guard the live CLI entrypoint behind `if (import.meta.main)` so importing helpers in a test file never triggers a live API call:
 
 ```ts
-// main.ts (wiring `bashSimpleIn` and `run`)
+// main.ts (wiring `bashSimpleIn` and `createAgent`)
 import Anthropic from "@anthropic-ai/sdk";
-import { textPart } from "@ai-patterns/conversation";
+import { text, textPart, user } from "@ai-patterns/conversation";
 import {
   anthropic,
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
-import { answerWith } from "@ai-patterns/agent-loop";
 import { bashSimpleIn } from "./bash.ts";
-import { run } from "./step-2.ts";
+import { createAgent, memorySession } from "./step-2.ts";
 
 if (import.meta.main) {
   const claude = anthropic(new Anthropic());
   const settings = { model: "claude-opus-5-5", max_tokens: 1024 };
-  const tools = [bashSimpleIn(process.cwd())];
-  const specs = tools.map((t) => t.spec);
-  const answer = answerWith(tools);
+  const session = memorySession();
+  const agent = createAgent(
+    (req) => claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+    [bashSimpleIn(process.cwd())],
+    session,
+  );
+  const prompt =
+    process.argv.slice(2).join(" ") || "What Node version is installed here?";
 
-  const output = await run({
-    model: (req) => claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
-    system: [textPart("Answer concisely.")],
-    specs,
-    answer,
-    prompt: process.argv.slice(2).join(" ") || "What Node version is installed here?",
-  });
+  const output = await text(
+    agent({
+      system: [textPart("Answer concisely.")],
+      messages: [...(await session.messages()), user(textPart(prompt))],
+    }),
+  );
   console.log(output);
 }
 ```
 
 ## Sanity Check Without API Spend
 
-Verify that `bashSimpleIn` and `run()` execute a real shell command and feed its output back to the model using [`standIn()`](/patterns/#test-stand-ins-standin):
+Verify that `bashSimpleIn` and `createAgent()` execute a real shell command and feed its output back to the model using [`standIn()`](/patterns/#test-stand-ins-standin):
 
 <<< ./freehand.test.ts#test-ch2
 
