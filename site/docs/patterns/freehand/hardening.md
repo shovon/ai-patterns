@@ -1,15 +1,19 @@
 # Hardening the Transcript
 
-Chapter 4 handles corrupt JSON, malformed shapes, and orphaned tool pairs locally. Four transcript edge cases remain before the loop handles real multi-provider sessions reliably:
+Chapter 4 handles corrupt JSON, malformed shapes, and orphaned tool pairs locally, and `loopWith()` already gives you two invariants for free:
 
-1. **Appending new `user` messages during `bash`:** In desktop/multimodal workflows, a `bash` command often appends a new `user` message (such as a base64 screenshot) to the end of `transcript.json`. If the active `model(tool_call)` turn is already at the tail of `transcript.json`, that appended `user` message splits the `tool_call` from its upcoming `tool_result`.
-2. **Thinking blocks, bulky metadata, and crash-safe writes:** When extended/adaptive thinking is enabled, signed Anthropic `thinking` blocks break if earlier turns are edited and bloat `transcript.json` with unreadable signatures—yet Anthropic requires intact `thinking` blocks across unedited tool turns and `pause_turn` continuations. Per-message `details`/`usage` and `tool_call.details` also add kilobytes of noise, and non-atomic `writeFileSync` can leave half-written JSON if a process is killed mid-write.
-3. **Paused turns (`end === "pause"`):** Providers emit `end: "pause"` when a reply spans multiple requests (such as Anthropic `pause_turn` or Gemini `requires_continuation`). Because `pendingToolCalls()` requires `end === "stop"`, the Chapter 4 loop would exit early instead of continuing and joining the reply's text.
-4. **Server-side HTTP `400` and provider validation rejections:** Valid JSON that passes local checks can still violate vendor-specific rules (for example, emptying `transcript.json` to `[]` so the next request starts with a `"model"` turn), or trigger a provider serialization error on the combined history.
+- **In-flight `reply` protection:** `loopWith()` keeps the active `model(tool_call)` turn off `session` while `bash` runs, so appending a new `user` message (such as a base64 screenshot) to `transcript.json` never wedges between a `tool_call` and its upcoming `tool_result`.
+- **Paused turns (`end === "pause"`):** `loopWith()` automatically continues paused turns (such as Anthropic `pause_turn` or Gemini `requires_continuation`) and persists each segment before yielding `End`.
+
+Three transcript edge cases remain before the harness handles real multi-provider sessions reliably:
+
+1. **Thinking blocks, bulky metadata, and crash-safe writes:** When extended/adaptive thinking is enabled, signed Anthropic `thinking` blocks break if earlier turns are edited and bloat `transcript.json` with unreadable signatures—yet Anthropic requires intact `thinking` blocks across unedited tool turns and `pause_turn` continuations. Per-message `details`/`usage` and `tool_call.details` also add kilobytes of noise, and non-atomic `writeFileSync` can leave half-written JSON if a process is killed mid-write.
+2. **Policy invariants:** Beyond syntax and wire structure, you may want to enforce application rules on model edits (for example, keeping `message[0]`, the original user task, immutable).
+3. **Server-side HTTP `400` and provider validation rejections:** Valid JSON that passes local checks can still violate vendor-specific rules (for example, emptying `transcript.json` to `[]` so the next request starts with a `"model"` turn), or trigger a provider serialization error on the combined history.
 
 ## Stripping Reasoning, Native State & Atomic Writes (`stripForDisc`, `write`)
 
-Update the imports at the top of `transcript.ts` to add `mkdirSync`, `renameSync`, `dirname`, `isNative`, `isReasoning`, and `Part`:
+Update the imports at the top of `transcript.ts` to add `mkdirSync`, `renameSync`, `dirname`, `isNative`, `isReasoning`, `isToolCall`, and `Part`:
 
 <<< ./transcript.ts#imports
 
@@ -29,20 +33,18 @@ Only roll back on bad-edit rejections—never swallow transient `429` rate limit
 
 <<< ./transcript.ts#is-http-400
 
-## Hardened Loop (`step-5.ts`)
+## Hardened Session & Rollback Decorator (`step-5.ts`)
 
-Four strictly additive changes harden the loop:
+Split the hardened behavior cleanly across two orthogonal pieces—still with zero changes to `agentWith()`:
 
-1. **Keep the active `reply` off disk while tools run, and preserve opaque `NativePart` state across tool loops and mid-loop edits:** While tools execute, `transcript.json` holds only completed turns (`stripForDisc()`'d via `write()`); afterward, read with `required = true` (catching `rm transcript.json` locally). When `transcript.json` is unchanged, keep the in-memory `history`; when `transcript.json` changes, call `restoreNative(edited, beforeLive)` to re-attach opaque `NativePart` blocks (such as signed thinking or encrypted reasoning items) onto surviving post-last-user `model` turns—restoring unedited turns verbatim to preserve exact part order—so mid-loop compaction edits (like trimming a verbose tool result) do not lose vendor state required in the active tool chain, then validate via `validateHistory()` and save atomically. This also removes the need for the *"never edit the last message"* rule in `system`.
-2. **Switch to `write()`** so every save runs `stripForDisc()` (never writing empty `content: []` turns) and atomic `renameSync`, and pass `write` to `revert()`.
-3. **Continue cleanly on `end === "pause"`:** Resume paused turns directly (matching [`loop()`](/patterns/agent-loop) in `@ai-patterns/agent-loop`), and join text across trailing consecutive model turns after the loop finishes. Application policies for `max_tokens` (`end === "length"`) truncation are intentionally left out of the core loop and covered in [Going Beyond Freehand](/patterns/freehand/complete-and-deploy#going-beyond-freehand).
-4. **Track `fallback` across one model call:** Save `{ before: [...beforeLive, ...reply], results }` only when `edited` differs from `beforeDisk`. If `collect(model(...))` throws `isRevertable(err)` while `fallback` is set, restore both disk and `history` via `revert(...)`, clear `fallback`, and `continue` to retry once.
+1. **`freehandSession()`:** Funnels every state change (`set`, `commitTurn`, `rollback`) through a single `project(next)` helper so memory and `transcript.json` can never drift out of sync. When `transcript.json` changes during `bash`, `commitTurn()` runs optional `policy(beforeDisk, edited)` checks, restores post-last-user `NativePart` blocks with `restoreNative()`, validates the combined history, and arms a one-turn `fallback` snapshot.
+2. **`withRollback(model, onAccept, onReject)`:** A generic pre-stream rejection retry decorator on the inner `model` `Provider` seam. Once `model` yields its first chunk, `onAccept()` clears `fallback`; if `model` throws `isRevertable(err)` before streaming, `onReject(err)` rolls back `session`, re-projects `transcript.json` with a `[harness]` revert notice, and retries once with the recovered `messages`.
 
 <<< ./step-5.ts#run
 
 ## Sanity Check: Deterministic HTTP `400` Rollback
 
-You cannot reliably force a live model to trigger an HTTP `400` on command, so test `fallback` recovery with a 15-line fake `Provider`:
+You cannot reliably force a live model to trigger an HTTP `400` on command, so test `withRollback` + `freehandSession` recovery with a 15-line fake `Provider`:
 
 <<< ./freehand.test.ts#test-ch5-400
 

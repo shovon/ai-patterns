@@ -14,19 +14,19 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import {
-  collect,
   isNative,
   isReasoning,
-  isText,
   isToolCall,
   parseMessages,
-  pendingToolCalls,
+  text,
   textPart,
   toolFailure,
   user,
   type AnyMessage,
+  type Output,
   type Part,
   type Provider,
+  type Takes,
   type TextPart,
   type ToolResult,
   type ToolSpec,
@@ -38,17 +38,27 @@ import {
   type AnthropicSettings,
 } from "@ai-patterns/provider-anthropic";
 import {
-  answerWith,
+  agentWith,
+  attachTurn,
+  sequential,
   tool,
   type Answer,
+  type Execute,
+  type Session,
+  type ToolContext,
 } from "@ai-patterns/agent-loop";
-import { createMeter } from "./meter.ts";
+import { capped, createMeter } from "./meter.ts";
 
 export type Validate = (req: {
   system: readonly TextPart[];
   messages: readonly AnyMessage[];
   tools: readonly ToolSpec[];
 }) => void;
+
+export type AnyTool = {
+  spec: ToolSpec;
+  run: (input: never, context?: ToolContext) => Promise<Output>;
+};
 
 export const freehandSystem = (
   file: string,
@@ -63,19 +73,19 @@ Rules for editing ${file}:
 - Keep the message shape: { from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }. To inspect an image (such as a screenshot), add a "user" message with { type: "file", mediaType: "image/png", data: "<base64>" }.
 - Always remove a "model" message containing tool_call parts together with its following "tool" message (never leave one half behind).
 
-After each command, a line beginning [harness] reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.`),
+After each turn, a line beginning [harness] reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.`),
 ];
 
 export const MAX_OUTPUT_CHARS = 250_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
 export const clipOutput = (
-  text: string,
+  out: string,
   maxChars = MAX_OUTPUT_CHARS,
 ): string => {
-  if (text.length <= maxChars) return text;
+  if (out.length <= maxChars) return out;
   const half = Math.floor(maxChars / 2);
-  return `${text.slice(0, half)}\n... [truncated ${text.length - half * 2} chars] ...\n${text.slice(-half)}`;
+  return `${out.slice(0, half)}\n... [truncated ${out.length - half * 2} chars] ...\n${out.slice(-half)}`;
 };
 
 export const cleanEnv = (
@@ -100,96 +110,92 @@ const killProcessGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
   }
 };
 
-const runBash = (
+export type ShellExecutor = (
   command: string,
-  opts: {
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    wait: number;
-    signal?: AbortSignal;
-  },
-): Promise<string> =>
-  new Promise((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    const child = spawn("bash", ["-c", command], {
-      cwd: opts.cwd,
-      env: opts.env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  opts: { timeoutSec: number; signal?: AbortSignal },
+) => Promise<string>;
 
-    let bytes = 0;
-    const chunks: Buffer[] = [];
-    let timedOut = false;
-    let overflowed = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+export const localExec =
+  (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()): ShellExecutor =>
+  (command, { timeoutSec, signal }) =>
+    new Promise((resolveExec, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      const child = spawn("bash", ["-c", command], {
+        cwd,
+        env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
 
-    const terminate = () => {
-      killProcessGroup(child.pid, "SIGTERM");
-      killEscalation ??= setTimeout(
-        () => killProcessGroup(child.pid, "SIGKILL"),
-        1000,
-      );
-      killEscalation.unref();
-    };
+      let bytes = 0;
+      const chunks: Buffer[] = [];
+      let timedOut = false;
+      let overflowed = false;
+      let killEscalation: ReturnType<typeof setTimeout> | undefined;
 
-    const onChunk = (chunk: Buffer) => {
-      if (overflowed) return;
-      bytes += chunk.length;
-      if (bytes > MAX_BUFFER_BYTES) {
-        overflowed = true;
+      const terminate = () => {
+        killProcessGroup(child.pid, "SIGTERM");
+        killEscalation ??= setTimeout(
+          () => killProcessGroup(child.pid, "SIGKILL"),
+          1000,
+        );
+        killEscalation.unref();
+      };
+
+      const onChunk = (chunk: Buffer) => {
+        if (overflowed) return;
+        bytes += chunk.length;
+        if (bytes > MAX_BUFFER_BYTES) {
+          overflowed = true;
+          terminate();
+          return;
+        }
+        chunks.push(chunk);
+      };
+      child.stdout.on("data", onChunk);
+      child.stderr.on("data", onChunk);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
         terminate();
-        return;
-      }
-      chunks.push(chunk);
-    };
-    child.stdout.on("data", onChunk);
-    child.stderr.on("data", onChunk);
+      }, timeoutSec * 1000);
+      const onAbort = () => terminate();
+      signal?.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, opts.wait * 1000);
-    const onAbort = () => terminate();
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (killEscalation) clearTimeout(killEscalation);
+        signal?.removeEventListener("abort", onAbort);
+      };
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
-      opts.signal?.removeEventListener("abort", onAbort);
-    };
-
-    child.on("error", (err) => {
-      cleanup();
-      reject(err);
+      child.on("error", (err) => {
+        cleanup();
+        reject(err);
+      });
+      child.on("close", (code) => {
+        cleanup();
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const out = clipOutput(Buffer.concat(chunks).toString("utf8"));
+        if (code === 0 && !timedOut && !overflowed) {
+          resolveExec(out.trim() || "(no output)");
+          return;
+        }
+        const status = timedOut
+          ? `stopped after ${timeoutSec}s`
+          : overflowed
+            ? "output exceeded 16 MiB"
+            : `exit ${code ?? "unknown"}`;
+        reject(new Error(`${out}\n(${status})`.trim()));
+      });
     });
-    child.on("close", (code) => {
-      cleanup();
-      if (opts.signal?.aborted) {
-        reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      const out = clipOutput(Buffer.concat(chunks).toString("utf8"));
-      if (code === 0 && !timedOut && !overflowed) {
-        resolve(out.trim() || "(no output)");
-        return;
-      }
-      const status = timedOut
-        ? `stopped after ${opts.wait}s`
-        : overflowed
-          ? "output exceeded 16 MiB"
-          : `exit ${code ?? "unknown"}`;
-      reject(new Error(`${out}\n(${status})`.trim()));
-    });
-  });
 
-export const bashIn = (
-  cwd: string,
-  env: NodeJS.ProcessEnv = cleanEnv(),
-) =>
+export const bashWith = (exec: ShellExecutor) =>
   tool(
     {
       name: "bash",
@@ -205,11 +211,14 @@ export const bashIn = (
       },
     },
     async ({ command, timeout_s = 120 }, { signal }) => {
-      const wait = Math.min(86_400, Math.max(1, timeout_s));
-      const out = await runBash(command, { cwd, env, wait, signal });
+      const timeoutSec = Math.min(86_400, Math.max(1, timeout_s));
+      const out = await exec(command, { timeoutSec, signal });
       return [textPart(out)];
     },
   );
+
+export const bashIn = (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()) =>
+  bashWith(localExec(cwd, env));
 
 export const stripForDisc = (
   messages: readonly AnyMessage[],
@@ -319,132 +328,178 @@ export const write = (file: string, messages: readonly AnyMessage[]) => {
   renameSync(tmp, file);
 };
 
-const revert = (
+export const withFooter = (
+  results: readonly ToolResult[],
+  line: string,
+): ToolResult[] => {
+  if (results.length === 0) return [];
+  const last = results.at(-1)!;
+  return [
+    ...results.slice(0, -1),
+    { ...last, content: [...last.content, textPart(`\n${line}`)] },
+  ];
+};
+
+export const appendRevertNotice = (
+  messages: readonly AnyMessage[],
   file: string,
-  before: readonly AnyMessage[],
-  results: ToolResult[],
   err: unknown,
 ): AnyMessage[] => {
-  const last = results.at(-1)!;
-  const note = `\n[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
-  const annotated = [
-    ...results.slice(0, -1),
-    { ...last, content: [...last.content, textPart(note)] },
+  const last = messages.at(-1);
+  if (last?.from !== "tool" || last.content.length === 0) return [...messages];
+  const note = `[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
+  return [
+    ...messages.slice(0, -1),
+    { ...last, content: withFooter(last.content, note) },
   ];
-  const restored: AnyMessage[] = [...before, { from: "tool", content: annotated }];
-  write(file, restored);
-  return restored;
 };
 
-export type RunInput = {
-  model: Provider<AnyMessage, Part>;
-  system: readonly TextPart[];
-  specs: readonly ToolSpec[];
-  answer: Answer;
-  file: string;
-  prompt: string;
-  validate?: Validate;
-  checkBudget?: () => void;
-  signal?: AbortSignal;
-};
-
-export async function run({
-  model,
-  system,
-  specs,
-  answer,
-  file,
-  prompt,
-  validate,
-  checkBudget,
-  signal,
-}: RunInput): Promise<string> {
-  const check = validate
-    ? (messages: readonly AnyMessage[]) =>
-        validate({ system, messages, tools: specs })
-    : undefined;
-
-  let history: readonly AnyMessage[] = [
-    ...read(file, check),
-    user(textPart(prompt)),
-  ];
-  write(file, history);
-
-  let fallback:
-    | { before: readonly AnyMessage[]; results: ToolResult[] }
-    | undefined;
-
-  for (;;) {
-    let reply: readonly AnyMessage[];
+export const withRollback =
+  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
+    model: Takes<R, Out>,
+    onAccept: () => void,
+    onReject: (err: unknown) => readonly AnyMessage[] | undefined,
+  ): Takes<R, Out> =>
+  async function* (request) {
+    let accepted = false;
     try {
-      reply = await collect(
-        model({ system, messages: history, tools: specs, signal }),
-      );
-      fallback = undefined;
-    } catch (err) {
-      if (fallback && isRevertable(err)) {
-        history = revert(file, fallback.before, fallback.results, err);
-        fallback = undefined;
-        continue;
+      for await (const chunk of model(request)) {
+        if (!accepted) {
+          accepted = true;
+          onAccept();
+        }
+        yield chunk;
       }
-      throw err;
-    }
-
-    const tail = reply.at(-1);
-    const paused = tail?.from === "model" && tail.end === "pause";
-    const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      break;
-    }
-
-    checkBudget?.();
-
-    if (paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      continue;
-    }
-
-    const beforeDisk = read(file, check);
-    const beforeLive = history;
-
-    const results: ToolResult[] = [];
-    for (const call of calls) {
-      results.push(
-        (await answer(call, signal)) ??
-          toolFailure(call, new Error(`unknown tool: ${call.name}`)),
-      );
-    }
-
-    try {
-      const edited = read(file, check, true);
-      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
-      const next: AnyMessage[] = [
-        ...(changed ? restoreNative(edited, beforeLive) : beforeLive),
-        ...reply,
-        { from: "tool", content: results },
-      ];
-      if (changed) validateHistory(next, check);
-      fallback = changed
-        ? { before: [...beforeLive, ...reply], results }
-        : undefined;
-      history = next;
-      write(file, history);
     } catch (err) {
-      fallback = undefined;
-      history = revert(file, [...beforeLive, ...reply], results, err);
+      if (accepted) throw err;
+      const recovered = onReject(err);
+      if (!recovered) throw err;
+      yield* model({ ...request, messages: recovered });
     }
-  }
+  };
 
-  const answerTurns = history.slice(
-    history.findLastIndex((m) => m.from !== "model") + 1,
+export const strictSequential = (answer: Answer): Execute =>
+  sequential(async (call, signal) =>
+    (await answer(call, signal)) ??
+    toolFailure(call, new Error(`unknown tool: ${call.name}`)),
   );
-  return answerTurns
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+
+export type FreehandSessionOptions = {
+  file: string;
+  check?: (messages: readonly AnyMessage[]) => void;
+  policy?: (
+    before: readonly AnyMessage[],
+    after: readonly AnyMessage[],
+  ) => void;
+  footer?: () => string;
+};
+
+export type FreehandSession = Session & {
+  accept: () => void;
+  rollback: (err: unknown) => readonly AnyMessage[] | undefined;
+};
+
+export function freehandSession({
+  file,
+  check,
+  policy,
+  footer,
+}: FreehandSessionOptions): FreehandSession {
+  let live: readonly AnyMessage[] = read(file, check);
+  let disk: readonly AnyMessage[] = stripForDisc(live);
+  let fallback: readonly AnyMessage[] | undefined;
+
+  const project = (next: readonly AnyMessage[]) => {
+    live = next;
+    disk = stripForDisc(next);
+    write(file, disk);
+  };
+
+  return {
+    messages: () => live,
+
+    set(next) {
+      fallback = undefined;
+      project(next);
+    },
+
+    commitTurn(reply, results) {
+      const beforeDisk = disk;
+      const beforeLive = live;
+      const committed = footer ? withFooter(results, footer()) : results;
+
+      try {
+        const edited = read(file, check, true);
+        const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
+        if (changed) policy?.(beforeDisk, edited);
+
+        const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
+        const next = attachTurn(base, reply, committed);
+        if (changed) validateHistory(next, check);
+
+        fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
+        project(next);
+      } catch (err) {
+        fallback = undefined;
+        project(
+          appendRevertNotice(
+            attachTurn(beforeLive, reply, committed),
+            file,
+            err,
+          ),
+        );
+      }
+    },
+
+    accept() {
+      fallback = undefined;
+    },
+
+    rollback(err) {
+      if (!fallback) return undefined;
+      const restored = appendRevertNotice(fallback, file, err);
+      fallback = undefined;
+      project(restored);
+      return live;
+    },
+  };
+}
+
+export type FreehandOptions = {
+  model: Provider<AnyMessage, Part>;
+  tools: readonly AnyTool[];
+  file: string;
+  check?: (messages: readonly AnyMessage[]) => void;
+  policy?: FreehandSessionOptions["policy"];
+  meter?: ReturnType<typeof createMeter>;
+  checkBudget?: () => void;
+};
+
+/** Composes Freehand as a standard streaming `Provider` + `FreehandSession`. */
+export function freehandWith({
+  model,
+  tools,
+  file,
+  check,
+  policy,
+  meter,
+  checkBudget,
+}: FreehandOptions) {
+  const session = freehandSession({
+    file,
+    check,
+    policy,
+    footer: meter ? meter.line : undefined,
+  });
+  const counted = meter ? meter.counting(model) : model;
+  const backed = withRollback(
+    counted,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const loop = agentWith(backed, tools, session, strictSequential);
+  const agent = checkBudget ? capped(loop, checkBudget) : loop;
+  return { agent, session };
 }
 
 if (import.meta.main) {
@@ -460,29 +515,34 @@ if (import.meta.main) {
     cache_control: { type: "ephemeral" },
   };
   const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
-  const tools = [meter.wrap(bashIn(cwd))];
+  const tools = [bashIn(cwd)];
   const specs = tools.map((t) => t.spec);
-  const answer = answerWith(tools);
+  const system = freehandSystem(file, cwd);
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
 
-  const output = await run({
-    model: meter.counting((req) =>
+  const { agent, session } = freehandWith({
+    model: (req) =>
       claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
-    ),
-    system: freehandSystem(file, cwd),
-    specs,
-    answer,
+    tools,
     file,
-    prompt,
-    validate: (req) =>
-      params({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+    check: (messages) =>
+      params({
+        system,
+        messages: messages as AnthropicRequest["messages"],
+        tools: specs,
+        settings,
+      }),
+    meter,
     checkBudget: () => {
       const { turn, dollars } = meter.stats();
       if (turn >= 30) throw new Error("maxTurns (30) reached");
       if (dollars >= 5) throw new Error("maxDollars ($5) reached");
     },
   });
+
+  const history = [...(await session.messages()), user(textPart(prompt))];
+  const output = await text(agent({ system, messages: history }));
   console.log(output);
   console.error(`[harness] transcript: ${file}`);
   console.error(meter.line());

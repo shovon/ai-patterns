@@ -1,140 +1,177 @@
-// Chapter 5: Hardened loop with in-flight reply protection, native-state stripping,
-// pause continuation, combined validation, and HTTP 400 fallback rollback.
+// Chapter 5: Hardened `freehandSession` (atomic writes, `stripForDisc`, `restoreNative`,
+// policy checks, single `project()` sync point) paired with a generic `withRollback` decorator.
 
 // #region run
 import {
-  collect,
-  isText,
-  pendingToolCalls,
-  textPart,
   toolFailure,
-  user,
   type AnyMessage,
+  type Output,
   type Part,
   type Provider,
-  type TextPart,
-  type ToolResult,
+  type Takes,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import type { Answer } from "@ai-patterns/agent-loop";
 import {
+  agentWith,
+  attachTurn,
+  sequential,
+  type Answer,
+  type Execute,
+  type Session,
+  type ToolContext,
+} from "@ai-patterns/agent-loop";
+import {
+  appendRevertNotice,
   isRevertable,
   read,
   restoreNative,
-  revert,
+  stripForDisc,
   validateHistory,
+  withFooter,
   write,
-  type Validate,
 } from "./transcript.ts";
 
-export type Step5Input = {
-  model: Provider<AnyMessage, Part>;
-  system: readonly TextPart[];
-  specs: readonly ToolSpec[];
-  answer: Answer;
+/** Pre-stream rejection recovery decorator (e.g., HTTP 400 rollback on a bad model edit). */
+export const withRollback =
+  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
+    model: Takes<R, Out>,
+    onAccept: () => void,
+    onReject: (err: unknown) => readonly AnyMessage[] | undefined,
+  ): Takes<R, Out> =>
+  async function* (request) {
+    let accepted = false;
+    try {
+      for await (const chunk of model(request)) {
+        if (!accepted) {
+          accepted = true;
+          onAccept();
+        }
+        yield chunk;
+      }
+    } catch (err) {
+      if (accepted) throw err;
+      const recovered = onReject(err);
+      if (!recovered) throw err;
+      yield* model({ ...request, messages: recovered });
+    }
+  };
+
+export type FreehandSessionOptions = {
   file: string;
-  prompt: string;
-  validate?: Validate;
-  signal?: AbortSignal;
+  check?: (messages: readonly AnyMessage[]) => void;
+  policy?: (
+    before: readonly AnyMessage[],
+    after: readonly AnyMessage[],
+  ) => void;
+  footer?: () => string;
 };
 
-export async function run({
-  model,
-  system,
-  specs,
-  answer,
+export type FreehandSession = Session & {
+  accept: () => void;
+  rollback: (err: unknown) => readonly AnyMessage[] | undefined;
+};
+
+export function freehandSession({
   file,
-  prompt,
-  validate,
-  signal,
-}: Step5Input): Promise<string> {
-  const check = validate
-    ? (messages: readonly AnyMessage[]) =>
-        validate({ system, messages, tools: specs })
-    : undefined;
+  check,
+  policy,
+  footer,
+}: FreehandSessionOptions): FreehandSession {
+  let live: readonly AnyMessage[] = read(file, check);
+  let disk: readonly AnyMessage[] = stripForDisc(live);
+  let fallback: readonly AnyMessage[] | undefined;
 
-  // Keep unstripped history in memory across unedited turns so signed thinking
-  // blocks survive tool loops and `pause_turn`; adopt disk whenever `file` changes.
-  let history: readonly AnyMessage[] = [
-    ...read(file, check),
-    user(textPart(prompt)),
-  ];
-  write(file, history);
+  // Single sync point: every transition updates memory AND re-projects transcript.json.
+  const project = (next: readonly AnyMessage[]) => {
+    live = next;
+    disk = stripForDisc(next);
+    write(file, disk);
+  };
 
-  let fallback:
-    | { before: readonly AnyMessage[]; results: ToolResult[] }
-    | undefined;
+  return {
+    messages: () => live,
 
-  for (;;) {
-    let reply: readonly AnyMessage[];
-    try {
-      reply = await collect(
-        model({ system, messages: history, tools: specs, signal }),
-      );
+    set(next) {
       fallback = undefined;
-    } catch (err) {
-      if (fallback && isRevertable(err)) {
-        history = revert(file, fallback.before, fallback.results, err, write);
+      project(next);
+    },
+
+    commitTurn(reply, results) {
+      const beforeDisk = disk;
+      const beforeLive = live;
+      // Attach Channel 3 `[harness]` footer to a copy so already-yielded UI results stay pure.
+      const committed = footer ? withFooter(results, footer()) : results;
+
+      try {
+        const edited = read(file, check, true);
+        const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
+        if (changed) policy?.(beforeDisk, edited);
+
+        const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
+        const next = attachTurn(base, reply, committed);
+        if (changed) validateHistory(next, check);
+
+        fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
+        project(next);
+      } catch (err) {
         fallback = undefined;
-        continue;
+        project(
+          appendRevertNotice(
+            attachTurn(beforeLive, reply, committed),
+            file,
+            err,
+          ),
+        );
       }
-      throw err;
-    }
+    },
 
-    const tail = reply.at(-1);
-    const paused = tail?.from === "model" && tail.end === "pause";
-    const calls = pendingToolCalls(reply);
-    if (calls.length === 0 && !paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      break;
-    }
-
-    if (paused) {
-      history = [...history, ...reply];
-      write(file, history);
-      continue;
-    }
-
-    // `transcript.json` holds only completed turns while tools run;
-    // `reply` (the active tool_call turn) stays in memory and is re-attached after.
-    const beforeDisk = read(file, check);
-    const beforeLive = history;
-
-    const results: ToolResult[] = [];
-    for (const call of calls) {
-      results.push(
-        (await answer(call, signal)) ??
-          toolFailure(call, new Error(`unknown tool: ${call.name}`)),
-      );
-    }
-
-    try {
-      const edited = read(file, check, true);
-      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
-      const next: AnyMessage[] = [
-        ...(changed ? restoreNative(edited, beforeLive) : beforeLive),
-        ...reply,
-        { from: "tool", content: results },
-      ];
-      if (changed) validateHistory(next, check);
-      fallback = changed
-        ? { before: [...beforeLive, ...reply], results }
-        : undefined;
-      history = next;
-      write(file, history);
-    } catch (err) {
+    accept() {
       fallback = undefined;
-      history = revert(file, [...beforeLive, ...reply], results, err, write);
-    }
-  }
+    },
 
-  const answerTurns = history.slice(
-    history.findLastIndex((m) => m.from !== "model") + 1,
+    rollback(err) {
+      if (!fallback) return undefined;
+      const restored = appendRevertNotice(fallback, file, err);
+      fallback = undefined;
+      project(restored);
+      return live;
+    },
+  };
+}
+
+export const strictSequential = (answer: Answer): Execute =>
+  sequential(async (call, signal) =>
+    (await answer(call, signal)) ??
+    toolFailure(call, new Error(`unknown tool: ${call.name}`)),
   );
-  return answerTurns
-    .flatMap((m) => (m.from === "model" ? m.content.filter(isText) : []))
-    .map((p) => p.text)
-    .join("");
+
+export type AnyTool = {
+  spec: ToolSpec;
+  run: (input: never, context?: ToolContext) => Promise<Output>;
+};
+
+export type Step5Options = {
+  model: Provider<AnyMessage, Part>;
+  tools: readonly AnyTool[];
+  file: string;
+  check?: (messages: readonly AnyMessage[]) => void;
+  policy?: FreehandSessionOptions["policy"];
+};
+
+export function createHardenedAgent({
+  model,
+  tools,
+  file,
+  check,
+  policy,
+}: Step5Options) {
+  const session = freehandSession({ file, check, policy });
+  const backedModel = withRollback(
+    model,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const agent = agentWith(backedModel, tools, session, strictSequential);
+  return { agent, session };
 }
 // #endregion run

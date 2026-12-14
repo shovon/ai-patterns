@@ -40,98 +40,94 @@ const killProcessGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
   }
 };
 
-const runBash = (
+export type ShellExecutor = (
   command: string,
-  opts: {
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    wait: number;
-    signal?: AbortSignal;
-  },
-): Promise<string> =>
-  new Promise((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    // `detached: true` puts bash in its own process group so timeouts kill child processes too.
-    // For untrusted workloads, isolate via a container or OS sandbox (e.g. `sandbox-exec`).
-    const child = spawn("bash", ["-c", command], {
-      cwd: opts.cwd,
-      env: opts.env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  opts: { timeoutSec: number; signal?: AbortSignal },
+) => Promise<string>;
 
-    let bytes = 0;
-    const chunks: Buffer[] = [];
-    let timedOut = false;
-    let overflowed = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+export const localExec =
+  (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()): ShellExecutor =>
+  (command, { timeoutSec, signal }) =>
+    new Promise((resolveExec, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      // `detached: true` puts bash in its own process group so timeouts kill child processes too.
+      // For untrusted workloads, isolate via a container or OS sandbox (e.g. `sandbox-exec`).
+      const child = spawn("bash", ["-c", command], {
+        cwd,
+        env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
 
-    const terminate = () => {
-      killProcessGroup(child.pid, "SIGTERM");
-      killEscalation ??= setTimeout(
-        () => killProcessGroup(child.pid, "SIGKILL"),
-        1000,
-      );
-      killEscalation.unref();
-    };
+      let bytes = 0;
+      const chunks: Buffer[] = [];
+      let timedOut = false;
+      let overflowed = false;
+      let killEscalation: ReturnType<typeof setTimeout> | undefined;
 
-    const onChunk = (chunk: Buffer) => {
-      if (overflowed) return;
-      bytes += chunk.length;
-      if (bytes > MAX_BUFFER_BYTES) {
-        overflowed = true;
+      const terminate = () => {
+        killProcessGroup(child.pid, "SIGTERM");
+        killEscalation ??= setTimeout(
+          () => killProcessGroup(child.pid, "SIGKILL"),
+          1000,
+        );
+        killEscalation.unref();
+      };
+
+      const onChunk = (chunk: Buffer) => {
+        if (overflowed) return;
+        bytes += chunk.length;
+        if (bytes > MAX_BUFFER_BYTES) {
+          overflowed = true;
+          terminate();
+          return;
+        }
+        chunks.push(chunk);
+      };
+      child.stdout.on("data", onChunk);
+      child.stderr.on("data", onChunk);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
         terminate();
-        return;
-      }
-      chunks.push(chunk);
-    };
-    child.stdout.on("data", onChunk);
-    child.stderr.on("data", onChunk);
+      }, timeoutSec * 1000);
+      const onAbort = () => terminate();
+      signal?.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, opts.wait * 1000);
-    const onAbort = () => terminate();
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (killEscalation) clearTimeout(killEscalation);
+        signal?.removeEventListener("abort", onAbort);
+      };
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
-      opts.signal?.removeEventListener("abort", onAbort);
-    };
-
-    child.on("error", (err) => {
-      cleanup();
-      reject(err);
+      child.on("error", (err) => {
+        cleanup();
+        reject(err);
+      });
+      child.on("close", (code) => {
+        cleanup();
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const out = clipOutput(Buffer.concat(chunks).toString("utf8"));
+        if (code === 0 && !timedOut && !overflowed) {
+          resolveExec(out.trim() || "(no output)");
+          return;
+        }
+        const status = timedOut
+          ? `stopped after ${timeoutSec}s`
+          : overflowed
+            ? "output exceeded 16 MiB"
+            : `exit ${code ?? "unknown"}`;
+        reject(new Error(`${out}\n(${status})`.trim()));
+      });
     });
-    child.on("close", (code) => {
-      cleanup();
-      if (opts.signal?.aborted) {
-        reject(opts.signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      const out = clipOutput(Buffer.concat(chunks).toString("utf8"));
-      if (code === 0 && !timedOut && !overflowed) {
-        resolve(out.trim() || "(no output)");
-        return;
-      }
-      const status = timedOut
-        ? `stopped after ${opts.wait}s`
-        : overflowed
-          ? "output exceeded 16 MiB"
-          : `exit ${code ?? "unknown"}`;
-      reject(new Error(`${out}\n(${status})`.trim()));
-    });
-  });
 
-export const bashIn = (
-  cwd: string,
-  env: NodeJS.ProcessEnv = cleanEnv(),
-) =>
+export const bashWith = (exec: ShellExecutor) =>
   tool(
     {
       name: "bash",
@@ -147,9 +143,12 @@ export const bashIn = (
       },
     },
     async ({ command, timeout_s = 120 }, { signal }) => {
-      const wait = Math.min(86_400, Math.max(1, timeout_s));
-      const out = await runBash(command, { cwd, env, wait, signal });
+      const timeoutSec = Math.min(86_400, Math.max(1, timeout_s));
+      const out = await exec(command, { timeoutSec, signal });
       return [textPart(out)];
     },
   );
+
+export const bashIn = (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()) =>
+  bashWith(localExec(cwd, env));
 // #endregion bash

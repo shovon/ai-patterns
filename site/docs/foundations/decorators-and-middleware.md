@@ -78,7 +78,7 @@ Decorators work best when the underlying contract stays intact. Stop adding wrap
 
 | Symptom | Better Alternative |
 |---|---|
-| Conversation history lives outside memory (for example, a `transcript.json` file that a `bash` tool edits mid-run) | Drop `agentLoop()`, keep `tool()` and `answerWith()`, and write a plain `for (;;)` loop over the external store. |
+| Conversation history lives outside memory (for example, a `transcript.json` file that a `bash` tool edits mid-run) | Swap `agentLoop()` for `agentWith()` backed by a [`Session`](/packages/agent-loop#loopwithmodel-execute-session) (or write a plain `for (;;)` loop if you also need custom turn control). |
 | Tool execution needs custom failure attachments or custom scheduling | Pass a custom `Answer` callback to [`loop()`](/patterns/agent-loop) or copy and modify `loop()` directly. |
 | Three decorators coordinate via hidden shared flags | Replace the trio with one explicit function whose control flow reads top-to-bottom. |
 
@@ -87,4 +87,4 @@ Decorators work best when the underlying contract stays intact. Stop adding wrap
 - [Middleware Around an Agent](/patterns/middleware) — Concrete `askedWith`, `reported`, `guarded`, and `capped` wrappers across all three seams.
 - [Tracing Providers](/patterns/tracing) — Non-invasive lifecycle observation (`asked`, `chunk`, `finished`, `failed`, `left`) with `@ai-patterns/observer`.
 - [Custom Agent Loop](/patterns/agent-loop) — Unpacking `loop()` and `@ai-patterns/agent-loop` primitives when a plain loop is clearer than wrapping `agentLoop()`.
-- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough of dropping `agentLoop()` for a disk-backed `for (;;)` loop while wiring a paired `Provider` + `Tool` resource meter via decorators.
+- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough composing `agentWith()`, a disk-backed `Session`, `withRollback()`, `meter.counting()`, and `capped()`.

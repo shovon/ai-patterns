@@ -30,8 +30,7 @@ export const editableSystem = (file: string): readonly TextPart[] => [
 Rules for editing ${file}:
 - Never redirect directly into ${file} (> ${file}); write to a temp file and mv it into place, or use node/python3 to read then write.
 - Keep the message shape: { from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }.
-- Always remove a "model" message containing tool_call parts together with its following "tool" message (never leave one half behind).
-- Never delete or modify the last message in ${file} (it is the active tool_call turn whose result is about to be appended).`),
+- Always remove a "model" message containing tool_call parts together with its following "tool" message (never leave one half behind).`),
 ];
 // #endregion system-ch4
 
@@ -49,7 +48,7 @@ Rules for editing ${file}:
 - Keep the message shape: { from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }. To inspect an image (such as a screenshot), add a "user" message with { type: "file", mediaType: "image/png", data: "<base64>" }.
 - Always remove a "model" message containing tool_call parts together with its following "tool" message (never leave one half behind).
 
-After each command, a line beginning [harness] reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.`),
+After each turn, a line beginning [harness] reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.`),
 ];
 // #endregion freehand-system
 
@@ -191,21 +190,31 @@ export const isRevertable = (err: unknown): boolean =>
 // #endregion is-http-400
 
 // #region revert
-export const revert = (
-  file: string,
-  before: readonly AnyMessage[],
+/** Returns a copy of `results` with `line` appended onto the last ToolResult. */
+export const withFooter = (
   results: readonly ToolResult[],
-  err: unknown,
-  save: (file: string, messages: readonly AnyMessage[]) => void = writeNaive,
-): AnyMessage[] => {
+  line: string,
+): ToolResult[] => {
+  if (results.length === 0) return [];
   const last = results.at(-1)!;
-  const note = `\n[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
-  const annotated = [
+  return [
     ...results.slice(0, -1),
-    { ...last, content: [...last.content, textPart(note)] },
+    { ...last, content: [...last.content, textPart(`\n${line}`)] },
   ];
-  const restored: AnyMessage[] = [...before, { from: "tool", content: annotated }];
-  save(file, restored);
-  return restored;
+};
+
+/** Appends a `[harness] edit reverted` notice onto the trailing ToolResult. */
+export const appendRevertNotice = (
+  messages: readonly AnyMessage[],
+  file: string,
+  err: unknown,
+): AnyMessage[] => {
+  const last = messages.at(-1);
+  if (last?.from !== "tool" || last.content.length === 0) return [...messages];
+  const note = `[harness] edit to ${file} reverted: ${String((err as Error).message).slice(0, 300)}`;
+  return [
+    ...messages.slice(0, -1),
+    { ...last, content: withFooter(last.content, note) },
+  ];
 };
 // #endregion revert
