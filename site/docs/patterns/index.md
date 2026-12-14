@@ -15,6 +15,7 @@ Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts
 | [Pipelines & Routers](/patterns/pipelines-and-routers) | Chains providers sequentially (pipelines) or selects a target provider per request (routers). |
 | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) | Falls back to a secondary `Provider` on pre-stream errors or `refusal` endings, including across vendors. |
 | [Tracing Providers](/patterns/tracing) | Observes every request, chunk, and stream termination (`finished`, `failed`, or `left`) without altering output. |
+| [OpenTelemetry & Production Observability](/patterns/opentelemetry) | Exports nested `gen_ai.*` OpenTelemetry spans across agents, turns, tools, and sub-agents to Datadog, Grafana Tempo, Honeycomb, Langfuse, and any OTLP backend. |
 | [Freehand Agent Harness](/patterns/freehand/) | Seven-part walkthrough building a disk-backed, model-editable `bash` harness with boundary validation, HTTP `400` rollback, and a paired resource meter. |
 
 Two properties hold across every pattern:

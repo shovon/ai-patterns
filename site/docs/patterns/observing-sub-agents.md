@@ -49,7 +49,7 @@ Wrap each provider layer with the same `traced()` helper to observe arbitrarily 
 The examples above bind a single sink when constructing `lead`. When one long-lived agent instance serves concurrent requests (such as an HTTP server), isolate sinks per request in one of two ways:
 
 - **Construct per request:** Call `leadWith(watched(..., researcher, requestSink))` inside your request handler (providers and `agentLoop()` are lightweight closures with no internal state; see [Deferred Wiring & Capability Passing](/foundations/deferred-wiring)).
-- **Ambient context:** Store the per-request sink or OpenTelemetry span in `AsyncLocalStorage` from `node:async_hooks`—it propagates automatically across `Promise.all()` and nested tool runners without adding fields to `Request` or `Part`.
+- **Ambient context:** Store the per-request sink or OpenTelemetry span in `AsyncLocalStorage` from `node:async_hooks`—it propagates automatically across `Promise.all()` and nested tool runners without adding fields to `Request` or `Part`. See [OpenTelemetry & Production Observability](/patterns/opentelemetry) for a complete, tested OpenTelemetry implementation (`withOtelSpan` + `withOtelTools`).
 
 ## Limitations & Trade-Offs
 

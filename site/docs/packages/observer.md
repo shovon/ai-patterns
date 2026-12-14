@@ -110,7 +110,7 @@ const opus = (request: Omit<AnthropicRequest, "settings">) =>
   });
 ```
 
-For full runnable recipes (structured logs, spans, usage aggregation, and sub-agent observation), see [Tracing Providers](/patterns/tracing) and [Observing Sub-Agents](/patterns/observing-sub-agents).
+For full runnable recipes (structured logs, spans, usage aggregation, and sub-agent observation), see [Tracing Providers](/patterns/tracing) and [Observing Sub-Agents](/patterns/observing-sub-agents). For nested OpenTelemetry `AsyncLocalStorage` span trees exported over OTLP to Datadog, Grafana Tempo, Honeycomb, or Langfuse, see [OpenTelemetry & Production Observability](/patterns/opentelemetry).
 
 ## Public API & Event Shapes
 

@@ -17,6 +17,7 @@
     "@ai-patterns/observer": "file:../packages/observer",
     "@ai-patterns/provider-anthropic": "file:../packages/provider-anthropic",
     "@anthropic-ai/sdk": "1.9.0",
+    "@opentelemetry/api": "^1.10.0",
     "@types/node": "^26.6.6",
     "mermaid": "^12.4.1",
     "typescript": "^7.0.2",

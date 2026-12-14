@@ -14,7 +14,7 @@ npm install @ai-patterns/conversation @ai-patterns/observer
 
 Key properties of `traced()`:
 
-- **Bring your own sink (`see`):** `see` receives plain `Seen<R, Out>` event objects so you can emit structured logs, OpenTelemetry spans, metrics, or files.
+- **Bring your own sink (`see`):** `see` receives plain `Seen<R, Out>` event objects so you can emit structured logs, metrics, files, or standalone spans. For nested OpenTelemetry parent→child span trees across agents, tools, and sub-agents, see [OpenTelemetry & Production Observability](/patterns/opentelemetry).
 - **Guaranteed terminal event:** Every invocation emits one `asked` event followed by zero or more `chunk` events and exactly one terminal event—`finished`, `failed`, or `left` (when the consumer breaks out of `for await` early)—so spans and timers always close.
 - **Transparent errors:** Errors are reported via `{ type: "failed", error }` and immediately rethrown unchanged.
 

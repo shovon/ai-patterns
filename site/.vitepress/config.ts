@@ -134,6 +134,7 @@ export default defineConfig({
           { text: "Pipelines & Routers", link: "/patterns/pipelines-and-routers" },
           { text: "Fallbacks & Multi-Vendor Routing", link: "/patterns/fallbacks" },
           { text: "Tracing Providers", link: "/patterns/tracing" },
+          { text: "OpenTelemetry & Observability", link: "/patterns/opentelemetry" },
           {
             text: "Freehand Agent Harness",
             collapsed: false,
