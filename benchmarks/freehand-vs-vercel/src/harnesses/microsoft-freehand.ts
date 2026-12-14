@@ -59,7 +59,31 @@ export async function runMicrosoftFreehandHarness(
   const sessionHost = container.sessionDirHost;
 
   const { provider, model } = input.model;
-  if (provider !== "anthropic" && provider !== "openai") {
+  const providerConfig =
+    provider === "anthropic"
+      ? {
+          fhProvider: "anthropic",
+          apiBase: "https://api.anthropic.com",
+          apiKeyEnv: "ANTHROPIC_API_KEY",
+          apiKey: process.env.ANTHROPIC_API_KEY,
+        }
+      : provider === "openai"
+        ? {
+            fhProvider: "openai-responses",
+            apiBase: "https://api.openai.com/v1",
+            apiKeyEnv: "OPENAI_API_KEY",
+            apiKey: process.env.OPENAI_API_KEY,
+          }
+        : provider === "gemini"
+          ? {
+              fhProvider: "openai-chat",
+              apiBase: "https://generativelanguage.googleapis.com/v1beta/openai",
+              apiKeyEnv: "GEMINI_API_KEY",
+              apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY,
+            }
+          : undefined;
+
+  if (!providerConfig) {
     return {
       harness: "microsoft-freehand",
       turns: 0,
@@ -72,14 +96,12 @@ export async function runMicrosoftFreehandHarness(
       httpRequests: 0,
       http4xxErrors: 0,
       finalAnswer: "",
-      error: `microsoft/FreeHand does not natively support provider "${provider}" (only anthropic and openai-responses)`,
+      error: `microsoft/FreeHand does not support provider "${provider}"`,
       turnLog: [],
     };
   }
 
-  const isAnthropic = provider === "anthropic";
-  const apiKeyEnv = isAnthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
-  const apiKey = process.env[apiKeyEnv];
+  const { fhProvider, apiBase, apiKeyEnv, apiKey } = providerConfig;
   if (!apiKey) {
     throw new Error(`Missing ${apiKeyEnv} in environment for microsoft-freehand`);
   }
@@ -88,8 +110,8 @@ export async function runMicrosoftFreehandHarness(
   // and our task's maxTurns / maxDollars caps + workdir=/workspace).
   const cfg = {
     model,
-    provider: isAnthropic ? "anthropic" : "openai-responses",
-    api_base: isAnthropic ? "https://api.anthropic.com" : "https://api.openai.com/v1",
+    provider: fhProvider,
+    api_base: apiBase,
     api_key_env: apiKeyEnv,
     auth: "api_key",
     stream: true,

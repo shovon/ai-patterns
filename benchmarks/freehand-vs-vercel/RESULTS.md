@@ -1,12 +1,13 @@
 # `@ai-patterns` vs. Vercel AI SDK vs. Verbatim `microsoft/FreeHand` — Benchmark Results
 
-**Date:** 2026-12-08  
+**Dates:** 2026-12-14 (5-way, 180 cells) & 2026-12-08 (4-way, 96 cells)  
 **Environment:** DigitalOcean `s-4vcpu-8gb` (Ubuntu 24.04 x86_64, Docker `sdk-bench-env:latest` with Xvfb `:99`, openbox, `xdotool`, `scrot`, Chromium, Tk/PIL, Python + `microsoft/FreeHand` `v0.1.3`; no GPU).  
 **Harnesses compared:**
-1. **`ai-patterns`** ([src/harnesses/ai-patterns.ts](src/harnesses/ai-patterns.ts)) — Freehand (`bash` + editable `/session/transcript.json` + `[harness]` meter) built on `@ai-patterns/agent-loop` with a 25-line provider wrapper (`hit`) and zero copy of the loop.
-2. **`vercel-freehand`** ([src/harnesses/vercel-freehand.ts](src/harnesses/vercel-freehand.ts)) — Equivalent Freehand harness built on Vercel AI SDK v7 (`ai@7.1.1`, `generateText` + `prepareStep` + `onStepFinish` + outer retry loop + 3-state `editPhase`).
-3. **`microsoft-freehand`** ([src/harnesses/microsoft-freehand.ts](src/harnesses/microsoft-freehand.ts)) — Verbatim `github.com/microsoft/FreeHand` (`v0.1.3`) Python runtime executed inside the task container via `bash /session/src/run.sh`, metrics parsed from `.state/meta.json` and `log/journal.jsonl`.
-4. **`vercel-idiomatic`** ([src/harnesses/vercel-idiomatic.ts](src/harnesses/vercel-idiomatic.ts)) — Idiomatic Vercel AI SDK (`ToolLoopAgent` + dedicated `bash`, `read_file`, `write_file`, `screenshot`, `desktop_action` tools + `pruneMessages`).
+1. **`ai-patterns-session`** ([src/harnesses/ai-patterns-session.ts](src/harnesses/ai-patterns-session.ts)) — Composition-root Freehand built on `agentWith` + `Session` (`freehandSession`, `parseMessages`, `restoreNative`, `strictSequential`, `withRollback`, `capped`, atomic writes, Channel 2/3 footer separation), matching `site/docs/patterns/freehand/main.ts`.
+2. **`ai-patterns`** ([src/harnesses/ai-patterns.ts](src/harnesses/ai-patterns.ts)) — Original Freehand built on `agentLoop` with a stateful `Provider` override (`hit`) and zero copy of the loop.
+3. **`vercel-freehand`** ([src/harnesses/vercel-freehand.ts](src/harnesses/vercel-freehand.ts)) — Equivalent Freehand harness built on Vercel AI SDK v7 (`ai@7.1.1`, `generateText` + `prepareStep` + `onStepFinish` + outer retry loop + 3-state `editPhase`).
+4. **`microsoft-freehand`** ([src/harnesses/microsoft-freehand.ts](src/harnesses/microsoft-freehand.ts)) — Verbatim `github.com/microsoft/FreeHand` (`v0.1.3`) Python runtime executed inside the task container via `bash /session/src/run.sh` (`anthropic`, `openai-responses`, and `openai-chat` via `generativelanguage.googleapis.com/v1beta/openai` for Gemini), metrics parsed from `.state/meta.json` and `log/journal.jsonl`.
+5. **`vercel-idiomatic`** ([src/harnesses/vercel-idiomatic.ts](src/harnesses/vercel-idiomatic.ts)) — Idiomatic Vercel AI SDK (`ToolLoopAgent` + dedicated `bash`, `read_file`, `write_file`, `screenshot`, `desktop_action` tools + `pruneMessages`).
 
 **Tasks (12 total, automated pass/fail verifiers):**
 - **6 Terminal tasks** ([src/tasks/terminal.ts](src/tasks/terminal.ts)): `term-01-log-forensics`, `term-02-broken-service`, `term-03-csv-etl-pipeline`, `term-04-git-bisect-patch`, `term-05-build-debug-c`, `term-06-config-checksum-audit`
@@ -14,7 +15,47 @@
 
 ---
 
-## 1. Primary 4-Way Same-Machine Benchmark (`reasoning_effort: "high"`, 96 cells)
+## 1. Latest 5-Way Same-Machine Benchmark (2026-12-14, `reasoning_effort: "high"`, 180 cells)
+
+All 180 cells (5 harnesses × 12 tasks × 3 frontier models) ran sequentially on the same DigitalOcean droplet (`sdk-bench-5way`) to verify the new `agentWith` + `Session` composition-root architecture (`ai-patterns-session`) head-to-head against the original `agentLoop` harness (`ai-patterns`), Vercel AI SDK, and verbatim `microsoft/FreeHand`. Full per-task table: [runs/fiveway-high-combined-report.md](runs/fiveway-high-combined-report.md).
+
+### By Model (12 tasks each — 6 terminal + 6 desktop)
+
+| Model | Harness | Score | Terminal (6) | Desktop (6) | Total In (Cache Hit) | Total Out | Total Spend | Avg Turns | Avg Time / Task |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `anthropic/claude-opus-5-5` | **`ai-patterns-session`** | **12/12 (100%)** | 6/6 · $0.462 | 6/6 · $0.350 | 213,548 (71.6%) | 23,900 | **$0.812** | 5.8 | **23.2s** |
+| `anthropic/claude-opus-5-5` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.496 | 6/6 · $0.427 | 254,058 (68.0%) | 24,131 | $0.923 | 5.8 | 26.9s |
+| `anthropic/claude-opus-5-5` | `vercel-freehand` | **12/12 (100%)** | 6/6 · $0.432 | 6/6 · $0.493 | 229,959 (60.2%) | 22,025 | $0.925 | 5.6 | 23.2s |
+| `anthropic/claude-opus-5-5` | `ai-patterns` | **12/12 (100%)** | 6/6 · $0.497 | 6/6 · $0.474 | 264,992 (67.0%) | 24,903 | $0.971 | 6.1 | 24.3s |
+| `anthropic/claude-opus-5-5` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $0.806 | 6/6 · $0.828 | 576,104 (70.2%) | 34,771 | $1.635 | 7.8 | 39.0s |
+| `openai/gpt-6-astra` | `ai-patterns` | **12/12 (100%)** | 6/6 · $1.062 | 6/6 · $0.528 | 117,421 (50.8%) | 16,707 | **$1.590** | 4.8 | 22.2s |
+| `openai/gpt-6-astra` | **`ai-patterns-session`** | **12/12 (100%)** | 6/6 · $1.045 | 6/6 · $0.555 | 123,362 (51.8%) | 16,407 | **$1.600** | 4.9 | **21.4s** |
+| `openai/gpt-6-astra` | `vercel-freehand` | **12/12 (100%)** | 6/6 · $1.079 | 6/6 · $0.588 | 140,161 (53.8%) | 16,227 | $1.667 | 5.3 | 23.1s |
+| `openai/gpt-6-astra` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $1.261 | 6/6 · $0.712 | 174,312 (56.7%) | 19,569 | $1.973 | 5.7 | 27.5s |
+| `openai/gpt-6-astra` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $1.616 | 6/6 · $0.599 | 216,483 (65.5%) | 23,225 | $2.214 | 7.0 | 31.0s |
+| `gemini/gemini-4-carbon` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $0.820 | **6/6** · $0.515 | 602,466 (39.6%) | 58,328 | $1.335 | 9.8 | 89.9s |
+| `gemini/gemini-4-carbon` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.783 | **6/6** · $0.613 | 1,091,065 (55.3%) | 35,962 | $1.396 | 8.6 | 136.8s |
+| `gemini/gemini-4-carbon` | `vercel-freehand` | 10/12 (83%) | 6/6 · $0.634 | 4/6 · $0.262 | 379,675 (42.5%) | 44,228 | $0.895 | 5.9 | 65.6s |
+| `gemini/gemini-4-carbon` | **`ai-patterns-session`** | 9/12* (75%) | **6/6 · $0.495** | 3/6* · $0.199 | 372,356 (56.7%) | 35,053 | $0.694 | 5.3 | 55.5s |
+| `gemini/gemini-4-carbon` | `ai-patterns` | 7/12* (58%) | 6/6 · $0.678 | 1/6* · $0.066 | 343,337 (52.4%) | 39,880 | $0.744 | 4.9 | 59.9s |
+
+### Combined 24-Task Totals (`claude-opus-5-5` + `gpt-6-astra`, 120 cells)
+
+| Harness | Score | Total Spend | vs. `ai-patterns-session` | Total In | Total Out | Avg Time / Task |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **`ai-patterns-session`** | 24/24 (100%) | **$2.412** | baseline | 336,910 | 40,307 | **22.3s** |
+| **`ai-patterns`** | 24/24 (100%) | $2.561 | +6.2% | 382,413 | 41,610 | 23.3s |
+| **`vercel-freehand`** | 24/24 (100%) | $2.592 | +7.5% | 370,120 | 38,252 | 23.2s |
+| **`microsoft-freehand`** | 24/24 (100%) | $2.897 | +20.1% | 428,370 | 43,700 | 27.2s |
+| `vercel-idiomatic` | 24/24 (100%) | $3.849 | +59.6% | 792,587 | 57,996 | 35.0s |
+
+### Key 5-Way Findings
+1. **Zero runtime penalty from the `agentWith` + `Session` composition root:** `ai-patterns-session` finished #1 overall on both spend (`$2.412`) and wall time (`22.3s`) across the 24 Claude + GPT tasks, and #1 on Gemini Terminal (`6/6`, `$0.495`, `70.2s` avg — 22–40% cheaper than every other harness), while adding `parseMessages()`, `restoreNative()`, `strictSequential`, atomic writes, and Channel 2/3 footer separation.
+2. **Gemini Desktop AI Studio `/v1beta/interactions` `prohibited_content` quirk (`*`):** Every failure on `ai-patterns` (5/5) and `ai-patterns-session` (3/3) on Gemini Desktop was a Google AI Studio `code: "prohibited_content"` block on `/v1beta/interactions` (both Turn-1 SSE stream errors and Turn-2 HTTP `400`s when `bash` ran `scrot` + `cat /session/transcript.json` before any edit had occurred, `edits.attempts === 0`). All 12 Gemini Terminal cells on `/v1beta/interactions` had **0 blocks**, and `vercel-*` (`generateContent`) and `microsoft-freehand` (`/v1beta/openai/chat/completions`) had **0 blocks** on desktop. Follow-up local reproduction confirmed that running `@ai-patterns/provider-gemini` against **Vertex AI** (`vertexai: true`) passes the exact same failing desktop Turn-1 + Turn-2 `scrot` + `transcript.json` payload cleanly without tripping `prohibited_content`.
+
+---
+
+## 2. Prior 4-Way Same-Machine Benchmark (2026-12-08, `reasoning_effort: "high"`, 96 cells)
 
 All 96 cells ran sequentially on the same DigitalOcean droplet (`sdk-bench-3way`), with all four harnesses configured to `reasoning_effort: "high"` (Anthropic `thinking: { type: "adaptive" }` + `output_config: { effort: "high" }`, `max_tokens: 32768`; OpenAI `reasoning: { effort: "high" }`, `max_output_tokens: 32768`) and priced identically against Microsoft FreeHand's official `PRICING` table (`claude-opus-5-5`: `$4 / $0.20 / $5 / $20`; `gpt-6-astra`: `$10 / $1.00 / $12.50 / $50` per 1M tokens). Full per-task table: [runs/fourway-high-combined-report.md](runs/fourway-high-combined-report.md).
 
@@ -42,7 +83,7 @@ All 96 cells ran sequentially on the same DigitalOcean droplet (`sdk-bench-3way`
 
 ---
 
-## 2. Forensic Audit & Caveats (Read Before Interpreting the Deltas)
+## 3. Forensic Audit & Caveats (Read Before Interpreting the Deltas)
 
 Token and cost accounting were cross-checked directly against the raw wire payloads and Microsoft FreeHand's `.state/meta.json` (matching `cost_usd` to `$0.000001` across all 24 runs). There is no accounting bug — **and** the raw numbers should not be over-interpreted as "`@ai-patterns` beats Vercel or Microsoft on spend." Wire-level inspection explains every delta:
 
@@ -67,7 +108,7 @@ Token and cost accounting were cross-checked directly against the raw wire paylo
 
 ---
 
-## 3. Earlier 3-Way Runs, Gemini, Smoke Test, and Transcript-Hygiene Lessons (Issue #92)
+## 4. Earlier 3-Way Runs, Gemini, Smoke Test, and Transcript-Hygiene Lessons (Issue #92)
 
 Before aligning all four harnesses to `effort: "high"` and fixing the `term-04-git-bisect-patch` `.gitignore` (`__pycache__/`) verifier bug, an earlier 3-way run (`ai-patterns`, `vercel-freehand`, `vercel-idiomatic`) covered `claude-opus-5-5`, `gpt-6-astra`, `gemini-4-carbon`, and `gpt-5.4-mini`:
 
@@ -93,8 +134,12 @@ Three concrete lessons directly relevant to issue #92:
 
 ---
 
-## 4. Archived Run Artifacts (`runs/`)
+## 5. Archived Run Artifacts (`runs/`)
 
+- `runs/fiveway-high-combined-report.md` — Combined 180-cell 5-way `effort: "high"` report (`claude-opus-5-5` + `gpt-6-astra` + `gemini-4-carbon`)
+- `runs/fiveway-high-claude-opus-5-5/` — 60-cell 5-way `effort: "high"` Claude Opus 5.5 run (`report.md`, `summary.json`)
+- `runs/fiveway-high-gpt-6-astra/` — 60-cell 5-way `effort: "high"` GPT-6-astra run (`report.md`, `summary.json`)
+- `runs/fiveway-high-gemini-4-carbon/` — 60-cell 5-way `effort: "high"` Gemini 4 Carbon run (`report.md`, `summary.json`)
 - `runs/fourway-high-combined-report.md` — Combined 96-cell 4-way `effort: "high"` report (`claude-opus-5-5` + `gpt-6-astra`)
 - `runs/fourway-high-claude-opus-5-5/` — 48-cell 4-way `effort: "high"` Claude Opus 5.5 run (`report.md`, `summary.json`)
 - `runs/fourway-high-gpt-6-astra/` — 48-cell 4-way `effort: "high"` GPT-6-astra run (`report.md`, `summary.json`)

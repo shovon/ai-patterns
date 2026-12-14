@@ -2,7 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type ProviderId = "anthropic" | "openai" | "gemini";
-export type HarnessId = "ai-patterns" | "vercel-freehand" | "vercel-idiomatic" | "microsoft-freehand";
+export type HarnessId =
+  | "ai-patterns"
+  | "ai-patterns-session"
+  | "vercel-freehand"
+  | "vercel-idiomatic"
+  | "microsoft-freehand";
 
 export interface ModelPrice {
   /** USD per 1M uncached input tokens. */

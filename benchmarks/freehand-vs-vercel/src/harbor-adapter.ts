@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { loadDotEnv, resolveModel, type HarnessId, type ProviderId } from "./config.ts";
 import { LocalCommandExecutor } from "./container.ts";
 import { runAiPatternsHarness } from "./harnesses/ai-patterns.ts";
+import { runAiPatternsSessionHarness } from "./harnesses/ai-patterns-session.ts";
 import { runVercelFreehandHarness } from "./harnesses/vercel-freehand.ts";
 import { runVercelIdiomaticHarness } from "./harnesses/vercel-idiomatic.ts";
 
@@ -61,9 +62,11 @@ async function main() {
   const out =
     harness === "ai-patterns"
       ? await runAiPatternsHarness(input)
-      : harness === "vercel-freehand"
-        ? await runVercelFreehandHarness(input)
-        : await runVercelIdiomaticHarness(input);
+      : harness === "ai-patterns-session"
+        ? await runAiPatternsSessionHarness(input)
+        : harness === "vercel-freehand"
+          ? await runVercelFreehandHarness(input)
+          : await runVercelIdiomaticHarness(input);
 
   writeFileSync(join(sessionDir, "harbor-metrics.json"), JSON.stringify(out, null, 2));
   console.log(out.finalAnswer);

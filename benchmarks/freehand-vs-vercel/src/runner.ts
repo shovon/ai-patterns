@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { loadDotEnv, resolveModel, type HarnessId, type ProviderId } from "./config.ts";
 import { DockerTaskContainer } from "./container.ts";
 import { runAiPatternsHarness } from "./harnesses/ai-patterns.ts";
+import { runAiPatternsSessionHarness } from "./harnesses/ai-patterns-session.ts";
 import { runMicrosoftFreehandHarness } from "./harnesses/microsoft-freehand.ts";
 import { runVercelFreehandHarness } from "./harnesses/vercel-freehand.ts";
 import { runVercelIdiomaticHarness } from "./harnesses/vercel-idiomatic.ts";
@@ -75,6 +76,8 @@ async function runHarness(harness: HarnessId, input: HarnessRunInput): Promise<H
   switch (harness) {
     case "ai-patterns":
       return runAiPatternsHarness(input);
+    case "ai-patterns-session":
+      return runAiPatternsSessionHarness(input);
     case "vercel-freehand":
       return runVercelFreehandHarness(input);
     case "vercel-idiomatic":
