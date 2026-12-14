@@ -32,24 +32,35 @@ Notice two deliberate choices:
 Guard the live CLI entrypoint behind `if (import.meta.main)` so importing helpers in a test file never triggers a live API call:
 
 ```ts
-// main.ts (wiring `bashSimpleIn` and `createAgent`)
+// main.ts (wiring `bashSimpleIn` and `agentWith`)
 import Anthropic from "@anthropic-ai/sdk";
-import { text, textPart, user } from "@ai-patterns/conversation";
+import {
+  text,
+  textPart,
+  user,
+  type AnyMessage,
+  type Part,
+  type Provider,
+} from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
 import {
   anthropic,
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
 import { bashSimpleIn } from "./bash.ts";
-import { createAgent, memorySession } from "./step-2.ts";
+import { memorySession, strictSequential } from "./step-2.ts";
 
 if (import.meta.main) {
   const claude = anthropic(new Anthropic());
   const settings = { model: "claude-opus-5-5", max_tokens: 1024 };
+  const model: Provider<AnyMessage, Part> = (req) =>
+    claude({ ...(req as Omit<AnthropicRequest, "settings">), settings });
   const session = memorySession();
-  const agent = createAgent(
-    (req) => claude({ ...(req as Omit<AnthropicRequest, "settings">), settings }),
+  const agent = agentWith(
+    model,
     [bashSimpleIn(process.cwd())],
     session,
+    strictSequential,
   );
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
@@ -66,7 +77,7 @@ if (import.meta.main) {
 
 ## Sanity Check Without API Spend
 
-Verify that `bashSimpleIn` and `createAgent()` execute a real shell command and feed its output back to the model using [`standIn()`](/patterns/#test-stand-ins-standin):
+Verify that `bashSimpleIn` and `agentWith()` execute a real shell command and feed its output back to the model using [`standIn()`](/patterns/#test-stand-ins-standin):
 
 <<< ./freehand.test.ts#test-ch2
 

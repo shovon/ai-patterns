@@ -28,6 +28,7 @@ import {
   type ReasoningPart,
   type ToolResult,
 } from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
 import { bashSimpleIn } from "./bash-simple.ts";
@@ -51,15 +52,16 @@ import {
   stripForDisc,
   write,
 } from "./transcript.ts";
-import { createAgent, memorySession } from "./step-2.ts";
+import { memorySession, strictSequential } from "./step-2.ts";
 import { naiveDiskSession } from "./step-3.ts";
 import { validatedDiskSession } from "./step-4.ts";
-import { createHardenedAgent } from "./step-5.ts";
-import { freehandWith } from "./step-6.ts";
+import { freehandSession, withRollback } from "./step-5.ts";
 import {
   bashIn as mainBashIn,
+  freehandSession as mainFreehandSession,
   freehandSystem as mainSystem,
-  freehandWith as mainFreehandWith,
+  strictSequential as mainStrictSequential,
+  withRollback as mainWithRollback,
 } from "./main.ts";
 
 const withTempDir = async (fn: (dir: string) => Promise<void>) => {
@@ -81,7 +83,7 @@ const checkStep2 = async (dir: string) => {
   });
 
   const session = memorySession();
-  const agent = createAgent(fakeModel, [bashSimpleIn(dir)], session);
+  const agent = agentWith(fakeModel, [bashSimpleIn(dir)], session, strictSequential);
   const output = await text(
     agent({
       system: [textPart("Answer concisely.")],
@@ -124,7 +126,7 @@ test("Chapter 3: naiveDiskSession supports happy-path self-editing with zero loo
     });
 
     const session = naiveDiskSession(file);
-    const agent = createAgent(fakeModel, [bashSimpleIn(dir)], session);
+    const agent = agentWith(fakeModel, [bashSimpleIn(dir)], session, strictSequential);
     const output = await text(
       agent({
         system: [textPart("Answer concisely.")],
@@ -227,7 +229,7 @@ const checkCorruptRevert = async (dir: string) => {
   });
 
   const session = validatedDiskSession(file);
-  const agent = createAgent(fakeModel, [bashSimpleIn(dir)], session);
+  const agent = agentWith(fakeModel, [bashSimpleIn(dir)], session, strictSequential);
   const output = await text(
     agent({
       system: editableSystem(file),
@@ -254,7 +256,7 @@ test("Chapter 4: corrupt JSON and deleted transcript revert cleanly", async () =
     });
 
     const session = validatedDiskSession(file);
-    const agent = createAgent(fakeModel, [bashSimpleIn(dir)], session);
+    const agent = agentWith(fakeModel, [bashSimpleIn(dir)], session, strictSequential);
     const output = await text(
       agent({
         system: editableSystem(file),
@@ -286,11 +288,13 @@ test("Chapter 5: in-flight reply protection lets bash append a user message clea
       return [textPart(`Order: ${roles}`)];
     });
 
-    const { agent, session } = createHardenedAgent({
-      model: fakeModel,
-      tools: [bashSimpleIn(dir)],
-      file,
-    });
+    const session = freehandSession({ file });
+    const backed = withRollback(
+      fakeModel,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -371,11 +375,13 @@ const checkHttp400Rollback = async (dir: string) => {
     yield { type: "end", reason: "stop" } satisfies End;
   };
 
-  const { agent, session } = createHardenedAgent({
-    model: flakyModel,
-    tools: [bashSimpleIn(dir)],
-    file,
-  });
+  const session = freehandSession({ file });
+  const backed = withRollback(
+    flakyModel,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
 
   const output = await text(
     agent({
@@ -417,9 +423,7 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
       return [textPart(outputs[0]!)];
     });
 
-    const { agent, session } = createHardenedAgent({
-      model: fakeModel,
-      tools: [bashSimpleIn(dir)],
+    const session = freehandSession({
       file,
       policy: (before, after) => {
         if (JSON.stringify(before[0]) !== JSON.stringify(after[0])) {
@@ -427,6 +431,12 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
         }
       },
     });
+    const backed = withRollback(
+      fakeModel,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -455,11 +465,13 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
       yield { type: "end", reason: "stop" } satisfies End;
     };
 
-    const { agent, session } = createHardenedAgent({
-      model: pausingModel,
-      tools: [bashSimpleIn(dir)],
-      file,
-    });
+    const session = freehandSession({ file });
+    const backed = withRollback(
+      pausingModel,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -535,12 +547,14 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
       } satisfies End;
     };
 
-    const { agent, session } = freehandWith({
-      model: fakeModel,
-      tools: [bashIn(dir)],
-      file,
-      meter,
-    });
+    const session = freehandSession({ file, footer: meter.line });
+    const counted = meter.counting(fakeModel);
+    const backed = withRollback(
+      counted,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const agent = agentWith(backed, [bashIn(dir)], session, strictSequential);
 
     const streamedResults: ToolResult[] = [];
     let finalText = "";
@@ -583,14 +597,16 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
       } satisfies End;
     };
 
-    const { agent, session } = freehandWith({
-      model: loopingModel,
-      tools: [bashIn(dir)],
-      file,
-      meter,
-      checkBudget: () => {
-        if (meter.stats().turn >= 1) throw new Error("maxTurns (1) reached");
-      },
+    const session = freehandSession({ file, footer: meter.line });
+    const counted = meter.counting(loopingModel);
+    const backed = withRollback(
+      counted,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const loop = agentWith(backed, [bashIn(dir)], session, strictSequential);
+    const agent = capped(loop, () => {
+      if (meter.stats().turn >= 1) throw new Error("maxTurns (1) reached");
     });
 
     await assert.rejects(
@@ -673,9 +689,7 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
       } satisfies End;
     };
 
-    const { agent, session } = mainFreehandWith({
-      model: fakeModel,
-      tools,
+    const session = mainFreehandSession({
       file,
       check: (messages) =>
         params({
@@ -684,8 +698,15 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
           tools: specs,
           settings,
         }),
-      meter,
+      footer: meter.line,
     });
+    const counted = meter.counting(fakeModel);
+    const backed = mainWithRollback(
+      counted,
+      session.accept,
+      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    );
+    const agent = agentWith(backed, tools, session, mainStrictSequential);
 
     const output = await text(
       agent({
@@ -733,17 +754,33 @@ test("Chapter 5 & 7: mid-loop compaction preserves native blocks across tool tur
   const restored = restoreNative(edited, live);
   assert.deepEqual(restored[1]!.content[0], thinking1);
 
-  // End-to-end check on both step-5 (`createHardenedAgent`) and standalone `main.ts` (`freehandWith`)
+  // End-to-end check on both step-5 and standalone `main.ts` composition pipelines
   const runners = [
     {
       label: "step-5",
-      make: (model: Provider<AnyMessage, Part>, dir: string, file: string) =>
-        createHardenedAgent({ model, tools: [bashSimpleIn(dir)], file }),
+      make: (model: Provider<AnyMessage, Part>, dir: string, file: string) => {
+        const session = freehandSession({ file });
+        const backed = withRollback(
+          model,
+          session.accept,
+          (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+        );
+        const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+        return { agent, session };
+      },
     },
     {
       label: "main",
-      make: (model: Provider<AnyMessage, Part>, dir: string, file: string) =>
-        mainFreehandWith({ model, tools: [mainBashIn(dir)], file }),
+      make: (model: Provider<AnyMessage, Part>, dir: string, file: string) => {
+        const session = mainFreehandSession({ file });
+        const backed = mainWithRollback(
+          model,
+          session.accept,
+          (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+        );
+        const agent = agentWith(backed, [mainBashIn(dir)], session, mainStrictSequential);
+        return { agent, session };
+      },
     },
   ];
 
@@ -947,7 +984,7 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
     "step-5.ts": extractRegion("step-5.ts", "run"),
   });
 
-  // Chapter 6: meter + standalone bash + full transcript + step-5 + step-6
+  // Chapter 6: meter + standalone bash + full transcript + step-5 + composition root in meter-and-budgets.md
   await typecheckStage("Chapter 6", {
     "meter.ts": extractRegion("meter.ts", "meter"),
     "bash.ts": extractRegion("bash.ts", "bash"),
@@ -963,7 +1000,7 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),
     "step-5.ts": extractRegion("step-5.ts", "run"),
-    "step-6.ts": extractRegion("step-6.ts", "run"),
+    "main.ts": extractFirstTsFence("meter-and-budgets.md", "import.meta.main"),
   });
 
   // Chapter 7: standalone copy-pasteable meter.ts + main.ts only

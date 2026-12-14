@@ -40,13 +40,86 @@ Document the `file` part format for injecting images/screenshots into `transcrip
 
 <<< ./transcript.ts#freehand-system
 
-## Composing the Full Freehand Provider (`step-6.ts`)
+## Wiring the Composition Root (`main.ts`)
 
-Wire `freehandSession`, `meter.counting`, `withRollback`, `agentWith`, and `capped` into a single `freehandWith()` factory returning `{ agent, session }`—where `agent` is a standard streaming `Provider`:
+No wrapper factory or options bag is needed—compose `freehandSession`, `meter.counting`, `withRollback`, `agentWith`, and `capped` directly in five lines at the entry point:
 
-<<< ./step-6.ts#run
+```ts
+// main.ts (composition root)
+import { resolve } from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  text,
+  textPart,
+  user,
+  type AnyMessage,
+  type Part,
+  type Provider,
+} from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
+import {
+  anthropic,
+  params,
+  type AnthropicRequest,
+  type AnthropicSettings,
+} from "@ai-patterns/provider-anthropic";
+import { bashIn } from "./bash.ts";
+import { capped, createMeter } from "./meter.ts";
+import { freehandSystem, isRevertable } from "./transcript.ts";
+import { freehandSession, strictSequential, withRollback } from "./step-5.ts";
 
-Notice the decorator stacking order: `meter.counting` sits inside `withRollback` (so rejected HTTP `400` calls are not double-counted), `withRollback` sits inside `agentWith` (so retries stay transparent to the loop), and `capped` sits outside `agentWith` (counting cumulative spend across all turns).
+if (import.meta.main) {
+  const cwd = process.cwd();
+  const file = resolve("./session/transcript.json");
+  const claude = anthropic(new Anthropic());
+  const settings: AnthropicSettings = {
+    model: "claude-opus-5-5",
+    max_tokens: 64000,
+    cache_control: { type: "ephemeral" },
+  };
+  const model: Provider<AnyMessage, Part> = (req) =>
+    claude({ ...(req as Omit<AnthropicRequest, "settings">), settings });
+  const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+  const tools = [bashIn(cwd)];
+  const specs = tools.map((t) => t.spec);
+  const system = freehandSystem(file, cwd);
+  const check = (messages: readonly AnyMessage[]) =>
+    params({
+      system,
+      messages: messages as AnthropicRequest["messages"],
+      tools: specs,
+      settings,
+    });
+  const checkBudget = () => {
+    const { turn, dollars } = meter.stats();
+    if (turn >= 30) throw new Error("maxTurns (30) reached");
+    if (dollars >= 5) throw new Error("maxDollars ($5) reached");
+  };
+
+  const session = freehandSession({ file, check, footer: meter.line });
+  const counted = meter.counting(model);
+  const backed = withRollback(
+    counted,
+    session.accept,
+    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  );
+  const loop = agentWith(backed, tools, session, strictSequential);
+  const agent = capped(loop, checkBudget);
+
+  const prompt =
+    process.argv.slice(2).join(" ") || "What Node version is installed here?";
+  const output = await text(
+    agent({
+      system,
+      messages: [...(await session.messages()), user(textPart(prompt))],
+    }),
+  );
+  console.log(output);
+  console.error(meter.line());
+}
+```
+
+Notice the decorator stacking order: `meter.counting` sits inside `withRollback` (so rejected HTTP `400` calls are not double-counted), `withRollback` sits inside `agentWith` (so retries stay transparent to the loop), and `capped` sits outside `agentWith` (counting cumulative spend across all turns). Because every layer speaks the same `Provider` interface, adding `traced()` or `fallback()`—or dropping `capped()`—is adding or deleting one line at the root rather than waiting for a new option on a wrapper object.
 
 ## Sanity Check: Pure Pricing Math
 
