@@ -22,7 +22,7 @@ Every chapter starts from the previous working program, hits one concrete limita
 | [3. Disk-Backed History](/patterns/freehand/disk-history) | Swapping in a disk-backed `Session` with zero loop changes | `readNaive()`, `writeNaive()`, `naiveDiskSession()`, self-editing for free |
 | [4. Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing) | Surviving malformed model edits locally | `parseMessages()`, `parseHistory()`, `validateHistory()`, `validatedDiskSession()` |
 | [5. Hardening the Transcript](/patterns/freehand/hardening) | Transcript invariants, native state & HTTP `400` rollback | `stripForDisc()`, `restoreNative()`, atomic `write()`, `freehandSession()`, `withRollback()` |
-| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `capped()`, `bashWith()`, `localExec()`, `clipOutput()`, `cleanEnv()`, `freehandWith()` |
+| [6. Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) | Live telemetry, safety limits, and spend caps | `meter.ts`, `capped()`, `bashWith()`, `localExec()`, `clipOutput()`, `cleanEnv()` |
 | [7. Complete Code, Deployment & Next Steps](/patterns/freehand/complete-and-deploy) | Full streaming `Provider`, provider swapping, containers, and benchmarks | Copy-pasteable `main.ts` + `meter.ts`, OpenAI/Gemini/Ollama swap, microVM isolation, benchmark link |
 
 ## Project Setup

@@ -18,7 +18,7 @@ Because `@ai-patterns/conversation` represents every message and part as plain J
 
 ## Disk-Backed Session (`naiveDiskSession`)
 
-Implement `Session` directly over `readNaive(file)` and `writeNaive(file, ...)`. There is no in-memory copy of history and no loop rewrite—pass `naiveDiskSession(file)` straight into Chapter 2's `createAgent()` (or `agentWith()`):
+Implement `Session` directly over `readNaive(file)` and `writeNaive(file, ...)`. There is no in-memory copy of history and no loop rewrite—pass `naiveDiskSession(file)` straight into `agentWith()`:
 
 <<< ./step-3.ts#run
 

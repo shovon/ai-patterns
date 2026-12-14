@@ -1,28 +1,14 @@
-// Chapter 2: In-memory session-backed agent using `agentWith()` and `sequential`.
+// Chapter 2: In-memory `Session` and strict sequential `dispatch` for `agentWith()`.
 
 // #region run
+import { toolFailure, type AnyMessage } from "@ai-patterns/conversation";
 import {
-  toolFailure,
-  type AnyMessage,
-  type Output,
-  type Part,
-  type Provider,
-  type ToolSpec,
-} from "@ai-patterns/conversation";
-import {
-  agentWith,
   attachTurn,
   sequential,
   type Answer,
   type Execute,
   type Session,
-  type ToolContext,
 } from "@ai-patterns/agent-loop";
-
-type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
-};
 
 /** In-memory `Session` backed by a plain `AnyMessage[]` reference. */
 export const memorySession = (initial: readonly AnyMessage[] = []): Session => {
@@ -44,11 +30,4 @@ export const strictSequential = (answer: Answer): Execute =>
     (await answer(call, signal)) ??
     toolFailure(call, new Error(`unknown tool: ${call.name}`)),
   );
-
-export const createAgent = (
-  model: Provider<AnyMessage, Part>,
-  tools: readonly AnyTool[],
-  session: Session = memorySession(),
-): Provider<AnyMessage, Part> =>
-  agentWith(model, tools, session, strictSequential);
 // #endregion run
