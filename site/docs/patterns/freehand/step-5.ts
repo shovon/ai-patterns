@@ -3,8 +3,12 @@
 
 // #region run
 import {
+  isEnd,
+  isText,
+  isToolCall,
   toolFailure,
   type AnyMessage,
+  type End,
   type Part,
   type Takes,
 } from "@ai-patterns/conversation";
@@ -24,6 +28,47 @@ import {
   withFooter,
   write,
 } from "./transcript.ts";
+
+/** Retries empty model replies (no text or tool calls) without committing empty turns. */
+export const retryEmpty =
+  <R, Out extends Part>(
+    model: Takes<R, Out>,
+    maxRetries = 2,
+  ): Takes<R, Out> =>
+  async function* (request) {
+    for (let attempt = 0; ; attempt++) {
+      const buffered: (Out | End)[] = [];
+      let hasContent = false;
+      let keepEmpty = false;
+      for await (const chunk of model(request)) {
+        if (
+          (isText(chunk) && chunk.text.trim() !== "") ||
+          isToolCall(chunk)
+        ) {
+          hasContent = true;
+        }
+        if (
+          isEnd(chunk) &&
+          (chunk.reason === "pause" || chunk.reason === "length")
+        ) {
+          keepEmpty = true;
+        }
+        if (hasContent) {
+          if (buffered.length > 0) {
+            yield* buffered;
+            buffered.length = 0;
+          }
+          yield chunk;
+        } else {
+          buffered.push(chunk);
+        }
+      }
+      if (hasContent || keepEmpty || attempt >= maxRetries) {
+        yield* buffered;
+        return;
+      }
+    }
+  };
 
 /** Pre-stream rejection recovery decorator (e.g., HTTP 400 rollback on a bad model edit). */
 export const withRollback =

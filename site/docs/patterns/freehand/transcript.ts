@@ -138,9 +138,16 @@ export const restoreNative = (
   edited: readonly AnyMessage[],
   live: readonly AnyMessage[],
 ): readonly AnyMessage[] => {
-  const byCall = new Map<string, AnyMessage>();
+  const byCall = new Map<string, Extract<AnyMessage, { from: "model" }>>();
   for (const m of live) {
-    if (m.from !== "model" || !m.content.some(isNative)) continue;
+    if (
+      m.from !== "model" ||
+      !m.content.some(
+        (p) => isNative(p) || (isToolCall(p) && p.details !== undefined),
+      )
+    ) {
+      continue;
+    }
     const key = callKey(m);
     if (key) byCall.set(key, m);
   }
@@ -153,17 +160,26 @@ export const restoreNative = (
       break;
     }
   }
-  return edited.map((m, i) => {
-    if (i <= lastUser || m.from !== "model" || m.content.some(isNative)) {
-      return m;
-    }
+  return edited.map((m, i): AnyMessage => {
+    if (i <= lastUser || m.from !== "model") return m;
     const orig = byCall.get(callKey(m));
     if (!orig) return m;
     if (JSON.stringify(stripForDisc([orig])) === JSON.stringify([m])) {
       return orig;
     }
-    const natives = orig.content.filter(isNative);
-    return { ...m, content: [...natives, ...m.content] };
+    const natives = m.content.some(isNative) ? [] : orig.content.filter(isNative);
+    const detailsByCallId = new Map(
+      orig.content
+        .filter(isToolCall)
+        .filter((c) => c.details !== undefined)
+        .map((c) => [c.id, c.details]),
+    );
+    const content = m.content.map((p): Part => {
+      if (!isToolCall(p) || p.details !== undefined) return p;
+      const details = detailsByCallId.get(p.id);
+      return details !== undefined ? { ...p, details } : p;
+    });
+    return { ...m, content: [...natives, ...content] };
   });
 };
 // #endregion restore-native
@@ -175,18 +191,21 @@ export const isHttp400 = (err: unknown): boolean => {
     statusCode?: number;
     message?: string;
   } | null;
+  const msg = String(e?.message ?? "");
+  if (/prohibited.?content/i.test(msg)) return false;
   if (e?.status === 400 || e?.statusCode === 400) return true;
-  return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(
-    String(e?.message ?? ""),
-  );
+  return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg);
 };
 
-export const isRevertable = (err: unknown): boolean =>
-  isHttp400(err) ||
-  err instanceof TypeError ||
-  /^(anthropic|openai|gemini):/i.test(
-    String((err as { message?: string } | null)?.message ?? ""),
+export const isRevertable = (err: unknown): boolean => {
+  const msg = String((err as { message?: string } | null)?.message ?? "");
+  if (/prohibited.?content/i.test(msg)) return false;
+  return (
+    isHttp400(err) ||
+    err instanceof TypeError ||
+    /^(anthropic|openai|gemini):/i.test(msg)
   );
+};
 // #endregion is-http-400
 
 // #region revert

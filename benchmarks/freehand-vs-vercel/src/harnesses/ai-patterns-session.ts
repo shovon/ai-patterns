@@ -158,6 +158,46 @@ const isRevertable = (err: unknown): boolean => {
   );
 };
 
+const retryEmpty =
+  <R, Out extends Part>(
+    model: Takes<R, Out>,
+    maxRetries = 2,
+  ): Takes<R, Out> =>
+  async function* (request) {
+    for (let attempt = 0; ; attempt++) {
+      const buffered: (Out | End)[] = [];
+      let hasContent = false;
+      let keepEmpty = false;
+      for await (const chunk of model(request)) {
+        if (
+          (isText(chunk) && chunk.text.trim() !== "") ||
+          isToolCall(chunk)
+        ) {
+          hasContent = true;
+        }
+        if (
+          isEnd(chunk) &&
+          (chunk.reason === "pause" || chunk.reason === "length")
+        ) {
+          keepEmpty = true;
+        }
+        if (hasContent) {
+          if (buffered.length > 0) {
+            yield* buffered;
+            buffered.length = 0;
+          }
+          yield chunk;
+        } else {
+          buffered.push(chunk);
+        }
+      }
+      if (hasContent || keepEmpty || attempt >= maxRetries) {
+        yield* buffered;
+        return;
+      }
+    }
+  };
+
 const withRollback =
   <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
     model: Takes<R, Out>,
@@ -458,11 +498,12 @@ export async function runAiPatternsSessionHarness(input: HarnessRunInput): Promi
     if (dollars >= input.maxDollars) throw new Error(`maxDollars ($${input.maxDollars}) reached`);
   };
 
-  // 5-line composition root matching the Freehand tutorial (main.ts)
+  // Composition root matching the Freehand tutorial (main.ts)
   const model = makeBoundProvider(input, wire.fetch);
   const session = freehandSession({ file: transcriptHost, transcriptAgent, footer: meterLine, edits });
   const counted = counting(model);
-  const backed = withRollback(counted, session.accept, (err) => {
+  const retried = retryEmpty(counted);
+  const backed = withRollback(retried, session.accept, (err) => {
     if (!isRevertable(err)) return undefined;
     const recovered = session.rollback(err);
     if (!recovered) return undefined;

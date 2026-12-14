@@ -79,6 +79,7 @@ import {
   freehandSession,
   freehandSystem,
   isRevertable,
+  retryEmpty,
   strictSequential,
   withRollback,
   type Validate,
@@ -110,6 +111,11 @@ const makeTarget = (vendor: string): Target => {
   }
 
   if (vendor === "gemini") {
+    // Use Vertex AI (`vertexai: true`) with `@ai-patterns/provider-gemini`, or
+    // route AI Studio keys through `@ai-patterns/provider-chat-completions`
+    // (`https://generativelanguage.googleapis.com/v1beta/openai/` with
+    // `stream_options: { include_usage: true }`) to avoid AI Studio's strict
+    // `/v1beta/interactions` `prohibited_content` filter on desktop tasks.
     const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
     const flash = gemini(client);
     const settings: GeminiSettings = {
@@ -184,8 +190,9 @@ if (import.meta.main) {
 
   const session = freehandSession({ file, check, footer: meter.line });
   const counted = meter.counting(target.model);
+  const retried = retryEmpty(counted);
   const backed = withRollback(
-    counted,
+    retried,
     session.accept,
     (err) => (isRevertable(err) ? session.rollback(err) : undefined),
   );

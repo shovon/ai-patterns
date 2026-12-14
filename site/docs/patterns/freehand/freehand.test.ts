@@ -55,7 +55,7 @@ import {
 import { memorySession, strictSequential } from "./step-2.ts";
 import { naiveDiskSession } from "./step-3.ts";
 import { validatedDiskSession } from "./step-4.ts";
-import { freehandSession, withRollback } from "./step-5.ts";
+import { freehandSession, retryEmpty, withRollback } from "./step-5.ts";
 import {
   bashIn as mainBashIn,
   freehandSession as mainFreehandSession,
@@ -402,9 +402,85 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
   assert.equal(isHttp400({ statusCode: 400 }), true);
   assert.equal(isHttp400(new Error("INVALID_ARGUMENT: bad part")), true);
   assert.equal(isHttp400({ status: 429 }), false);
+  assert.equal(
+    isHttp400(new Error("400 Request blocked due to prohibited content guidelines.")),
+    false,
+  );
   assert.equal(isRevertable(new TypeError("bad tool_result")), true);
   assert.equal(isRevertable(new Error("anthropic: bad message")), true);
+  assert.equal(
+    isRevertable(new Error("gemini: Request blocked due to prohibited content guidelines.")),
+    false,
+  );
   assert.equal(isRevertable({ status: 503 }), false);
+
+  // `retryEmpty()` retries silent empty replies without committing empty turns to Session,
+  // passes through `pause`/`length`, and gives up cleanly after `maxRetries`.
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    let callsCount = 0;
+    const emptyOnce: Provider<AnyMessage, Part> = async function* () {
+      callsCount++;
+      if (callsCount === 1) {
+        yield { type: "end", reason: "unknown" } satisfies End;
+        return;
+      }
+      yield textPart("Recovered after empty reply.");
+      yield { type: "end", reason: "stop" } satisfies End;
+    };
+    const session = freehandSession({ file });
+    const agent = agentWith(retryEmpty(emptyOnce, 2), [bashSimpleIn(dir)], session, strictSequential);
+    const out = await text(
+      agent({
+        system: freehandSystem(file),
+        messages: [user(textPart("Say hello."))],
+      }),
+    );
+    assert.equal(callsCount, 2);
+    assert.equal(out, "Recovered after empty reply.");
+    assert.equal(read(file).length, 2);
+
+    // Exhausting `maxRetries` yields the final empty End cleanly (causing `text()` to reject on `unknown`).
+    let exhaustedCalls = 0;
+    const alwaysEmpty: Provider<AnyMessage, Part> = async function* () {
+      exhaustedCalls++;
+      yield { type: "end", reason: "unknown" } satisfies End;
+    };
+    await assert.rejects(
+      text(retryEmpty(alwaysEmpty, 2)({ messages: [user(textPart("hi"))] })),
+      /model stopped early: unknown/,
+    );
+    assert.equal(exhaustedCalls, 3);
+  });
+
+  // `restoreNative()` also restores signed `tool_call.details` (e.g., Gemini Chat Completions
+  // `extra_content.google.thought_signature`) on edited post-last-user turns.
+  {
+    const signedCall = {
+      ...calls("c1", "bash", { command: "echo hi" }),
+      details: {
+        gemini: { unread: { extra_content: { google: { thought_signature: "sig-xyz" } } } },
+      },
+    };
+    const liveWithDetails: AnyMessage[] = [
+      user(textPart("go")),
+      { from: "model", content: [textPart("checking"), signedCall], end: "stop" },
+      { from: "tool", content: [{ type: "tool_result", id: "c1", content: [textPart("hi")] }] },
+    ];
+    const edited = stripForDisc(liveWithDetails);
+    // Simulate model editing visible text on that same post-last-user model turn.
+    edited[1] = {
+      from: "model",
+      content: [textPart("edited"), { ...calls("c1", "bash", { command: "echo hi" }) }],
+      end: "stop",
+    };
+    const restored = restoreNative(edited, liveWithDetails);
+    const restoredCall = restored[1]!.from === "model" ? restored[1]!.content[1] : undefined;
+    assert.deepEqual(
+      restoredCall?.type === "tool_call" ? restoredCall.details : undefined,
+      signedCall.details,
+    );
+  }
 
   // Policy enforcement: pinned message[0] cannot be modified.
   await withTempDir(async (dir) => {
