@@ -33,11 +33,21 @@ All 180 cells (5 harnesses × 12 tasks × 3 frontier models) ran sequentially on
 | `openai/gpt-6-astra` | `vercel-freehand` | **12/12 (100%)** | 6/6 · $1.079 | 6/6 · $0.588 | 140,161 (53.8%) | 16,227 | $1.667 | 5.3 | 23.1s |
 | `openai/gpt-6-astra` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $1.261 | 6/6 · $0.712 | 174,312 (56.7%) | 19,569 | $1.973 | 5.7 | 27.5s |
 | `openai/gpt-6-astra` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $1.616 | 6/6 · $0.599 | 216,483 (65.5%) | 23,225 | $2.214 | 7.0 | 31.0s |
-| `gemini/gemini-4-carbon` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $0.820 | **6/6** · $0.515 | 602,466 (39.6%) | 58,328 | $1.335 | 9.8 | 89.9s |
-| `gemini/gemini-4-carbon` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.783 | **6/6** · $0.613 | 1,091,065 (55.3%) | 35,962 | $1.396 | 8.6 | 136.8s |
-| `gemini/gemini-4-carbon` | `vercel-freehand` | 10/12 (83%) | 6/6 · $0.634 | 4/6 · $0.262 | 379,675 (42.5%) | 44,228 | $0.895 | 5.9 | 65.6s |
-| `gemini/gemini-4-carbon` | **`ai-patterns-session`** | 9/12* (75%) | **6/6 · $0.495** | 3/6* · $0.199 | 372,356 (56.7%) | 35,053 | $0.694 | 5.3 | 55.5s |
-| `gemini/gemini-4-carbon` | `ai-patterns` | 7/12* (58%) | 6/6 · $0.678 | 1/6* · $0.066 | 343,337 (52.4%) | 39,880 | $0.744 | 4.9 | 59.9s |
+| `gemini/gemini-4-carbon` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.637 | **6/6** · $0.626 | 1,346,365 (69.8%) | 35,689 | $1.263 | 9.4 | 122.0s |
+| `gemini/gemini-4-carbon` | **`ai-patterns-session`** | **11/12 (92%)** | 6/6 · $0.637 | 5/6 · $0.310 | 803,691 (63.8%) | 31,275 | $0.947 | 7.8 | 106.8s |
+| `gemini/gemini-4-carbon` | `ai-patterns` | **11/12 (92%)** | 6/6 · $0.651 | 5/6 · $0.298 | 809,109 (64.7%) | 32,498 | $0.948 | 8.3 | 139.7s |
+| `gemini/gemini-4-carbon` | `vercel-idiomatic` | **11/12 (92%)** | 6/6 · $0.791 | 5/6 · $0.484 | 580,232 (39.8%) | 55,340 | $1.275 | 11.7 | 101.5s |
+| `gemini/gemini-4-carbon` | `vercel-freehand` | 10/12 (83%) | 6/6 · $0.526 | 4/6 · $0.313 | 390,944 (50.8%) | 43,470 | **$0.839** | 6.6 | **67.3s** |
+
+### Combined 36-Task Totals (`claude-opus-5-5` + `gpt-6-astra` + `gemini-4-carbon`, 180 cells)
+
+| Harness | Score | Total Spend | vs. `ai-patterns-session` | Total In | Total Out | Avg Time / Task |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **`ai-patterns-session`** | 35/36 (97%) | **$3.359** | baseline | 1,140,601 | 71,582 | 50.4s |
+| `vercel-freehand` | 34/36 (94%) | $3.431 | +2.2% | 761,064 | 81,722 | **37.9s** |
+| `ai-patterns` | 35/36 (97%) | $3.509 | +4.5% | 1,191,522 | 74,108 | 62.1s |
+| `microsoft-freehand` | **36/36 (100%)** | $4.160 | +23.8% | 1,774,735 | 79,389 | 58.8s |
+| `vercel-idiomatic` | 35/36 (97%) | $5.124 | +52.6% | 1,372,819 | 113,336 | 57.2s |
 
 ### Combined 24-Task Totals (`claude-opus-5-5` + `gpt-6-astra`, 120 cells)
 
@@ -50,8 +60,9 @@ All 180 cells (5 harnesses × 12 tasks × 3 frontier models) ran sequentially on
 | `vercel-idiomatic` | 24/24 (100%) | $3.849 | +59.6% | 792,587 | 57,996 | 35.0s |
 
 ### Key 5-Way Findings
-1. **Zero runtime penalty from the `agentWith` + `Session` composition root:** `ai-patterns-session` finished #1 overall on both spend (`$2.412`) and wall time (`22.3s`) across the 24 Claude + GPT tasks, and #1 on Gemini Terminal (`6/6`, `$0.495`, `70.2s` avg — 22–40% cheaper than every other harness), while adding `parseMessages()`, `restoreNative()`, `strictSequential`, atomic writes, and Channel 2/3 footer separation.
-2. **Gemini Desktop AI Studio `/v1beta/interactions` `prohibited_content` quirk (`*`):** Every failure on `ai-patterns` (5/5) and `ai-patterns-session` (3/3) on Gemini Desktop was a Google AI Studio `code: "prohibited_content"` block on `/v1beta/interactions` (both Turn-1 SSE stream errors and Turn-2 HTTP `400`s when `bash` ran `scrot` + `cat /session/transcript.json` before any edit had occurred, `edits.attempts === 0`). All 12 Gemini Terminal cells on `/v1beta/interactions` had **0 blocks**, and `vercel-*` (`generateContent`) and `microsoft-freehand` (`/v1beta/openai/chat/completions`) had **0 blocks** on desktop. Follow-up local reproduction confirmed that running `@ai-patterns/provider-gemini` against **Vertex AI** (`vertexai: true`) passes the exact same failing desktop Turn-1 + Turn-2 `scrot` + `transcript.json` payload cleanly without tripping `prohibited_content`.
+1. **Zero runtime penalty from the `agentWith` + `Session` composition root:** `ai-patterns-session` finished #1 overall on total spend across both the 24 Claude + GPT tasks (`$2.412`, `22.3s` avg) and all 36 tasks across all 3 models (`$3.359`, `35/36`), while adding `parseMessages()`, `restoreNative()`, `strictSequential`, atomic writes, and Channel 2/3 footer separation.
+2. **Gemini via `@ai-patterns/provider-chat-completions` (#210) + `restoreNative()` `tool_call.details`:** In an earlier Gemini pass over AI Studio `/v1beta/interactions` (`runs/fiveway-high-gemini-4-carbon/`), both `ai-patterns` (7/12) and `ai-patterns-session` (9/12) tripped AI Studio's non-configurable `prohibited_content` safety classifier on desktop tasks when `bash` ran `scrot` + `cat /session/transcript.json` (while Vertex AI passed the same payload locally and Gemini Terminal passed `6/6` at `$0.495`). After adding vendor-agnostic `tool_call` `unread` replay in `@ai-patterns/provider-chat-completions` (PR #210) and routing Gemini through Google's OpenAI-compatible endpoint (`generativelanguage.googleapis.com/v1beta/openai`, matching `microsoft-freehand`), **`prohibited_content` blocks dropped to 0/60**. Moreover, restoring signed `tool_call.details` (`extra_content.google.thought_signature`) inside `restoreNative()` eliminated **6/6** desktop HTTP `400` reverts seen on old `ai-patterns` (`9 ok / 0 rev` vs. `11 ok / 6 rev`), cutting Gemini desktop wall time by **40%** (`131.5s → 78.3s`).
+3. **Why Gemini `desk-04` missed on three harnesses (silent empty replies):** On `desk-04-multi-step-form-wizard`, `ai-patterns-session` (Turn 3), `ai-patterns` (Turn 8), and `vercel-freehand` (Turn 6) all received HTTP `200` responses with `output: 0`, `toolCalls: 0`, and `finishReason: "unknown"` / `"content-filter"` after 28–60s—causing standard loops to exit silently with `""`. `microsoft-freehand` survived via its built-in `empty_replies` retry loop (and rendered the PIN canvas as PIL ASCII art on stdout instead of editing `transcript.json`).
 
 ---
 
@@ -136,10 +147,11 @@ Three concrete lessons directly relevant to issue #92:
 
 ## 5. Archived Run Artifacts (`runs/`)
 
-- `runs/fiveway-high-combined-report.md` — Combined 180-cell 5-way `effort: "high"` report (`claude-opus-5-5` + `gpt-6-astra` + `gemini-4-carbon`)
+- `runs/fiveway-high-combined-report.md` — Combined 180-cell 5-way `effort: "high"` report (`claude-opus-5-5` + `gpt-6-astra` + `gemini-4-carbon-chat`)
 - `runs/fiveway-high-claude-opus-5-5/` — 60-cell 5-way `effort: "high"` Claude Opus 5.5 run (`report.md`, `summary.json`)
 - `runs/fiveway-high-gpt-6-astra/` — 60-cell 5-way `effort: "high"` GPT-6-astra run (`report.md`, `summary.json`)
-- `runs/fiveway-high-gemini-4-carbon/` — 60-cell 5-way `effort: "high"` Gemini 4 Carbon run (`report.md`, `summary.json`)
+- `runs/fiveway-high-gemini-4-carbon-chat/` — 60-cell 5-way `effort: "high"` Gemini 4 Carbon run via `@ai-patterns/provider-chat-completions` (`report.md`, `summary.json`)
+- `runs/fiveway-high-gemini-4-carbon/` — Earlier 60-cell 5-way Gemini 4 Carbon run via AI Studio `/v1beta/interactions` (`report.md`, `summary.json`)
 - `runs/fourway-high-combined-report.md` — Combined 96-cell 4-way `effort: "high"` report (`claude-opus-5-5` + `gpt-6-astra`)
 - `runs/fourway-high-claude-opus-5-5/` — 48-cell 4-way `effort: "high"` Claude Opus 5.5 run (`report.md`, `summary.json`)
 - `runs/fourway-high-gpt-6-astra/` — 48-cell 4-way `effort: "high"` GPT-6-astra run (`report.md`, `summary.json`)

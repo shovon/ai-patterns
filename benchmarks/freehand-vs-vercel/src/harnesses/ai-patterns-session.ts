@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import {
   isEnd,
@@ -31,7 +30,7 @@ import {
   type Session,
 } from "@ai-patterns/agent-loop";
 import { anthropic } from "@ai-patterns/provider-anthropic";
-import { gemini } from "@ai-patterns/provider-gemini";
+import { named as chatNamed } from "@ai-patterns/provider-chat-completions";
 import { openai } from "@ai-patterns/provider-openai";
 import {
   computeTurnDollars,
@@ -77,7 +76,11 @@ const restoreNative = (
   const liveByCalls = new Map<string, Extract<AnyMessage, { from: "model" }>>();
   for (const m of live.slice(afterUser + 1)) {
     const key = callKey(m);
-    if (m.from === "model" && key && m.content.some(isNative)) {
+    if (
+      m.from === "model" &&
+      key &&
+      m.content.some((p) => isNative(p) || (isToolCall(p) && p.details !== undefined))
+    ) {
       liveByCalls.set(key, m);
     }
   }
@@ -93,9 +96,22 @@ const restoreNative = (
       return orig;
     }
     const native = orig.content.filter(isNative);
+    const detailsByCallId = new Map(
+      orig.content
+        .filter(isToolCall)
+        .filter((c) => c.details !== undefined)
+        .map((c) => [c.id, c.details]),
+    );
+    const restoredContent = m.content
+      .filter((p) => !isNative(p))
+      .map((p): Part => {
+        if (!isToolCall(p)) return p;
+        const details = detailsByCallId.get(p.id);
+        return details !== undefined ? { ...p, details } : p;
+      });
     return {
       ...m,
-      content: [...native, ...m.content.filter((p) => !isNative(p))],
+      content: [...native, ...restoredContent],
     };
   });
 };
@@ -126,14 +142,21 @@ const appendRevertNotice = (
 
 const isHttp400 = (err: unknown): boolean => {
   const e = err as { status?: number; statusCode?: number; message?: string };
+  const msg = String(e?.message ?? "");
+  if (/prohibited.?content/i.test(msg)) return false;
   if (e?.status === 400 || e?.statusCode === 400) return true;
-  return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(String(e?.message ?? ""));
+  return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg);
 };
 
-const isRevertable = (err: unknown): boolean =>
-  isHttp400(err) ||
-  err instanceof TypeError ||
-  /^(anthropic|openai|gemini):/i.test(String((err as { message?: string } | null)?.message ?? ""));
+const isRevertable = (err: unknown): boolean => {
+  const msg = String((err as { message?: string } | null)?.message ?? "");
+  if (/prohibited.?content/i.test(msg)) return false;
+  return (
+    isHttp400(err) ||
+    err instanceof TypeError ||
+    /^(anthropic|openai|gemini):/i.test(msg)
+  );
+};
 
 const withRollback =
   <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
@@ -211,21 +234,24 @@ function makeBoundProvider(
     };
     return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
   }
+  // Gemini via Google's OpenAI-compatible Chat Completions endpoint (preserves
+  // `extra_content.google.thought_signature` via `details.gemini.unread` and avoids
+  // AI Studio `/v1beta/interactions` false-positive `prohibited_content` blocks).
   const apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
-  const client = apiKey
-    ? new GoogleGenAI({ vertexai: false, apiKey })
-    : new GoogleGenAI({
-        vertexai: true,
-        project: process.env.GOOGLE_CLOUD_PROJECT,
-        location: process.env.GOOGLE_CLOUD_LOCATION ?? "global",
-      });
-  const raw = gemini(client as never);
+  if (!apiKey) {
+    throw new Error("Missing GEMINI_API_KEY (or GOOGLE_API_KEY) for Gemini");
+  }
+  const client = new OpenAI({
+    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    apiKey,
+    fetch: wireFetch,
+  });
+  const raw = chatNamed("gemini").provider(client as never);
   const settings = {
     model,
-    store: false,
-    generation_config: {
-      max_output_tokens: 16384,
-    },
+    max_completion_tokens: 16384,
+    reasoning_effort: "high" as const,
+    stream_options: { include_usage: true },
   };
   return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
 }
@@ -320,10 +346,6 @@ function freehandSession(opts: {
 export async function runAiPatternsSessionHarness(input: HarnessRunInput): Promise<HarnessRunOutput> {
   const startedAt = Date.now();
   const wire = createWireLogger(input.wireDir);
-  const originalFetch = globalThis.fetch;
-  if (input.model.provider === "gemini") {
-    globalThis.fetch = wire.fetch;
-  }
 
   const transcriptHost = join(input.executor.sessionDirHost, "transcript.json");
   const transcriptAgent = `${input.executor.sessionDirAgent}/transcript.json`;
@@ -469,10 +491,6 @@ export async function runAiPatternsSessionHarness(input: HarnessRunInput): Promi
     }
   } catch (err) {
     runError = String((err as Error)?.message ?? err);
-  } finally {
-    if (input.model.provider === "gemini") {
-      globalThis.fetch = originalFetch;
-    }
   }
 
   return {

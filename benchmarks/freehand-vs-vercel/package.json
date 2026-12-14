@@ -13,6 +13,7 @@
     "@ai-patterns/conversation": "file:../../packages/conversation",
     "@ai-patterns/observer": "file:../../packages/observer",
     "@ai-patterns/provider-anthropic": "file:../../packages/provider-anthropic",
+    "@ai-patterns/provider-chat-completions": "file:../../packages/provider-chat-completions",
     "@ai-patterns/provider-gemini": "file:../../packages/provider-gemini",
     "@ai-patterns/provider-openai": "file:../../packages/provider-openai",
     "@ai-sdk/anthropic": "^4.0.114",

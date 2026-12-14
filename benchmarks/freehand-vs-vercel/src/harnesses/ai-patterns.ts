@@ -1,7 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import {
   append,
@@ -18,7 +17,7 @@ import {
 } from "@ai-patterns/conversation";
 import { agentLoop, tool } from "@ai-patterns/agent-loop";
 import { anthropic } from "@ai-patterns/provider-anthropic";
-import { gemini } from "@ai-patterns/provider-gemini";
+import { named as chatNamed } from "@ai-patterns/provider-chat-completions";
 import { openai } from "@ai-patterns/provider-openai";
 import {
   computeTurnDollars,
@@ -100,41 +99,39 @@ function makeBoundProvider(
     };
     return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
   }
-  // Gemini Interactions API (uses globalThis.fetch internally; patched around the run)
+  // Gemini via Google's OpenAI-compatible Chat Completions endpoint (preserves
+  // `extra_content.google.thought_signature` via `details.gemini.unread` and avoids
+  // AI Studio `/v1beta/interactions` false-positive `prohibited_content` blocks).
   const apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
-  const client = apiKey
-    ? new GoogleGenAI({ vertexai: false, apiKey })
-    : new GoogleGenAI({
-        vertexai: true,
-        project: process.env.GOOGLE_CLOUD_PROJECT,
-        location: process.env.GOOGLE_CLOUD_LOCATION ?? "global",
-      });
-  const raw = gemini(client as never);
+  if (!apiKey) {
+    throw new Error("Missing GEMINI_API_KEY (or GOOGLE_API_KEY) for Gemini");
+  }
+  const client = new OpenAI({
+    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    apiKey,
+    fetch: wireFetch,
+  });
+  const raw = chatNamed("gemini").provider(client as never);
   const settings = {
     model,
-    store: false,
-    generation_config: {
-      max_output_tokens: 16384,
-    },
+    max_completion_tokens: 16384,
+    reasoning_effort: "high" as const,
+    stream_options: { include_usage: true },
   };
   return (req: Request<AnyMessage>) => raw({ ...req, settings } as never) as AsyncIterable<Part | End>;
 }
 
 function isHttp400(err: unknown): boolean {
   const e = err as { status?: number; statusCode?: number; message?: string };
-  if (e?.status === 400 || e?.statusCode === 400) return true;
   const msg = String(e?.message ?? "");
+  if (/prohibited.?content/i.test(msg)) return false;
+  if (e?.status === 400 || e?.statusCode === 400) return true;
   return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg);
 }
 
 export async function runAiPatternsHarness(input: HarnessRunInput): Promise<HarnessRunOutput> {
   const startedAt = Date.now();
   const wire = createWireLogger(input.wireDir);
-  const originalFetch = globalThis.fetch;
-  // For Gemini SDK which reads globalThis.fetch internally, patch globally for this run.
-  if (input.model.provider === "gemini") {
-    globalThis.fetch = wire.fetch;
-  }
 
   const transcriptHost = join(input.executor.sessionDirHost, "transcript.json");
   const transcriptAgent = `${input.executor.sessionDirAgent}/transcript.json`;
@@ -343,10 +340,6 @@ export async function runAiPatternsHarness(input: HarnessRunInput): Promise<Harn
     }
   } catch (err) {
     runError = String((err as Error)?.message ?? err);
-  } finally {
-    if (input.model.provider === "gemini") {
-      globalThis.fetch = originalFetch;
-    }
   }
 
   return {
