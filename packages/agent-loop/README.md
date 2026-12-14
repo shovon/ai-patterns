@@ -1,6 +1,6 @@
 # @ai-patterns/agent-loop
 
-Compose a model provider and typed tools into a single stateless `Provider` for [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/). Depends only on `@ai-patterns/conversation`.
+Compose a model provider and typed tools into a [`@ai-patterns/conversation`](https://shovon.github.io/ai-patterns/guide/) `Provider`. Provides stateless `loop()` / `agentLoop()`, plus session-backed `loopWith()` / `agentWith()` with pluggable `Session` history management and `Execute` tool-batch dispatch (`parallel`, `sequential`). Depends only on `@ai-patterns/conversation`.
 
 **Full documentation:** [shovon.github.io/ai-patterns/packages/agent-loop](https://shovon.github.io/ai-patterns/packages/agent-loop)
 

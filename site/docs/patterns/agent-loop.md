@@ -60,6 +60,16 @@ When `answer` returns `undefined` for a tool call, `loop()` stops after yielding
 
 Unlike `researcherWith()` above—which replaces `request.system` and `request.tools`—`agentLoop()` appends `request.tools` after its own tools and forwards `request.system` (and all other fields) unchanged. See [`@ai-patterns/agent-loop`](/packages/agent-loop) for the full list of rules, invariants, and exports.
 
+## Session-Backed Loops & Custom Dispatch (`loopWith` & `agentWith`)
+
+When history must change mid-run—such as Freehand's editable `transcript.json`, auto-compaction, database-backed sessions, or mid-run user steering—or when you want custom tool-batch dispatch (`sequential`, bounded concurrency, fail-fast) without copying `loop()`, use `loopWith(model, execute, session)` or `agentWith(model, tools, session, dispatch?)` from [`@ai-patterns/agent-loop`](/packages/agent-loop):
+
+<<< ../../../packages/agent-loop/session.ts#loop-with
+
+- **`Session` owns history:** `messages()` supplies the history for each model hit, `set()` updates history on entry and non-tool replies, and `commitTurn(reply, results)` commits completed tool turns (using `attachTurn()` to support both fresh and resumed partial turns). Keep one `Session` per active run—overlapping calls sharing the same `Session` throw immediately.
+- **`Execute` owns batch dispatch:** Pass `parallel(answer)` (default in `agentWith()`), `sequential(answer)` for stateful tools like `bash`, or any custom `(calls, signal) => AsyncIterable<ToolResult>` dispatcher.
+- **Zero-API-surface escape hatches:** Keep HTTP `400` rollback on the inner `model` seam, turn/dollar budgets (`capped`) and `end === "length"` continuation on the outer `Provider` seam, live command/sub-agent progress out-of-band (`traced()` / callbacks), and mid-run user steering queued inside `Session.commitTurn()`.
+
 ## Customizing Loop Behavior
 
 Copy `loop()` into your codebase when you need custom loop-level control flow:
