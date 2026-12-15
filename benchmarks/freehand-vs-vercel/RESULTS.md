@@ -1,9 +1,9 @@
 # `@ai-patterns` vs. Vercel AI SDK vs. Verbatim `microsoft/FreeHand` — Benchmark Results
 
-**Dates:** 2026-12-14 (5-way, 180 cells) & 2026-12-08 (4-way, 96 cells)  
+**Dates:** 2026-12-14 / 2026-12-15 (5-way, 180 cells) & 2026-12-08 (4-way, 96 cells)  
 **Environment:** DigitalOcean `s-4vcpu-8gb` (Ubuntu 24.04 x86_64, Docker `sdk-bench-env:latest` with Xvfb `:99`, openbox, `xdotool`, `scrot`, Chromium, Tk/PIL, Python + `microsoft/FreeHand` `v0.1.3`; no GPU).  
 **Harnesses compared:**
-1. **`ai-patterns-session`** ([src/harnesses/ai-patterns-session.ts](src/harnesses/ai-patterns-session.ts)) — Composition-root Freehand built on `agentWith` + `Session` (`freehandSession`, `parseMessages`, `restoreNative`, `strictSequential`, `withRollback`, `capped`, atomic writes, Channel 2/3 footer separation), matching `site/docs/patterns/freehand/main.ts`.
+1. **`ai-patterns-session`** ([src/harnesses/ai-patterns-session.ts](src/harnesses/ai-patterns-session.ts)) — Composition-root Freehand built on `agentWith` + `Session` (`freehandSession`, `parseMessages`, `restoreNative`, `strictSequential`, `retryEmpty`, `withRollback`, `capped`, atomic writes, Channel 2/3 footer separation), matching `site/docs/patterns/freehand/main.ts`.
 2. **`ai-patterns`** ([src/harnesses/ai-patterns.ts](src/harnesses/ai-patterns.ts)) — Original Freehand built on `agentLoop` with a stateful `Provider` override (`hit`) and zero copy of the loop.
 3. **`vercel-freehand`** ([src/harnesses/vercel-freehand.ts](src/harnesses/vercel-freehand.ts)) — Equivalent Freehand harness built on Vercel AI SDK v7 (`ai@7.1.1`, `generateText` + `prepareStep` + `onStepFinish` + outer retry loop + 3-state `editPhase`).
 4. **`microsoft-freehand`** ([src/harnesses/microsoft-freehand.ts](src/harnesses/microsoft-freehand.ts)) — Verbatim `github.com/microsoft/FreeHand` (`v0.1.3`) Python runtime executed inside the task container via `bash /session/src/run.sh` (`anthropic`, `openai-responses`, and `openai-chat` via `generativelanguage.googleapis.com/v1beta/openai` for Gemini), metrics parsed from `.state/meta.json` and `log/journal.jsonl`.
@@ -33,21 +33,21 @@ All 180 cells (5 harnesses × 12 tasks × 3 frontier models) ran sequentially on
 | `openai/gpt-6-astra` | `vercel-freehand` | **12/12 (100%)** | 6/6 · $1.079 | 6/6 · $0.588 | 140,161 (53.8%) | 16,227 | $1.667 | 5.3 | 23.1s |
 | `openai/gpt-6-astra` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $1.261 | 6/6 · $0.712 | 174,312 (56.7%) | 19,569 | $1.973 | 5.7 | 27.5s |
 | `openai/gpt-6-astra` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $1.616 | 6/6 · $0.599 | 216,483 (65.5%) | 23,225 | $2.214 | 7.0 | 31.0s |
-| `gemini/gemini-4-carbon` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.637 | **6/6** · $0.626 | 1,346,365 (69.8%) | 35,689 | $1.263 | 9.4 | 122.0s |
-| `gemini/gemini-4-carbon` | **`ai-patterns-session`** | **11/12 (92%)** | 6/6 · $0.637 | 5/6 · $0.310 | 803,691 (63.8%) | 31,275 | $0.947 | 7.8 | 106.8s |
-| `gemini/gemini-4-carbon` | `ai-patterns` | **11/12 (92%)** | 6/6 · $0.651 | 5/6 · $0.298 | 809,109 (64.7%) | 32,498 | $0.948 | 8.3 | 139.7s |
-| `gemini/gemini-4-carbon` | `vercel-idiomatic` | **11/12 (92%)** | 6/6 · $0.791 | 5/6 · $0.484 | 580,232 (39.8%) | 55,340 | $1.275 | 11.7 | 101.5s |
-| `gemini/gemini-4-carbon` | `vercel-freehand` | 10/12 (83%) | 6/6 · $0.526 | 4/6 · $0.313 | 390,944 (50.8%) | 43,470 | **$0.839** | 6.6 | **67.3s** |
+| `gemini/gemini-4-carbon` | **`ai-patterns-session`** | **12/12 (100%)** | 6/6 · $0.662 | **6/6** · $0.312 | 874,759 (64.3%) | 29,306 | **$0.974** | 8.1 | 116.6s |
+| `gemini/gemini-4-carbon` | `microsoft-freehand` | **12/12 (100%)** | 6/6 · $0.576 | **6/6** · $0.612 | 1,098,037 (65.2%) | 35,194 | $1.188 | 8.3 | 115.5s |
+| `gemini/gemini-4-carbon` | `vercel-idiomatic` | **12/12 (100%)** | 6/6 · $1.075 | **6/6** · $0.388 | 603,894 (40.0%) | 71,370 | $1.463 | 11.3 | 97.9s |
+| `gemini/gemini-4-carbon` | `ai-patterns` | 11/12 (92%) | 6/6 · $0.729 | 5/6 · $0.391 | 1,006,849 (65.0%) | 34,953 | $1.119 | 9.0 | 145.2s |
+| `gemini/gemini-4-carbon` | `vercel-freehand` | 8/12 (67%) | 6/6 · $0.594 | 2/6 · $0.231 | 381,660 (50.8%) | 42,951 | $0.824 | 5.7 | **54.6s** |
 
 ### Combined 36-Task Totals (`claude-opus-5-5` + `gpt-6-astra` + `gemini-4-carbon`, 180 cells)
 
 | Harness | Score | Total Spend | vs. `ai-patterns-session` | Total In | Total Out | Avg Time / Task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`ai-patterns-session`** | 35/36 (97%) | **$3.359** | baseline | 1,140,601 | 71,582 | 50.4s |
-| `vercel-freehand` | 34/36 (94%) | $3.431 | +2.2% | 761,064 | 81,722 | **37.9s** |
-| `ai-patterns` | 35/36 (97%) | $3.509 | +4.5% | 1,191,522 | 74,108 | 62.1s |
-| `microsoft-freehand` | **36/36 (100%)** | $4.160 | +23.8% | 1,774,735 | 79,389 | 58.8s |
-| `vercel-idiomatic` | 35/36 (97%) | $5.124 | +52.6% | 1,372,819 | 113,336 | 57.2s |
+| **`ai-patterns-session`** | **36/36 (100%)** | **$3.386** | baseline | 1,211,669 | 69,613 | 53.7s |
+| `vercel-freehand` | 32/36 (89%) | $3.417 | +0.9% | 751,780 | 81,203 | **33.6s** |
+| `ai-patterns` | 35/36 (97%) | $3.680 | +8.7% | 1,389,262 | 76,563 | 63.9s |
+| `microsoft-freehand` | **36/36 (100%)** | $4.085 | +20.6% | 1,526,407 | 78,894 | 56.6s |
+| `vercel-idiomatic` | **36/36 (100%)** | $5.312 | +56.9% | 1,396,481 | 129,366 | 56.0s |
 
 ### Combined 24-Task Totals (`claude-opus-5-5` + `gpt-6-astra`, 120 cells)
 
@@ -60,9 +60,9 @@ All 180 cells (5 harnesses × 12 tasks × 3 frontier models) ran sequentially on
 | `vercel-idiomatic` | 24/24 (100%) | $3.849 | +59.6% | 792,587 | 57,996 | 35.0s |
 
 ### Key 5-Way Findings
-1. **Zero runtime penalty from the `agentWith` + `Session` composition root:** `ai-patterns-session` finished #1 overall on total spend across both the 24 Claude + GPT tasks (`$2.412`, `22.3s` avg) and all 36 tasks across all 3 models (`$3.359`, `35/36`), while adding `parseMessages()`, `restoreNative()`, `strictSequential`, atomic writes, and Channel 2/3 footer separation.
-2. **Gemini via `@ai-patterns/provider-chat-completions` (#210) + `restoreNative()` `tool_call.details`:** In an earlier Gemini pass over AI Studio `/v1beta/interactions` (`runs/fiveway-high-gemini-4-carbon/`), both `ai-patterns` (7/12) and `ai-patterns-session` (9/12) tripped AI Studio's non-configurable `prohibited_content` safety classifier on desktop tasks when `bash` ran `scrot` + `cat /session/transcript.json` (while Vertex AI passed the same payload locally and Gemini Terminal passed `6/6` at `$0.495`). After adding vendor-agnostic `tool_call` `unread` replay in `@ai-patterns/provider-chat-completions` (PR #210) and routing Gemini through Google's OpenAI-compatible endpoint (`generativelanguage.googleapis.com/v1beta/openai`, matching `microsoft-freehand`), **`prohibited_content` blocks dropped to 0/60**. Moreover, restoring signed `tool_call.details` (`extra_content.google.thought_signature`) inside `restoreNative()` eliminated **6/6** desktop HTTP `400` reverts seen on old `ai-patterns` (`9 ok / 0 rev` vs. `11 ok / 6 rev`), cutting Gemini desktop wall time by **40%** (`131.5s → 78.3s`).
-3. **Why Gemini `desk-04` missed on three harnesses (silent empty replies):** On `desk-04-multi-step-form-wizard`, `ai-patterns-session` (Turn 3), `ai-patterns` (Turn 8), and `vercel-freehand` (Turn 6) all received HTTP `200` responses with `output: 0`, `toolCalls: 0`, and `finishReason: "unknown"` / `"content-filter"` after 28–60s—causing standard loops to exit silently with `""`. `microsoft-freehand` survived via its built-in `empty_replies` retry loop (and rendered the PIN canvas as PIL ASCII art on stdout instead of editing `transcript.json`).
+1. **36/36 (100%) and #1 on spend from the `agentWith` + `Session` composition root:** `ai-patterns-session` swept all 36 tasks across Claude Opus 5.5, GPT-6-astra, and Gemini 4 Carbon (`36/36`), finishing #1 overall on total spend across both the 24 Claude + GPT tasks (`$2.412`, `22.3s` avg) and all 36 tasks (`$3.386`, `53.7s` avg — 17% cheaper than `microsoft-freehand` at `$4.085` and 36% cheaper than `vercel-idiomatic` at `$5.312`), while adding `parseMessages()`, `restoreNative()`, `strictSequential`, `retryEmpty()`, atomic writes, and Channel 2/3 footer separation.
+2. **Gemini via `@ai-patterns/provider-chat-completions` (#210) + `restoreNative()` `tool_call.details`:** In an earlier Gemini pass over AI Studio `/v1beta/interactions` (`runs/fiveway-high-gemini-4-carbon/`), both `ai-patterns` (7/12) and `ai-patterns-session` (9/12) tripped AI Studio's non-configurable `prohibited_content` safety classifier on desktop tasks when `bash` ran `scrot` + `cat /session/transcript.json` (while Vertex AI passed the same payload locally and Gemini Terminal passed `6/6` at `$0.495`). After adding vendor-agnostic `tool_call` `unread` replay in `@ai-patterns/provider-chat-completions` (PR #210) and routing Gemini through Google's OpenAI-compatible endpoint (`generativelanguage.googleapis.com/v1beta/openai`, matching `microsoft-freehand`), **`prohibited_content` blocks dropped to 0/60**. Moreover, restoring signed `tool_call.details` (`extra_content.google.thought_signature`) inside `restoreNative()` eliminated **6/6** desktop HTTP `400` reverts seen on old `ai-patterns` (`14 ok / 0 rev` vs. `8 ok / 6 rev`), keeping Gemini desktop spend at `$0.312` (`77.0s` avg) vs. `$0.391` (`93.2s` avg) on old `ai-patterns` and `$0.612` (`96.4s` avg) on `microsoft-freehand`.
+3. **Why `retryEmpty()` + omitting `max_completion_tokens` took Gemini to 12/12:** In the prior `fiveway-high-gemini-4-carbon-chat` pass (without `retryEmpty()`), `ai-patterns-session`, `ai-patterns`, and `vercel-freehand` all dropped `desk-04` on HTTP `200` empty replies (`output: 0`, `toolCalls: 0`, `finishReason: "unknown"` / `"content-filter"`). In `fiveway-high-gemini-4-carbon-retry` (with `retryEmpty()` on `ai-patterns-session` and `max_completion_tokens` omitted to match `microsoft-freehand` rather than capping `reasoning_effort: "high"` at 16,384 thinking+output tokens), **`ai-patterns-session` achieved 12/12 (100%)** at `$0.974`, while old `ai-patterns` (no `retryEmpty()`) still dropped `desk-04` (`11/12`) and `vercel-freehand` (no `retryEmpty()`) failed 4/6 desktop tasks (`8/12` — `desk-01`, `desk-03`, `desk-04`, `desk-05`, three in 1–2 turns on empty replies).
 
 ---
 
