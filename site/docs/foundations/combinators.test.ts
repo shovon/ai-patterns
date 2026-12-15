@@ -131,3 +131,33 @@ const echoTool = tool(
 );
 const miniAgent = agentLoop(steady, [echoTool]);
 assert.equal(await text(pipeline(miniAgent, polish)(question)), "Answer: Lima.");
+
+// #region nesting
+// `fallback()` and `pipeline()` do not distribute: nesting order sets the failure boundary.
+let callsToBackup = 0;
+const stage1Primary = standIn(() => [textPart("draft-1")]);
+const stage1Backup = standIn(() => {
+  callsToBackup += 1;
+  return [textPart("draft-2")];
+});
+const pickyStage2 = standIn((messages) => {
+  if (lastAsked(messages) === "draft-1") {
+    throw new Error("stage 2 rejected draft-1");
+  }
+  return [textPart(`accepted: ${lastAsked(messages)}`)];
+});
+
+// Per-stage failover: stage 1 succeeded with `stage1Primary`, so a stage 2 failure throws.
+const perStage = pipeline(fallback(stage1Primary, stage1Backup), pickyStage2);
+await assert.rejects(text(perStage(question)), /rejected draft-1/);
+assert.equal(callsToBackup, 0);
+
+// Whole-pipeline failover: because buffered `pipeline()` has not yielded yet when stage 2 throws,
+// the outer `fallback()` retries from `stage1Backup`.
+const wholePipeline = fallback(
+  pipeline(stage1Primary, pickyStage2),
+  pipeline(stage1Backup, pickyStage2),
+);
+assert.equal(await text(wholePipeline(question)), "accepted: draft-2");
+assert.equal(callsToBackup, 1);
+// #endregion nesting

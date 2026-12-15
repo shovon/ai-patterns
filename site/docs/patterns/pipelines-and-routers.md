@@ -24,10 +24,27 @@ Because `pipeline()` returns a `Provider`, chain any number of stages with `Arra
 
 Composition is associative: `pipeline(pipeline(writer, checker), editor)` and `pipeline(writer, pipeline(checker, editor))` yield the same output.
 
+### Streaming Intermediate Stages (`transparentPipeline`)
+
+When callers want live visibility into earlier stages without changing the `Provider` contract, demote `first`'s streamed `TextPart` chunks to `ReasoningPart` chunks, hold `first`'s `End` chunk so the turn stays open, and merge `first`'s `Usage` into `second`'s `End`:
+
+<<< ./a-pipeline.test.ts#transparent
+
+Because `ReasoningPart` is display-only—ignored by `text()`, skipped by all providers when resending history, and stripped by `stripped()`—consumers that only want the final answer require no changes:
+
+<<< ./a-pipeline.test.ts#transparent-ask
+
+Behavioral rules and caveats for `transparentPipeline()`:
+
+- **`text()` equivalence:** `text(transparentPipeline(a, b)(request))` returns the same string as `text(pipeline(a, b)(request))`.
+- **Associativity:** `transparentPipeline(transparentPipeline(a, b), c)` and `transparentPipeline(a, transparentPipeline(b, c))` produce identical folded replies (including `ReasoningPart`, `TextPart`, and summed `Usage`).
+- **Outer `fallback()` commit point:** Because `transparentPipeline()` yields `ReasoningPart` chunks while `first` runs, an outer `fallback()` commits as soon as `first` emits its first chunk and cannot catch failures in `second`. Wrap individual stages (`transparentPipeline(fallback(a1, a2), fallback(b1, b2))`) instead.
+- **Vendor endpoint round-trips (`endpoint-anthropic` / `endpoint-openai`):** If `second` emits signed or encrypted native thinking blocks (`NativePart`), exposing `transparentPipeline()` directly through `endpoint-anthropic` or `endpoint-openai` concatenates `first`'s synthetic `ReasoningPart` text into the open thinking block before `second`'s native signature arrives. Strip incoming history with `stripped(request.messages)` before `first` and omit `second`'s native thinking parts when exposing a transparent pipeline through a vendor endpoint.
+
 ### Customizing Stage Handoffs & Observability
 
 - **Passing extra context:** To pass both the original question and the first stage's draft to `second`, construct the `messages` array passed to `second` manually inside your pipeline function.
-- **Observing intermediate stages:** Because `text()` consumes earlier stages internally, wrap individual stages with [`traced()`](/patterns/tracing) to log or measure their streams.
+- **Observing intermediate stages:** For per-stage transcripts or raw metadata without putting stage output into `ReasoningPart`, wrap individual stages with [`traced()`](/patterns/tracing) to log or measure their streams out-of-band.
 
 ## Dynamic Routers (`routed`)
 

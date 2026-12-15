@@ -62,6 +62,26 @@ When writing a new combinator over `Provider`, preserve four invariants so calle
 | **Document request-field policy** | State explicitly whether `request.system`, `request.tools`, `request.shape`, and `request.settings` are forwarded unchanged (`fallback`, `routed`) or isolated between stages (`pipeline`, `fanOut`). |
 | **Stay stateless across calls** | Never store conversation history in closure variables inside a combinator; derive every decision from the incoming `Request`. |
 
+## Algebraic Laws & Composition Order
+
+Because `ai-patterns` primitives share a small set of algebraic properties, you can fold arrays with `.reduce()`, refactor grouping safely, and predict how nested combinators behave without inspecting internals:
+
+| Property | Primitives | Practical Guarantee |
+|---|---|---|
+| **Closure** | `fallback()`, `pipeline()`, `routed()`, `loop()`, `traced()` | Every operator accepts and returns a `Provider`, so any composed workflow drops into `agentLoop()`, `traced()`, `text()`, or an HTTP endpoint unchanged. |
+| **Associativity** | `fallback()`, `pipeline()`, `transparentPipeline()`, `join()` | Grouping `(a ∘ b) ∘ c` vs. `a ∘ (b ∘ c)` produces identical results, so `providers.reduce(op)` depends only on order, not parenthesization. |
+| **Identity** | `fallback()` (pre-chunk error), `traced()` (observational) | An immediately-throwing provider is a two-sided identity for `fallback()`; `traced(provider, sink)` yields the exact same stream as `provider`. An echo provider is a `pipeline()` identity only on single-turn text requests, not arbitrary histories (because `pipeline()` isolates `system`, `tools`, and prior turns). |
+| **Absorbing primary** | `fallback()` | A healthy `first` provider absorbs `fallback(first, second)` completely; `second` is never invoked. |
+| **Idempotency** | `cleaned()`, `fitted()`, `stripped()` | Applying history or schema normalization twice produces the same value as applying it once (`f(f(x)) === f(x)`). |
+
+### Nesting Order: `fallback()` and `pipeline()`
+
+`fallback()` and `pipeline()` do **not** distribute—changing which combinator sits on the outside changes the failover boundary:
+
+<<< ./combinators.test.ts#nesting
+
+- **Buffered vs. streaming pipelines:** `fallback()` commits as soon as its first provider yields any chunk. Wrapping a buffered `pipeline()` in `fallback()` can still recover when stage 2 throws before yielding; wrapping a streaming `transparentPipeline()` in `fallback()` commits as soon as stage 1 emits its first `ReasoningPart`, so failover belongs inside each stage (`transparentPipeline(fallback(a1, a2), fallback(b1, b2))`).
+
 ## Related Recipes
 
 - [Pipelines & Routers](/patterns/pipelines-and-routers) — `pipeline()`, `reduce()`, rule-based routing, and model-based routing.
