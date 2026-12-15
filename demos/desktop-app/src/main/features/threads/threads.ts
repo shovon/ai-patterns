@@ -1,24 +1,19 @@
 // What a thread does, written against what it needs: somewhere to keep items,
-// a model to ask, a source of ids, and someone to tell. No Electron in here.
+// a provider to ask (a bare model or any composed agent), a source of ids, and
+// someone to tell. No Electron and no tool-execution loop in here.
 import {
   append,
-  collect,
-  isSchemaError,
+  isEnd,
   isText,
   isToolCall,
   isToolInput,
   pendingToolCalls,
   textPart,
-  toolFailure,
   toolResult,
   user,
-  type Output,
   type PortableMessage,
   type Provider,
-  type Reply,
-  type ToolCall,
   type ToolResult,
-  type ToolSpec,
 } from "@ai-patterns/conversation";
 import { path, type Tree } from "../../../shared/tree.ts";
 import type {
@@ -51,21 +46,10 @@ export type ThreadStore = {
   addItem(thread: string, item: Item): Promise<void>;
 };
 
-/**
- * Something the model may call while it answers: what the model is told of
- * it, and what a call to it does. The call's input is whatever the model sent,
- * so `run` checks it. What `run` throws is told to the model. The signal is
- * aborted if the answer is stopped.
- */
-export type Tool = ToolSpec & {
-  run: (call: ToolCall, signal: AbortSignal) => Promise<Output>;
-};
-
 export type Ports = {
   store: ThreadStore;
-  provider: Provider<PortableMessage, ModelPart>;
-  /** What the model may call while it answers. Left out, it can call nothing. */
-  tools?: readonly Tool[];
+  /** Any Provider: a single model, or a composed agent loop (such as `agentLoop` / `loop`). */
+  provider: Provider<PortableMessage, ModelPart | ToolResult>;
   newId: () => string;
   emit: (event: ThreadEvent) => void;
 };
@@ -78,15 +62,15 @@ export type Threads = {
   create(): Promise<Thread>;
   /**
    * Says `text` after the item `after`, or at the very start with null, and
-   * has the model answer. There is no separate way to fork: saying something
+   * has the provider answer. There is no separate way to fork: saying something
    * after an item that already has something after it is one. Throws if the
-   * model call fails.
+   * call fails.
    */
   send(thread: string, after: string | null, text: string): Promise<void>;
   /**
-   * Has the model answer what was said in the item `after`, which is not a
+   * Has the provider answer what was said in the item `after`, which is not a
    * model turn. If it has been answered before, this answer is a fork beside
-   * the others. Throws if the model call fails.
+   * the others. Throws if the call fails.
    */
   answer(thread: string, after: string): Promise<void>;
   /**
@@ -100,17 +84,6 @@ export type Threads = {
   rename(thread: string, title: string): Promise<void>;
   /** Removes the thread and everything in it. An answer on its way in it is stopped first. */
   remove(thread: string): Promise<void>;
-};
-
-/** The same stream, with each value shown to `each` as it passes. */
-const tap = async function* <T>(
-  stream: AsyncIterable<T>,
-  each: (value: T) => void,
-) {
-  for await (const value of stream) {
-    each(value);
-    yield value;
-  }
 };
 
 const TITLE_LENGTH = 60;
@@ -151,13 +124,13 @@ const uncalled = (message: PortableMessage): PortableMessage =>
       }
     : message;
 
-/** How many times in one answer the model may call tools and be asked to go on. A stop for a loop that will not end. */
-export const TOOL_ROUNDS = 8;
+const isToolResultChunk = (
+  chunk: ModelPart | ToolResult | { type: string },
+): chunk is ToolResult => chunk.type === "tool_result";
 
 export const createThreads = ({
   store,
   provider,
-  tools = [],
   newId,
   emit,
 }: Ports): Threads => {
@@ -235,87 +208,89 @@ export const createThreads = ({
         );
 
   /**
-   * Has the model go on from where the thread is. A turn is stored once it
-   * has finished: one that fails part-way leaves nothing behind. A paused turn
-   * is not an answer, so it goes back as it is until the model is done.
+   * Streams from `provider` and persists each finished model turn and tool-result
+   * batch as it completes. Works identically whether `provider` is a single model
+   * or a multi-turn composed agent (`agentLoop` / `loop`).
    *
-   * A finished turn may ask for tools. Each call is run, the results are
-   * stored after the turn, and the model is asked again with them, until it
-   * asks for nothing more. A tool that fails is a result too: the model reads
-   * the failure and decides what to do.
-   *
-   * A turn that was stopped is kept if there is anything in it to read. It is
-   * stored without an `end`, which is what it is: a turn that never ended.
+   * A turn that was stopped mid-stream is kept if there is anything in it to read,
+   * without uncalled `tool_call` / `tool_input` parts. If stopped or failed while
+   * tool calls from a persisted turn remain unanswered, synthetic error results are
+   * recorded so the thread history can always be sent again.
    */
   const answer = async (from: Thread, signal: AbortSignal): Promise<void> => {
     let thread = from;
-    let rounds = 0;
-    for (;;) {
-      let arrived: Reply<ModelPart> = [];
-      // No tools is said by leaving them out: an empty list is not the same to every provider.
-      const request = {
-        messages: await history(thread),
-        signal,
-        ...(tools.length > 0 && { tools }),
+    let lastStored: PortableMessage | undefined;
+
+    do {
+      let arrived: PortableMessage[] = [];
+      const flush = async (messages: readonly PortableMessage[]) => {
+        if (messages.length === 0) return;
+        thread = await extend(thread, messages);
+        lastStored = messages.at(-1);
+        arrived = [];
       };
-      const turn = tap(provider(request), (chunk) => {
-        emit({ type: "chunk", thread: from.id, chunk });
-        arrived = append(arrived, chunk);
-      });
-      let reply: Reply<ModelPart>;
+
+      const recordUnanswered = async (why: string) => {
+        if (!lastStored) return false;
+        const missing = pendingToolCalls([lastStored, ...arrived]);
+        if (missing.length === 0) return false;
+        let combined: readonly PortableMessage[] = arrived;
+        for (const call of missing) {
+          combined = append(
+            combined,
+            toolResult(call, [textPart(why)], { error: true }),
+          );
+        }
+        await flush(combined);
+        return true;
+      };
+
       try {
-        reply = await collect(turn);
+        for await (const chunk of provider({
+          messages: await history(thread),
+          signal,
+        })) {
+          if (isToolResultChunk(chunk)) {
+            arrived = append(arrived, chunk);
+            const stillPending = lastStored
+              ? pendingToolCalls([lastStored, ...arrived]).length
+              : 0;
+            if (stillPending === 0) await flush(arrived);
+            continue;
+          }
+
+          if (arrived.length > 0 && arrived.at(-1)?.from === "tool") {
+            await flush(arrived);
+          }
+          emit({ type: "chunk", thread: from.id, chunk });
+          arrived = append(arrived, chunk);
+          if (isEnd(chunk)) await flush(arrived);
+        }
+
+        if (arrived.length > 0) {
+          if (arrived.at(-1)?.from === "model") {
+            throw new Error("stream ended without an end chunk");
+          }
+          await flush(arrived);
+        }
       } catch (error) {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted) {
+          const msg = error instanceof Error ? error.message : String(error);
+          await recordUnanswered(`Not run: ${msg}`);
+          throw error;
+        }
+        // Stopped while a tool batch was running vs. stopped mid-model-stream.
+        if (
+          arrived.length === 0 &&
+          (await recordUnanswered("Stopped before this finished."))
+        ) {
+          return;
+        }
         // With nothing kept, this still tells the page that nothing is arriving any more.
         await extend(thread, arrived.filter(readable).map(uncalled));
         return;
       }
-      thread = await extend(thread, reply);
-      const last = reply.at(-1);
-      if (last?.from === "model" && last.end === "pause") continue;
-
-      const calls = pendingToolCalls(reply);
-      if (calls.length === 0) return;
-      // Each call gets a result even when it is not run, so the history can always be sent again.
-      const unrun = (why: string) =>
-        extend(thread, [
-          {
-            from: "tool",
-            content: calls.map((call) =>
-              toolResult(call, [textPart(why)], { error: true }),
-            ),
-          },
-        ]);
-      if (rounds++ >= TOOL_ROUNDS) {
-        await unrun("Not run: too many rounds of tool calls in one answer.");
-        throw new Error(`stopped after ${TOOL_ROUNDS} rounds of tool calls`);
-      }
-      // What one call comes to. A tool that is not there, input that does not fit and a failure are all
-      // told to the model. A call that was stopped is not: it throws, and no result is made up for it.
-      // Nor is a schema that cannot be enforced, which is a mistake in the tool and fails the answer.
-      const resultOf = async (call: ToolCall): Promise<ToolResult> => {
-        try {
-          const called = tools.find((tool) => tool.name === call.name);
-          if (!called) throw new Error(`unknown tool: ${call.name}`);
-          return toolResult(call, await called.run(call, signal));
-        } catch (error) {
-          if (isSchemaError(error)) throw error;
-          signal.throwIfAborted();
-          return toolFailure(call, error);
-        }
-      };
-      let results: readonly ToolResult[];
-      try {
-        results = await Promise.all(calls.map(resultOf));
-      } catch (error) {
-        if (!signal.aborted) throw error;
-        // Stopped while the tools ran.
-        await unrun("Stopped before this finished.");
-        return;
-      }
-      thread = await extend(thread, [{ from: "tool", content: results }]);
-    }
+    } while (lastStored?.from === "model" && lastStored.end === "pause");
   };
 
   return {

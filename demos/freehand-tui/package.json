@@ -1,0 +1,29 @@
+{
+  "name": "freehand-tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive terminal UI demo wrapping the Freehand harness on @ai-patterns/* and @earendil-works/pi-tui.",
+  "bin": {
+    "freehand": "./freehand"
+  },
+  "scripts": {
+    "start": "node -C @ai-patterns/source src/cli.ts",
+    "test": "node -C @ai-patterns/source --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-patterns/agent-loop": "*",
+    "@ai-patterns/conversation": "*",
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-chat-completions": "*",
+    "@ai-patterns/provider-openai": "*",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.10.0",
+    "chalk": "^5.4.1",
+    "openai": "^7.69.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6"
+  }
+}

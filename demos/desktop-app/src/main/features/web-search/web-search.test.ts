@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { textPart, type ToolCall } from "@ai-patterns/conversation";
+import { answerWith } from "@ai-patterns/agent-loop";
 import { cloudflareSearch } from "./cloudflare.ts";
 import { listed, webSearch, type Found, type Search } from "./web-search.ts";
 
@@ -25,7 +26,8 @@ test("the tool searches for what the model asked and hands back the results as a
     [page(1), page(2)]
   );
   const result = await webSearch(search).run(
-    call({ query: "  cayley bacharach  " }),
+    { query: "  cayley bacharach  " },
+    {},
   );
   assert.deepEqual(asked, ["cayley bacharach"]);
   assert.deepEqual(result, [
@@ -63,9 +65,9 @@ test("a long description is cut, kept on one line, and a result with no title go
   assert.equal(long.split("\n").length, 3);
 });
 
-test("a call the model got wrong throws what is wrong with it, and nothing is searched", async () => {
+test("a call the model got wrong returns an error result, and nothing is searched", async () => {
   let searched = 0;
-  const { run } = webSearch(async () => (searched++, []));
+  const answer = answerWith([webSearch(async () => (searched++, []))]);
   for (const [input, why] of [
     [{}, /query is missing/],
     [{ query: 7 }, /query must be a string/],
@@ -78,7 +80,10 @@ test("a call the model got wrong throws what is wrong with it, and nothing is se
     ],
     [{ query: "cats", site: "example.com" }, /site is not expected/],
   ] as const) {
-    await assert.rejects(run(call(input)), why);
+    const res = await answer(call(input));
+    assert.equal(res?.error, true);
+    const msg = res?.content.map((p) => ("text" in p ? p.text : "")).join("") ?? "";
+    assert.match(msg, why);
   }
   assert.equal(searched, 0);
 });
@@ -88,13 +93,13 @@ test("a search that fails throws what went wrong, for the model to be told", asy
     Promise.reject(new Error("web search failed: 403 Authentication error")),
   );
   await assert.rejects(
-    run(call({ query: "cats" })),
+    run({ query: "cats" }, {}),
     /web search failed: 403 Authentication error/,
   );
 });
 
 test("the tool tells the model when to use it, and takes one string", () => {
-  const { name, description, schema } = webSearch(async () => []);
+  const { name, description, schema } = webSearch(async () => []).spec;
   assert.equal(name, "web_search");
   assert.match(description, /recent events/);
   assert.deepEqual(schema, {
