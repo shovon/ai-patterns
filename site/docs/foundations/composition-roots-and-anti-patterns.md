@@ -13,7 +13,7 @@ In `ai-patterns`, an agent is a small, disposable `Provider` composed on demand 
 
 ## Canonical Flat Composition Root
 
-Attach each cross-cutting concern at its own seam—`retryEmpty` on `model`, `runCheckIn` on `tools`, `withApproval` on `dispatch`—and compose `agentWith()` directly at the call site:
+Attach each cross-cutting concern at its own seam and compose `agentWith()` directly at the call site. In the example below, `memorySession`, `retryEmpty` (re-runs silent empty replies), `withApproval` (gates tool execution), and `checkTool` (a sample tool that emits live output to an `onOutput` callback—defined in [Sideband Tool Output](#sideband-tool-output-vs-synthetic-stream-chunks)) are small user-defined helpers rather than `@ai-patterns` builtins:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#flat-composition-root
 
@@ -35,7 +35,7 @@ Because `Session` owns the durable history, swapping models mid-conversation, ca
 
 Avoid hiding `agentWith()` behind a factory call such as `createAgent({ model, cwd, maxRetries, approve, onOutput, onEvent })`. An options bag freezes the set of supported concerns at the factory's parameter list: adding OpenTelemetry tracing, a provider fallback, or a custom turn budget forces editing the options type, threading another field through intermediate functions, and expanding every call site's surface area.
 
-Export small, single-purpose combinators (`retryEmpty`, `withApproval`, `runCheckIn`) or plain `{ system, tools }` data instead, and wire `agentWith()` flat at each composition root.
+Export small, single-purpose combinators (`retryEmpty`, `withApproval`, `checkTool`) or plain `{ system, tools }` data instead, and wire `agentWith()` flat at each composition root.
 
 ## Agent-Agnostic Interactive Threads
 
@@ -79,7 +79,7 @@ When an application spawns agents in multiple places—a TUI, a headless CLI, a 
 | **Dynamic sub-agent (`spawn_worker` tool)** | Cheaper/faster model, isolated `memorySession()`, tighter turn cap, no interactive approval prompt, parent `signal` forwarded for cascading cancellation. |
 | **Canvas card thread** | Read-only tool subset (or no tools), per-card `Session`, independent `AbortController`. |
 
-Compose each child or entrypoint flat at its point of creation while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `runCheckIn`, `createThread`):
+Compose each child or entrypoint flat at its point of creation while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `checkTool`, `createThread`):
 
 <<< ./composition-roots-and-anti-patterns.test.ts#dynamic-spawn
 

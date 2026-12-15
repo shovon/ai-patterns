@@ -86,7 +86,7 @@ const withApproval =
 // #region sideband-output
 // Tool stays blind to terminals, queues, or UIs—it only calls the supplied `onOutput` sink
 // tagged with `context.call?.id`, keeping Provider's stream strictly `Part | End`.
-const runCheckIn = (
+const checkTool = (
   onOutput?: (ev: { callId: string; chunk: string }) => void,
 ) =>
   tool(
@@ -132,7 +132,7 @@ const flakyModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
 // and the resulting `agent` remains a standard `Provider<AnyMessage, Part>`.
 const liveOutput: { callId: string; chunk: string }[] = [];
 const session = memorySession();
-const tools = [runCheckIn((ev) => liveOutput.push(ev))];
+const tools = [checkTool((ev) => liveOutput.push(ev))];
 const dispatch = withApproval(sequential, async () => true);
 const model = retryEmpty(flakyModel, 2);
 
@@ -278,7 +278,7 @@ const spawnWorkerIn = (
         }
       };
       const childTools = [
-        runCheckIn(({ chunk }) => onLog(`[${call?.id}] ${chunk.trim()}`)),
+        checkTool(({ chunk }) => onLog(`[${call?.id}] ${chunk.trim()}`)),
       ];
       const childAgent = agentWith(
         retryEmpty(cappedChildModel),
