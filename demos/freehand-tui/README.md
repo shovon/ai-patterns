@@ -1,0 +1,55 @@
+# Freehand TUI (`demos/freehand-tui`)
+
+Interactive terminal UI demo wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, approval gating, and pluggable `models.json` catalog) on `@ai-patterns/*` and `@earendil-works/pi-tui`.
+
+## Quickstart
+
+From the repo root (after `npm install`):
+
+```sh
+./demos/freehand-tui/freehand
+./demos/freehand-tui/freehand --model openai/gpt-6-astra:high
+./demos/freehand-tui/freehand --model gemini/gemini-4-carbon
+./demos/freehand-tui/freehand --continue
+```
+
+Headless print mode (`-p` or piped stdin):
+
+```sh
+./demos/freehand-tui/freehand -p --model openai "summarize git status"
+git diff | ./demos/freehand-tui/freehand -p --model gemini "review this diff"
+```
+
+## Keybindings & Slash Commands
+
+| Key / Command | Action |
+|---|---|
+| `Enter` / `Shift+Enter` | Submit prompt / insert newline (submitting while busy queues for the next turn) |
+| `Esc` | Cancel active run (kills `bash` process group cleanly without bricking `transcript.json`) or close dialog |
+| `Shift+Tab` | Cycle active model's effort variant (`low` → `medium` → `high`) |
+| `Ctrl+O` | Expand/collapse the most recent `bash` output card or thinking block |
+| `Ctrl+C` (twice when idle) / `Ctrl+D` | Exit cleanly |
+| `/model [ref]` | Switch model/variant mid-session (including cross-vendor) or open picker |
+| `/resume` | Pick and load a previous session for this working directory |
+| `/new` | Start a fresh session |
+| `/yolo` | Toggle auto-approval for mutating `bash` commands |
+
+## XDG Storage & Custom `models.json`
+
+- **Models overlay:** `~/.config/freehand/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the `/patterns/model-catalog` schema — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
+- **Sessions:** `~/.local/share/freehand/sessions/<cwd-slug>/*.json` (target repositories stay clean).
+
+## Module Seams
+
+Each file under `src/` isolates one swappable responsibility:
+
+- `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup) and `bash` tool.
+- `session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, `withRollback`.
+- `store.ts` — XDG config/session paths and per-cwd session listing.
+- `approval.ts` — `createBashPolicy`, `strictSequential`, `withApproval`, `withToolLifecycle`.
+- `decorators.ts` — Generic `Provider` decorators (`retryTransient`, `retryEmpty`, `withTurnNotice`).
+- `meter.ts` — Dynamic-pricing `createMeter` and `capped` budget guard.
+- `catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
+- `thread.ts` — Agent-agnostic `createThread(agent, session, system)` (prompt queue, `AbortController`, zero-orphan-`tool_call` safety, prompt restoration — zero local imports; works for 1 TUI pane or N concurrent canvas agents).
+- `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and composition root stacking the Freehand combinators directly onto `agentWith`.
+- `cli.ts` — Argument parsing, `.env` loading, and direct combinator composition for `-p` print mode vs. `startTui(...)`.
