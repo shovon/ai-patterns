@@ -1,10 +1,25 @@
 # Composition Roots & Anti-Patterns
 
-Treating an AI agent as a single, long-lived, all-purpose object tends to produce the opposite of flexibility. As soon as an application needs a CLI flag, a TUI approval prompt, a background worker, or concurrent canvas threads, a monolithic `SuperAgent` or `createAgent(options)` wrapper accumulates boolean switches, callback bags, and lifecycle events until every new call site has to work around it.
+Treating an AI agent as a single, long-lived, all-purpose object tends to produce the opposite of flexibility. As soon as an application needs a CLI flag, a TUI approval prompt, a background worker, or concurrent canvas threads, a monolithic `SuperAgent` or options-bag wrapper accumulates boolean switches, callback bags, and lifecycle events until every new call site has to work around it.
 
 In `ai-patterns`, an agent is a small, disposable `Provider` composed on demand at each entrypoint or spawn site. Conversation state endures as plain data (`AnyMessage[]` inside a `Session`); the agent itself is ephemeral compute wired from `agentLoop()` or `agentWith()` plus independent combinators, used for the task at hand, and discarded when the stream closes.
 
-## Disposable Primitives vs. Monolithic Agents
+> [!IMPORTANT]
+> **Composition Rules**
+> - Compose `agentLoop()` or `agentWith()` directly at each entrypoint or spawn site (`cli.ts`, `tui.ts`, route handler, or tool runner).
+> - Do **not** wrap `agentLoop()` or `agentWith()` in `createAgent(...)` factories, `*Options` config bags, or `*Controller` classes.
+> - Keep every composed agent a standard `Provider<AnyMessage, Part>` emitting only canonical `Part | End` chunks—never yield custom progress chunks and never write to `process.stdout` inside tool runners.
+> - Pass live tool output, approvals, and telemetry through explicit closure callbacks and `Provider` / `Tool` / `Execute` combinators.
+
+## Canonical Flat Composition Root
+
+Attach each cross-cutting concern at its own seam—`retryEmpty` on `model`, `runCheckIn` on `tools`, `withApproval` on `dispatch`—and compose `agentWith()` directly at the call site:
+
+<<< ./composition-roots-and-anti-patterns.test.ts#flat-composition-root
+
+Because `agent` remains a standard `Provider<AnyMessage, Part>`, the same composition root can wrap `agent` with `traced()`, pass `agent` to `text()`, stream `agent` into a TUI, or expose `agent` over an HTTP endpoint without modifying any helper.
+
+### Disposable Primitives vs. Monolithic Agents
 
 Separating enduring state, ephemeral compute, and interactive lifecycle keeps each layer replaceable without adding configuration flags:
 
@@ -14,48 +29,17 @@ Separating enduring state, ephemeral compute, and interactive lifecycle keeps ea
 | **Agent (`Provider`)** | Composed via `agentLoop()` or `agentWith()` plus model, tool, and dispatch combinators. | Ephemeral—constructed at a composition root or spawn site and discarded after use. | Model calls, tool execution, retries, budgets, and approvals wired at that site. |
 | **Interactive Thread / Runner** | Drives a UI turn (`send`, `cancel`, queue, abort safety) over an arbitrary `(Provider, Session)` pair. | Lives as long as the open tab, pane, or canvas card. | `Provider` stream (`Part \| End`), `Session`, and `AbortSignal`—nothing about tools, models, or policies. |
 
-Because `Session` owns the durable history, swapping models mid-conversation, cancelling a runaway run, spawning five concurrent agents on a canvas, or nesting a cheaper sub-agent inside a tool call requires no shared god-object. Each call site composes only the combinators its workflow needs.
+Because `Session` owns the durable history, swapping models mid-conversation, cancelling a runaway run, spawning five concurrent agents on a canvas, or nesting a cheaper sub-agent inside a tool call requires no shared god-object.
 
-## Options-Bag Agent Factories
+### Anti-Pattern: Options-Bag Agent Factories
 
-The most common relapse when moving from a quick script to an application is wrapping `agentWith()` behind a convenience function that accepts a flat options object:
+Avoid hiding `agentWith()` behind a factory call such as `createAgent({ model, cwd, maxRetries, approve, onOutput, onEvent })`. An options bag freezes the set of supported concerns at the factory's parameter list: adding OpenTelemetry tracing, a provider fallback, or a custom turn budget forces editing the options type, threading another field through intermediate functions, and expanding every call site's surface area.
 
-```ts
-// Avoid: hides `agentWith()` behind a closed options bag and forces every
-// future concern (retries, budgets, tracing, approvals) to add another field.
-type AgentOptions = {
-  model: Provider<AnyMessage, Part>;
-  cwd: string;
-  maxRetries?: number;
-  approve?: (call: ToolCall) => Promise<boolean>;
-  onOutput?: (ev: { callId: string; chunk: string }) => void;
-  onEvent?: (ev: unknown) => void;
-};
+Export small, single-purpose combinators (`retryEmpty`, `withApproval`, `runCheckIn`) or plain `{ system, tools }` data instead, and wire `agentWith()` flat at each composition root.
 
-export const createAgent = (opts: AgentOptions) => {
-  // Internally threads opts.cwd, opts.approve, opts.maxRetries, opts.onOutput...
-  // Callers can no longer wrap `model`, `dispatch`, or `tools` independently.
-};
-```
+## Agent-Agnostic Interactive Threads
 
-An options bag freezes the set of supported concerns at the factory's parameter list. Adding OpenTelemetry tracing, a provider fallback, or a custom turn budget means editing `AgentOptions`, threading another field through intermediate functions, and expanding every call site's surface area.
-
-Instead, compose the combinators flat at the composition root. Each concern attaches at its own seam—`retryEmpty` on `model`, `runCheckIn` on `tools`, `withApproval` on `dispatch`—and the resulting `agent` stays a plain `Provider<AnyMessage, Part>`:
-
-<<< ./composition-roots-and-anti-patterns.test.ts#flat-composition-root
-
-Because `agent` remains a standard `Provider`, the same composition root can wrap `agent` with `traced()`, pass `agent` to `text()`, stream `agent` into a TUI, or expose `agent` over an HTTP endpoint without modifying any helper.
-
-## Monolithic Interactive Controllers
-
-Interactive applications—TUIs, desktop apps, and multi-card web canvases—often introduce a second form of the options-bag anti-pattern: a `createAgentController(opts)` module that constructs the model, tools, session, approval policy, and retry logic *inside* the UI state machine and re-emits everything through a large discriminated-union event bus (`text_delta`, `bash_stdout`, `approval_requested`, `retry`, `budget_warning`, …).
-
-That coupling breaks two seams at once:
-
-1. **The UI runner becomes tied to one agent stack.** You cannot reuse the same turn runner for a tool-free summarization card, a read-only code reviewer, and a shell-equipped worker without adding mode flags to the controller.
-2. **Every new combinator forces an event-bus schema change.** Adding a new tool or retry policy requires editing the controller's union type and every subscriber switch statement.
-
-Keep the interactive thread runner strictly agent-agnostic: accept an already-composed `(agent, session)` pair and manage only `send()`, `cancel()`, prompt queueing, and `AbortSignal` cleanup (such as rolling back if cancellation interrupts a pending `tool_call`).
+Keep interactive runners for TUIs, desktop apps, and multi-card canvases strictly agent-agnostic: accept an already-composed `(agent, session)` pair and manage only `send()`, `cancel()`, prompt queueing, and `AbortSignal` cleanup (such as rolling back if cancellation interrupts a pending `tool_call`):
 
 <<< ./composition-roots-and-anti-patterns.test.ts#thread-boundary
 
@@ -65,26 +49,28 @@ In this split:
 - Creating a TUI pane means instantiating one `createThread(agent, session)`. Creating a multi-card canvas means instantiating `N` independent `createThread(agentN, sessionN)` instances—cancelling Thread A mid-tool cleans up Thread A's pending tool calls without disturbing Thread B.
 - UI-specific sidebands (approvals, live command output, turn notices) are bound directly in the composition root via closures before `agent` is handed to `createThread()`.
 
-## Synthetic Progress Chunks on Provider Streams
+### Anti-Pattern: Monolithic Interactive Controllers
 
-When adding live shell output or tool progress indicators, it is tempting to yield custom chunk variants (such as `{ type: "bash_stdout_delta", text }`) onto the `Provider` async generator stream, or to have tools write directly to `process.stdout`.
+Avoid `createAgentController(opts)` modules that construct the model, tools, session, approval policy, and retry logic *inside* the UI state machine and re-emit everything through a large discriminated-union event bus (`text_delta`, `bash_stdout`, `approval_requested`, `retry`, `budget_warning`, …). That coupling ties the UI runner to a single agent stack (preventing reuse across tool-free cards, read-only reviewers, and shell workers) and forces an event-bus schema edit every time you add a combinator.
 
-Both shortcuts break composability:
+## Sideband Tool Output vs. Synthetic Stream Chunks
 
-- **Synthetic stream chunks pollute `Part | End`.** Downstream consumers—`append()`, `text()`, `Session`, `@ai-patterns/observer`, and HTTP endpoints (`@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`)—expect canonical `Part | End` values. Custom chunk types either fail type-checking or leak into persisted history.
-- **Direct `process.stdout` writes couple tools to a terminal.** The same tool cannot run cleanly inside a TUI raw-mode screen, a web server, or a parallel sub-agent test without interleaving output across runs.
-
-Instead, inject an explicit sideband callback into the tool factory at the composition root and tag each event with `context.call?.id` from `ToolContext`:
+To stream live shell output or tool progress without coupling tools to a terminal or polluting `Provider`'s stream, inject an explicit sideband callback into the tool factory at the composition root and tag each event with `context.call?.id` from `ToolContext`:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#sideband-output
 
 The tool stays unaware of terminals, TUI cards, or WebSockets; the `Provider` stream stays pure `Part | End`; and callers running parallel tool calls can route live output to the exact UI card or log line matching `callId`.
 
-## Premature DRY Across Spawn Points
+### Anti-Pattern: Synthetic Chunks and Direct `stdout` Writes
 
-Once an application has more than one place that creates an agent—for example `cli.ts`, `tui.ts`, a background job, and a `spawn_worker` tool—there is a strong temptation to unify all of them behind one shared `createMyAgent(opts)` factory so the 10–15 lines of wiring are not repeated.
+Avoid two common shortcuts when wiring live tool output:
 
-In practice, different spawn points almost always diverge:
+- **Yielding synthetic chunks onto `Provider` streams** (such as custom `bash_stdout_delta` objects): downstream consumers—`append()`, `text()`, `Session`, `@ai-patterns/observer`, and HTTP endpoints (`@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`)—expect canonical `Part | End` values. Custom chunk types break type-checking or leak into persisted history.
+- **Writing directly to `process.stdout` inside tool runners:** couples the tool to a single terminal and interleaves output in TUI raw-mode screens, web servers, and parallel sub-agent runs.
+
+## Point-of-Creation Spawning vs. Premature DRY
+
+When an application spawns agents in multiple places—a TUI, a headless CLI, a canvas card, and a `spawn_worker` tool—each spawn point usually needs a different stack:
 
 | Spawn Point | Typical Wiring |
 |---|---|
@@ -93,11 +79,15 @@ In practice, different spawn points almost always diverge:
 | **Dynamic sub-agent (`spawn_worker` tool)** | Cheaper/faster model, isolated `memorySession()`, tighter turn cap, no interactive approval prompt, parent `signal` forwarded for cascading cancellation. |
 | **Canvas card thread** | Read-only tool subset (or no tools), per-card `Session`, independent `AbortController`. |
 
-Unifying divergent call sites behind one parameterized factory recreates the monolithic options bag under the banner of DRY. Repeat the 10 lines of flat combinator wiring at each composition root—and inside dynamic tool runners—while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `runCheckIn`, `createThread`):
+Compose each child or entrypoint flat at its point of creation while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `runCheckIn`, `createThread`):
 
 <<< ./composition-roots-and-anti-patterns.test.ts#dynamic-spawn
 
-Point-of-creation composition makes asymmetric child stacks trivial: `spawn_worker` binds `fastModel`, a per-worker turn cap, a prefixed sideband log sink, and the parent's `signal` in ~20 lines without adding a single flag to any shared agent factory.
+Point-of-creation composition makes asymmetric child stacks trivial: `spawnWorkerIn` binds `fastModel`, a per-worker turn cap, a prefixed sideband log sink, and the parent's `signal` in ~20 lines without adding a single flag to any shared factory.
+
+### Anti-Pattern: Unifying Divergent Call Sites Behind One Factory
+
+Avoid deduplicating 10–15 lines of flat `agentWith(...)` wiring across divergent entrypoints (`cli.ts`, `tui.ts`, `spawn_worker`) into a shared `createAppAgent(opts)` helper. The first behavioral difference between two callers immediately introduces optional flags (`approve?: ...`, `maxTurns?: ...`, `interactive?: boolean`), recreating the monolithic options bag under the banner of DRY.
 
 ## Three-Question Seam Check
 
@@ -105,9 +95,22 @@ Before introducing a new helper, wrapper, or module boundary around an agent, ru
 
 | Question | Warning Sign | Preferred Fix |
 |---|---|---|
-| **1. Does the function hide `agentLoop()` / `agentWith()` behind an options object?** | `createAgent({ model, tools, retries, approval, onOutput })` | Return plain data (`{ system, tools }`) or single-purpose combinators, and compose `agentWith()` flat at the caller's composition root. |
+| **1. Does the function hide `agentLoop()` / `agentWith()` behind an options object?** | A factory taking `{ model, tools, retries, approval, onOutput }` | Return plain data (`{ system, tools }`) or single-purpose combinators, and compose `agentWith()` flat at the caller's composition root. |
 | **2. Are you threading parameters through a wrapper just to reach an inner layer?** | A runner or controller accepts `cwd`, `policy`, or `onBashOutput` only to pass them into a tool or dispatch function inside. | Construct the tool and dispatch combinators at the composition root and pass the resulting `Provider` (or `(Provider, Session)`) inward. |
 | **3. Can a caller still pass the result directly to `traced()`, `text()`, `append()`, or an HTTP endpoint?** | The helper returns a custom controller class, buffers with `text()` internally, or yields non-canonical chunk shapes. | Keep the composed agent a standard `Provider<AnyMessage, Part>` and route live tool progress or approvals through explicit closure capabilities. |
+
+## Project Rules Snippet (`AGENTS.md` / `CLAUDE.md`)
+
+When using coding agents in a repository built on `ai-patterns`, paste these rules into your project's `AGENTS.md` or `CLAUDE.md` so the constraints stay active across multi-file edits:
+
+```markdown
+## ai-patterns Composition Rules
+
+- Compose `agentLoop()` or `agentWith()` flat at each entrypoint or spawn site (`cli.ts`, `tui.ts`, route handler, tool runner). Repeating ~10 lines of combinator wiring across divergent entrypoints is preferred over parameterizing a shared factory.
+- Do not define `createAgent(opts)`, `*Options` config bags, or `*Controller` classes around `agentLoop()` / `agentWith()`. Export single-purpose combinators (`Provider -> Provider`, `Tool -> Tool`, `Execute` wrappers) or plain `{ system, tools }` data instead.
+- Keep interactive UI runners (`createThread(agent, session)`) strictly agent-agnostic: accept a composed `Provider<AnyMessage, Part>` and `Session` with zero imports from tools, model catalogs, or approval policies.
+- Keep `Provider` streams strictly canonical `Part | End`. Never yield synthetic progress chunks and never call `process.stdout.write` inside tools; inject sideband callbacks at the composition root tagged with `context.call?.id`.
+```
 
 ## Related Pages
 
