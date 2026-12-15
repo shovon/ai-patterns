@@ -7,6 +7,17 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import Anthropic from '@anthropic-ai/sdk';
+import {
+  isEnd,
+  isToolCall,
+  toolFailure,
+  type Part,
+  type PortableMessage,
+  type Provider,
+  type Request,
+  type Takes,
+} from '@ai-patterns/conversation';
+import { answerWith, loop, type Answer } from '@ai-patterns/agent-loop';
 import { anthropic, cleaned, type AnthropicSettings } from '@ai-patterns/provider-anthropic';
 import { openMigrated } from './sqlite.ts';
 import { settings } from './settings.ts';
@@ -15,6 +26,7 @@ import { webSearch } from './features/web-search/web-search.ts';
 import { createThreads } from './features/threads/threads.ts';
 import { sqliteStore, THREAD_MIGRATIONS } from './features/threads/sqlite-store.ts';
 import { broadcastThreads, registerThreadsIpc } from './features/threads/threads-ipc.ts';
+import type { ModelPart } from '../shared/threads.ts';
 
 // Electron names `userData` after `productName`, which is a display name and
 // may change. The directory is named here instead, so a rename never strands
@@ -89,13 +101,46 @@ app.on('ready', () => {
     thinking: { type: 'adaptive', display: 'summarized' },
   } satisfies AnthropicSettings;
 
+  // The provider sends the history it is given. A thread here may hold a turn that was stopped
+  // with its calls unanswered, which Anthropic refuses, so the history is cleaned before it goes.
+  const model: Provider<PortableMessage, ModelPart> = (request) =>
+    claude({ ...request, messages: cleaned(request.messages), settings: opus });
+
+  // Compose the agent directly at the composition root when web search is enabled.
+  const tools = search ? [webSearch(cloudflareSearch({ fetch, ...search, limit: 5 }))] : [];
+  const strict = (answer: Answer): Answer => async (call, signal) =>
+    (await answer(call, signal)) ?? toolFailure(call, new Error(`unknown tool: ${call.name}`));
+  const cappedRounds =
+    <R, Out extends Part>(provider: Takes<R, Out>, maxRounds: number): Takes<R, Out> =>
+    async function* (request) {
+      let rounds = 0;
+      let hasCalls = false;
+      for await (const chunk of provider(request)) {
+        if (isToolCall(chunk)) hasCalls = true;
+        yield chunk;
+        if (isEnd(chunk)) {
+          if (hasCalls && rounds++ >= maxRounds) {
+            throw new Error(`too many rounds of tool calls (${maxRounds}) in one answer.`);
+          }
+          hasCalls = false;
+        }
+      }
+    };
+
+  const agent =
+    tools.length > 0
+      ? cappedRounds(
+          loop(
+            (req: Request<PortableMessage>) => model({ ...req, tools: tools.map((t) => t.spec) }),
+            strict(answerWith(tools)),
+          ),
+          8,
+        )
+      : model;
+
   const threads = createThreads({
     store: sqliteStore(db),
-    // The provider sends the history it is given. A thread here may hold a turn that was stopped
-    // with its calls unanswered, which Anthropic refuses, so the history is cleaned before it goes.
-    provider: (request) => claude({ ...request, messages: cleaned(request.messages), settings: opus }),
-    // What the model may call. It decides when; the tool's description is what it goes by.
-    tools: search ? [webSearch(cloudflareSearch({ fetch, ...search, limit: 5 }))] : [],
+    provider: agent,
     newId: randomUUID,
     emit: broadcastThreads,
   });

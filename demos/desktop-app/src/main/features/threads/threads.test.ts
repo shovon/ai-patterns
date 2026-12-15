@@ -1,8 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parse, textPart, type AnyMessage, type End, type Output, type PortableMessage, type Provider } from '@ai-patterns/conversation';
+import {
+  isEnd,
+  isToolCall,
+  textPart,
+  toolFailure,
+  type AnyMessage,
+  type End,
+  type Output,
+  type Part,
+  type PortableMessage,
+  type Provider,
+  type Request,
+  type Takes,
+  type ToolResult,
+  type ToolSpec,
+} from '@ai-patterns/conversation';
+import { answerWith, loop, tool, type Answer } from '@ai-patterns/agent-loop';
 import { children, path } from '../../../shared/tree.ts';
-import { createThreads, titleOf, TOOL_ROUNDS, type Tool } from './threads.ts';
+import { createThreads, titleOf } from './threads.ts';
 import { memoryStore } from './memory-store.ts';
 import type { ModelPart, ThreadEvent } from '../../../shared/threads.ts';
 
@@ -24,11 +40,11 @@ const scripted = (...turns: (ModelPart | End | Error)[][]) => {
   return Object.assign(provider, { seen });
 };
 
-const setup = (provider: Provider<PortableMessage, ModelPart>, tools?: readonly Tool[]) => {
+const setup = (provider: Provider<PortableMessage, ModelPart | ToolResult>) => {
   const events: ThreadEvent[] = [];
   const store = memoryStore();
   let n = 0;
-  const threads = createThreads({ store, provider, tools, newId: () => `id${++n}`, emit: (event) => events.push(event) });
+  const threads = createThreads({ store, provider, newId: () => `id${++n}`, emit: (event) => events.push(event) });
   const current = async (id: string) => (await store.thread(id))?.current ?? null;
   // Says it where the thread is, as the composer does.
   const go = async (id: string, text: string) => threads.send(id, await current(id), text);
@@ -508,27 +524,57 @@ test('a turn stopped while the model was still only thinking keeps nothing: ther
   assert.deepEqual(await shown(id), ['user: name a colour']);
 });
 
-// ── Tools ───────────────────────────────────────────────────────────────────
+// ── Composed Agent Providers (via @ai-patterns/agent-loop) ─────────────────
 
 const calls = (id: string, name: string, input: unknown = {}): ModelPart => ({ type: 'tool_call', id, name, input });
+const strict = (answer: Answer): Answer => async (call, signal) =>
+  (await answer(call, signal)) ?? toolFailure(call, new Error(`unknown tool: ${call.name}`));
+const cappedRounds =
+  <R, Out extends Part>(provider: Takes<R, Out>, maxRounds: number): Takes<R, Out> =>
+  async function* (request) {
+    let rounds = 0;
+    let hasCalls = false;
+    for await (const chunk of provider(request)) {
+      if (isToolCall(chunk)) hasCalls = true;
+      yield chunk;
+      if (isEnd(chunk)) {
+        if (hasCalls && rounds++ >= maxRounds) {
+          throw new Error(`too many rounds of tool calls (${maxRounds}) in one answer.`);
+        }
+        hasCalls = false;
+      }
+    }
+  };
+const composeAgent = (
+  model: Provider<PortableMessage, ModelPart>,
+  tools: Parameters<typeof answerWith>[0],
+  maxRounds = 8,
+): Provider<PortableMessage, ModelPart | ToolResult> =>
+  cappedRounds(
+    loop(
+      (req: Request<PortableMessage>) =>
+        model({ ...req, ...(tools.length > 0 && { tools: tools.map((t) => t.spec) }) }),
+      strict(answerWith(tools)),
+    ),
+    maxRounds,
+  );
+
 // A tool that looks a word up in a small book, and records what it was asked.
 const lookup = (book: Record<string, string>) => {
   const asked: string[] = [];
-  const told = {
-    name: 'look_up',
-    description: 'Looks a word up.',
-    schema: { type: 'object', properties: { word: { type: 'string' } }, required: ['word'] },
-  } as const;
-  const made: Tool = {
-    ...told,
-    run: async (call) => {
-      const { word } = parse(told.schema, call.input);
+  const made = tool(
+    {
+      name: 'look_up',
+      description: 'Looks a word up.',
+      schema: { type: 'object', properties: { word: { type: 'string' } }, required: ['word'] },
+    },
+    async ({ word }) => {
       asked.push(word);
       const found = book[word];
       if (found === undefined) throw new Error(`no entry for ${word}`);
       return [textPart(found)];
     },
-  };
+  );
   return Object.assign(made, { asked });
 };
 // What a tool message holds, as "id: text" with a mark on a failure.
@@ -536,9 +582,9 @@ const results = (message: PortableMessage | undefined) =>
   message?.from === 'tool' ? message.content.map((r) => `${r.id}: ${r.error ? 'ERROR ' : ''}${r.content.map((p) => ('text' in p ? p.text : '')).join('')}`) : [];
 
 test('a turn that asks for a tool gets it run, and the model is asked again with the result', async () => {
-  const provider = scripted([say('Let me look.'), calls('c1', 'look_up', { word: 'azure' }), stop], [say('A shade of blue.'), stop]);
+  const model = scripted([say('Let me look.'), calls('c1', 'look_up', { word: 'azure' }), stop], [say('A shade of blue.'), stop]);
   const book = lookup({ azure: 'the blue of a clear sky' });
-  const { threads, store, events } = setup(provider, [book]);
+  const { threads, store, events } = setup(composeAgent(model, [book]));
   const { id } = await threads.create();
   await threads.send(id, null, 'what is azure?');
 
@@ -550,7 +596,7 @@ test('a turn that asks for a tool gets it run, and the model is asked again with
   ]);
   assert.deepEqual(results(items[2]?.message), ['c1: the blue of a clear sky']);
   // The second request holds the call and its result.
-  assert.deepEqual(lines(provider.seen[1] ?? []), ['user: what is azure?', 'model: Let me look.[tool_call]', 'tool: [tool_result]']);
+  assert.deepEqual(lines(model.seen[1] ?? []), ['user: what is azure?', 'model: Let me look.[tool_call]', 'tool: [tool_result]']);
   // The page is told of each as it is stored.
   assert.deepEqual(events.filter((event) => event.type === 'changed').map(told), [
     'added id2 now at id2', 'added id3 now at id3', 'added id4 now at id4', 'added id5 now at id5',
@@ -558,56 +604,56 @@ test('a turn that asks for a tool gets it run, and the model is asked again with
 });
 
 test('several calls in one turn are all run, and their results go back together', async () => {
-  const provider = scripted([calls('c1', 'look_up', { word: 'azure' }), calls('c2', 'look_up', { word: 'ochre' }), stop], [say('Blue and yellow.'), stop]);
-  const { threads, store } = setup(provider, [lookup({ azure: 'blue', ochre: 'yellow' })]);
+  const model = scripted([calls('c1', 'look_up', { word: 'azure' }), calls('c2', 'look_up', { word: 'ochre' }), stop], [say('Blue and yellow.'), stop]);
+  const { threads, store } = setup(composeAgent(model, [lookup({ azure: 'blue', ochre: 'yellow' })]));
   const { id } = await threads.create();
   await threads.send(id, null, 'azure and ochre?');
   assert.deepEqual(results((await store.items(id))[2]?.message), ['c1: blue', 'c2: yellow']);
 });
 
 test('a tool that fails, and a tool that is not there, are results too: the model reads them and goes on', async () => {
-  const provider = scripted([calls('c1', 'look_up', { word: 'mauve' }), calls('c2', 'fly'), stop], [say('I could not find it.'), stop]);
-  const { threads, store, shown } = setup(provider, [lookup({})]);
+  const model = scripted([calls('c1', 'look_up', { word: 'mauve' }), calls('c2', 'fly'), stop], [say('I could not find it.'), stop]);
+  const { threads, store, shown } = setup(composeAgent(model, [lookup({})]));
   const { id } = await threads.create();
   await threads.send(id, null, 'what is mauve?');
   assert.deepEqual(results((await store.items(id))[2]?.message), ['c1: ERROR no entry for mauve', 'c2: ERROR unknown tool: fly']);
   assert.equal((await shown(id)).at(-1), 'model: I could not find it.');
 });
 
-test('with no tools, none are offered: the request does not mention them', async () => {
+test('with no tools, a bare model receives no tools field; a composed agent passes its tool specs', async () => {
   const requests: object[] = [];
-  const provider: Provider<PortableMessage, ModelPart> = async function* (request) {
+  const model: Provider<PortableMessage, ModelPart> = async function* (request) {
     requests.push(request);
     yield say('blue');
     yield stop;
   };
-  const without = setup(provider);
+  const without = setup(model);
   await without.threads.send((await without.threads.create()).id, null, 'name a colour');
-  const withOne = setup(provider, [lookup({})]);
+  const withOne = setup(composeAgent(model, [lookup({})]));
   await withOne.threads.send((await withOne.threads.create()).id, null, 'name a colour');
   assert.equal('tools' in (requests[0] ?? {}), false);
-  assert.deepEqual((requests[1] as { tools: Tool[] }).tools.map((offered) => offered.name), ['look_up']);
+  assert.deepEqual((requests[1] as { tools: ToolSpec[] }).tools.map((offered) => offered.name), ['look_up']);
 });
 
 test('a tool whose schema cannot be enforced is a mistake in the code: the answer fails, and the model is not told', async () => {
-  const schema = { type: 'string', pattern: '^a' };
-  const broken: Tool = { name: 'look_up', description: 'Looks a word up.', schema, run: async (call) => [textPart(String(parse(schema, call.input)))] };
-  const provider = scripted([calls('c1', 'look_up', 'azure'), stop], [say('Never asked.'), stop]);
-  const { threads } = setup(provider, [broken]);
+  const broken = tool(
+    { name: 'look_up', description: 'Looks a word up.', schema: { type: 'string', pattern: '^a' } },
+    async (input) => [textPart(String(input))],
+  );
+  const model = scripted([calls('c1', 'look_up', 'azure'), stop], [say('Never asked.'), stop]);
+  const { threads } = setup(composeAgent(model, [broken]));
   const { id } = await threads.create();
   await assert.rejects(threads.send(id, null, 'what is azure?'), /"pattern" is not one this enforces/);
-  assert.equal(provider.seen.length, 1);
+  assert.equal(model.seen.length, 1);
 });
 
 test('stopped while a tool runs: every call still gets a result, so the thread can go on', async () => {
-  const slow: Tool = {
-    name: 'look_up',
-    description: 'Looks a word up, slowly.',
-    schema: { type: 'object' },
-    run: (_input, signal) => new Promise<Output>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))),
-  };
-  const provider = scripted([calls('c1', 'look_up'), calls('c2', 'look_up'), stop], [say('Never mind.'), stop]);
-  const { threads, store, go } = setup(provider, [slow]);
+  const slow = tool(
+    { name: 'look_up', description: 'Looks a word up, slowly.', schema: { type: 'object' } },
+    (_input, { signal }) => new Promise<Output>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+  );
+  const model = scripted([calls('c1', 'look_up'), calls('c2', 'look_up'), stop], [say('Never mind.'), stop]);
+  const { threads, store, go } = setup(composeAgent(model, [slow]));
   const { id } = await threads.create();
   const sending = threads.send(id, null, 'what is azure?');
   await settle();
@@ -617,18 +663,18 @@ test('stopped while a tool runs: every call still gets a result, so the thread c
   assert.deepEqual(results((await store.items(id))[2]?.message), ['c1: ERROR Stopped before this finished.', 'c2: ERROR Stopped before this finished.']);
   // What is sent next has a result for each call.
   await go(id, 'never mind');
-  assert.deepEqual(lines(provider.seen[1] ?? []), ['user: what is azure?', 'model: [tool_call][tool_call]', 'tool: [tool_result][tool_result]', 'user: never mind']);
+  assert.deepEqual(lines(model.seen[1] ?? []), ['user: what is azure?', 'model: [tool_call][tool_call]', 'tool: [tool_result][tool_result]', 'user: never mind']);
 });
 
 test('a turn stopped after it asked for a tool is kept without the call, which was never run', async () => {
   const stall = stalling();
-  const provider: Provider<PortableMessage, ModelPart> = async function* (request) {
+  const model: Provider<PortableMessage, ModelPart> = async function* (request) {
     yield say('Let me look.');
     yield calls('c1', 'look_up', { word: 'azure' });
     yield* stall(request);
   };
   const book = lookup({ azure: 'blue' });
-  const { threads, store } = setup(provider, [book]);
+  const { threads, store } = setup(composeAgent(model, [book]));
   const { id } = await threads.create();
   const sending = threads.send(id, null, 'what is azure?');
   await settle();
@@ -639,20 +685,21 @@ test('a turn stopped after it asked for a tool is kept without the call, which w
   assert.deepEqual((await store.items(id))[1]?.message, { from: 'model', content: [{ type: 'text', text: 'Let me look.' }] });
 });
 
-test('a model that never stops asking for tools is stopped, with every call it made answered', async () => {
+test('a model that never stops asking for tools is stopped by cappedRounds, with every call it made answered', async () => {
   let n = 0;
-  const provider: Provider<PortableMessage, ModelPart> = async function* () {
+  const maxRounds = 8;
+  const model: Provider<PortableMessage, ModelPart> = async function* () {
     yield calls(`c${++n}`, 'look_up', { word: 'azure' });
     yield stop;
   };
   const book = lookup({ azure: 'blue' });
-  const { threads, store } = setup(provider, [book]);
+  const { threads, store } = setup(composeAgent(model, [book], maxRounds));
   const { id } = await threads.create();
-  await assert.rejects(threads.send(id, null, 'what is azure?'), new RegExp(`stopped after ${TOOL_ROUNDS} rounds of tool calls`));
+  await assert.rejects(threads.send(id, null, 'what is azure?'), /too many rounds of tool calls \(8\)/);
 
-  assert.equal(book.asked.length, TOOL_ROUNDS);
+  assert.equal(book.asked.length, maxRounds);
   // The last calls were not run, and are told so: no call is left without a result.
   const items = await store.items(id);
-  assert.deepEqual(results(items.at(-1)?.message), [`c${TOOL_ROUNDS + 1}: ERROR Not run: too many rounds of tool calls in one answer.`]);
-  assert.equal(items.filter((item) => item.message.from === 'tool').length, TOOL_ROUNDS + 1);
+  assert.deepEqual(results(items.at(-1)?.message), [`c${maxRounds + 1}: ERROR Not run: too many rounds of tool calls (${maxRounds}) in one answer.`]);
+  assert.equal(items.filter((item) => item.message.from === 'tool').length, maxRounds + 1);
 });
