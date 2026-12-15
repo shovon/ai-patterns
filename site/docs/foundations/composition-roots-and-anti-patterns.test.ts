@@ -84,30 +84,45 @@ const withApproval =
     );
 
 // #region sideband-output
-// Tool stays blind to terminals, queues, or UIs—it only calls the supplied `onOutput` sink
-// tagged with `context.call?.id`, keeping Provider's stream strictly `Part | End`.
-const checkTool = (
+type Exec = (
+  command: string,
+  onChunk: (chunk: string) => void,
+  signal?: AbortSignal,
+) => Promise<string>;
+
+// Tool stays blind to terminals, queues, or UIs:
+// - `onOutput` streams live chunks out-of-band to the caller/UI, tagged with `context.call?.id`.
+// - `return [textPart(output)]` returns the final output to the model as a normal ToolResult.
+const shellTool = (
+  exec: Exec,
   onOutput?: (ev: { callId: string; chunk: string }) => void,
 ) =>
   tool(
     {
-      name: "run_check",
-      description: "Run a workspace check and return its summary.",
+      name: "shell",
+      description: "Run a shell command and return its output.",
       schema: {
         type: "object",
-        properties: { target: { type: "string" } },
-        required: ["target"],
+        properties: { command: { type: "string" } },
+        required: ["command"],
       },
     },
-    async ({ target }, { call }) => {
-      const lines = [`checking ${target}...`, `${target}: ok`];
-      for (const line of lines) {
-        onOutput?.({ callId: call?.id ?? "", chunk: `${line}\n` });
-      }
-      return [textPart(lines.join("\n"))];
+    async ({ command }, { call, signal }) => {
+      const output = await exec(
+        command,
+        (chunk) => onOutput?.({ callId: call?.id ?? "", chunk }),
+        signal,
+      );
+      return [textPart(output)];
     },
   );
 // #endregion sideband-output
+
+const exec: Exec = async (command, onChunk) => {
+  const chunks = [`$ ${command}\n`, `${command}: 0 errors\n`];
+  for (const chunk of chunks) onChunk(chunk);
+  return chunks.join("");
+};
 
 let flakyHits = 0;
 const flakyModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -119,35 +134,37 @@ const flakyModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
   }
   const seen = toldSince(messages);
   if (seen.length === 0) {
-    yield calls("c1", "run_check", { target: "lint" });
+    yield calls("c1", "shell", { command: "npm run lint" });
     yield { type: "end", reason: "stop", usage: { input: 20, output: 10 } };
     return;
   }
-  yield textPart(`Check finished: ${seen[0]!.split("\n").at(-1)}`);
+  yield textPart(`Lint finished: ${seen[0]!.trim().split("\n").at(-1)}`);
   yield { type: "end", reason: "stop", usage: { input: 30, output: 10 } };
 };
 
 // #region flat-composition-root
-// Compose directly at the call site: every concern lives on its own combinator,
-// and the resulting `agent` remains a standard `Provider<AnyMessage, Part>`.
+// Compose directly at the call site: every concern attaches at its own seam,
+// and the resulting `agent` stays a standard `Provider<AnyMessage, Part>`.
 const liveOutput: { callId: string; chunk: string }[] = [];
 const session = memorySession();
-const tools = [checkTool((ev) => liveOutput.push(ev))];
+const tools = [shellTool(exec, (ev) => liveOutput.push(ev))];
 const dispatch = withApproval(sequential, async () => true);
 const model = retryEmpty(flakyModel, 2);
 
 const agent = agentWith(model, tools, session, dispatch);
 
 const reply = await text(
-  agent({ messages: [user(textPart("Run lint."))] }),
+  agent({ messages: [user(textPart("Run the linter."))] }),
 );
+// `liveOutput` received incremental shell chunks tagged by `callId`;
+// `reply` holds the model's final text answer.
 // #endregion flat-composition-root
 
 test("flat composition root keeps Provider open and wires sideband output via lexical closure", async () => {
-  assert.equal(reply, "Check finished: lint: ok");
+  assert.equal(reply, "Lint finished: npm run lint: 0 errors");
   assert.deepEqual(liveOutput, [
-    { callId: "c1", chunk: "checking lint...\n" },
-    { callId: "c1", chunk: "lint: ok\n" },
+    { callId: "c1", chunk: "$ npm run lint\n" },
+    { callId: "c1", chunk: "npm run lint: 0 errors\n" },
   ]);
   // Provider stream stayed pure Part | End; session holds clean user/model/tool/model turns.
   assert.equal((await session.messages()).length, 4);
@@ -249,6 +266,7 @@ test("concurrent threads isolate independent agents (canvas scenario)", async ()
 // a tighter turn cap, no interactive approval, and inherits `signal` for cascading cancellation.
 const spawnWorkerIn = (
   fastModel: Provider<AnyMessage, Part>,
+  runExec: Exec,
   onLog: (line: string) => void,
 ) =>
   tool(
@@ -278,7 +296,7 @@ const spawnWorkerIn = (
         }
       };
       const childTools = [
-        checkTool(({ chunk }) => onLog(`[${call?.id}] ${chunk.trim()}`)),
+        shellTool(runExec, ({ chunk }) => onLog(`[${call?.id}] ${chunk.trim()}`)),
       ];
       const childAgent = agentWith(
         retryEmpty(cappedChildModel),
@@ -298,8 +316,12 @@ const spawnWorkerIn = (
 test("dynamic sub-agent spawning composes asymmetric child stacks at the point of creation", async () => {
   const fastModel = standIn((msgs) =>
     toldSince(msgs).length === 0
-      ? [calls("chk-1", "run_check", { target: "types" })]
-      : [textPart(`worker verified: ${toldSince(msgs)[0]!.split("\n").at(-1)}`)],
+      ? [calls("sh-1", "shell", { command: "npm run typecheck" })]
+      : [
+          textPart(
+            `worker verified: ${toldSince(msgs)[0]!.trim().split("\n").at(-1)}`,
+          ),
+        ],
   );
   const leadModel = standIn((msgs) =>
     toldSince(msgs).length === 0
@@ -308,16 +330,18 @@ test("dynamic sub-agent spawning composes asymmetric child stacks at the point o
   );
 
   const workerLogs: string[] = [];
-  const spawnWorker = spawnWorkerIn(fastModel, (line) => workerLogs.push(line));
+  const spawnWorker = spawnWorkerIn(fastModel, exec, (line) =>
+    workerLogs.push(line),
+  );
   const leadSession = memorySession();
   const lead = agentWith(leadModel, [spawnWorker], leadSession, parallel);
   const answer = await text(
     lead({ messages: [user(textPart("Check the repo."))] }),
   );
 
-  assert.equal(answer, "Lead report: worker verified: types: ok");
+  assert.equal(answer, "Lead report: worker verified: npm run typecheck: 0 errors");
   assert.deepEqual(workerLogs, [
-    "[sp-1] checking types...",
-    "[sp-1] types: ok",
+    "[sp-1] $ npm run typecheck",
+    "[sp-1] npm run typecheck: 0 errors",
   ]);
 });

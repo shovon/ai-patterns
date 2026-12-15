@@ -13,7 +13,7 @@ In `ai-patterns`, an agent is a small, disposable `Provider` composed on demand 
 
 ## Canonical Flat Composition Root
 
-Attach each cross-cutting concern at its own seam and compose `agentWith()` directly at the call site. In the example below, `memorySession`, `retryEmpty` (re-runs silent empty replies), `withApproval` (gates tool execution), and `checkTool` (a sample tool that emits live output to an `onOutput` callback—defined in [Sideband Tool Output](#sideband-tool-output-vs-synthetic-stream-chunks)) are small user-defined helpers rather than `@ai-patterns` builtins:
+Attach each cross-cutting concern at its own seam and compose `agentWith()` directly at the call site. In the example below, `memorySession`, `retryEmpty` (re-runs silent empty replies), `withApproval` (gates tool execution), and `shellTool` (runs shell commands through an injected `exec` function and streams live output to an `onOutput` callback—defined in [Sideband Tool Output](#sideband-tool-output-vs-synthetic-stream-chunks)) are small user-defined helpers rather than `@ai-patterns` builtins:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#flat-composition-root
 
@@ -35,7 +35,7 @@ Because `Session` owns the durable history, swapping models mid-conversation, ca
 
 Avoid hiding `agentWith()` behind a factory call such as `createAgent({ model, cwd, maxRetries, approve, onOutput, onEvent })`. An options bag freezes the set of supported concerns at the factory's parameter list: adding OpenTelemetry tracing, a provider fallback, or a custom turn budget forces editing the options type, threading another field through intermediate functions, and expanding every call site's surface area.
 
-Export small, single-purpose combinators (`retryEmpty`, `withApproval`, `checkTool`) or plain `{ system, tools }` data instead, and wire `agentWith()` flat at each composition root.
+Export small, single-purpose combinators (`retryEmpty`, `withApproval`, `shellTool`) or plain `{ system, tools }` data instead, and wire `agentWith()` flat at each composition root.
 
 ## Agent-Agnostic Interactive Threads
 
@@ -55,7 +55,7 @@ Avoid `createAgentController(opts)` modules that construct the model, tools, ses
 
 ## Sideband Tool Output vs. Synthetic Stream Chunks
 
-To stream live shell output or tool progress without coupling tools to a terminal or polluting `Provider`'s stream, inject an explicit sideband callback into the tool factory at the composition root and tag each event with `context.call?.id` from `ToolContext`:
+A long-running tool (like running a shell command) has two separate audiences for its output: the **UI or caller** wants live chunks incrementally as the command runs, while the **model** wants the final combined output returned as a normal `ToolResult`. Inject both the command runner (`exec`) and an optional sideband callback (`onOutput`) into the tool factory at the composition root, tagging each live chunk with `context.call?.id` from `ToolContext`:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#sideband-output
 
@@ -79,7 +79,7 @@ When an application spawns agents in multiple places—a TUI, a headless CLI, a 
 | **Dynamic sub-agent (`spawn_worker` tool)** | Cheaper/faster model, isolated `memorySession()`, tighter turn cap, no interactive approval prompt, parent `signal` forwarded for cascading cancellation. |
 | **Canvas card thread** | Read-only tool subset (or no tools), per-card `Session`, independent `AbortController`. |
 
-Compose each child or entrypoint flat at its point of creation while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `checkTool`, `createThread`):
+Compose each child or entrypoint flat at its point of creation while sharing the small, single-purpose building blocks (`retryEmpty`, `withApproval`, `shellTool`, `createThread`):
 
 <<< ./composition-roots-and-anti-patterns.test.ts#dynamic-spawn
 
