@@ -269,5 +269,5 @@ The core code in Chapters 1–7 keeps functional parity with the `ai-patterns-se
 ## Benchmarks & Related Reading
 
 - **Empirical benchmark:** See [`benchmarks/freehand-vs-vercel/RESULTS.md`](https://github.com/shovon/ai-patterns/blob/main/benchmarks/freehand-vs-vercel/RESULTS.md) in the repository for recorded 5-way terminal and desktop benchmark results comparing both `ai-patterns` Freehand harnesses (`ai-patterns-session` and `ai-patterns`) against Vercel AI SDK and verbatim `microsoft/FreeHand`.
-- **Foundations:** [Functional Core, Imperative Shell](/foundations/functional-core), [Decorators & Middleware](/foundations/decorators-and-middleware), [Deferred Wiring & Capability Passing](/foundations/deferred-wiring), and [Errors as Values & Boundary Parsing](/foundations/errors-as-values).
+- **Foundations:** [Functional Core, Imperative Shell](/foundations/functional-core), [Decorators & Middleware](/foundations/decorators-and-middleware), [Deferred Wiring & Capability Passing](/foundations/deferred-wiring), [Errors as Values & Boundary Parsing](/foundations/errors-as-values), and [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns).
 - **Related patterns:** [Custom Agent Loop](/patterns/agent-loop), [Middleware Around an Agent](/patterns/middleware), and [Writing a Custom Provider](/guide/custom-provider).
