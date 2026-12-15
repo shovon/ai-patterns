@@ -289,7 +289,6 @@ function makeBoundProvider(
   const raw = chatNamed("gemini").provider(client as never);
   const settings = {
     model,
-    max_completion_tokens: 16384,
     reasoning_effort: "high" as const,
     stream_options: { include_usage: true },
   };
