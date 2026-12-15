@@ -118,6 +118,7 @@ export default defineConfig({
           { text: "Functional Core, Imperative Shell", link: "/foundations/functional-core" },
           { text: "Inversion of Control with Functions", link: "/foundations/inversion-of-control" },
           { text: "Errors as Values & Boundary Parsing", link: "/foundations/errors-as-values" },
+          { text: "Composition Roots & Anti-Patterns", link: "/foundations/composition-roots-and-anti-patterns" },
         ],
       },
       {

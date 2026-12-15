@@ -14,10 +14,11 @@ Instead of waiting for a framework to add a flag or lifecycle hook for budgets, 
 | Service classes tangling business logic with network I/O and mocking frameworks | Pure transforms over `Message[]` behind a thin `for await` shell, tested with plain fake functions | [Functional Core, Imperative Shell](/foundations/functional-core) |
 | Template Method inheritance (`class CustomAgent extends BaseAgent`) and hook bags | Single-function contracts (`Provider`, `Answer`, `Say`, `pick`, `see`) | [Inversion of Control with Functions](/foundations/inversion-of-control) |
 | Scattered `try/catch` blocks, defensive type checks, and opaque error strings | Tagged values for expected outcomes (`toolFailure()`, `End.reason`, `Seen`) and boundary schema parsing | [Errors as Values & Boundary Parsing](/foundations/errors-as-values) |
+| Monolithic `SuperAgent` / `AgentController` classes and options-bag factories (`createAgent(opts)`) | Flat composition roots wiring disposable `Provider`s, enduring `Session` data, and sideband closures | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
 
 ## Design Biases in This Section
 
-Four pragmatic biases run through all six pages:
+Four pragmatic biases run through all seven pages:
 
 - **No classes, no `this`, no inheritance:** Behavior attaches by passing or wrapping functions, not by subclassing or mutating instance fields. Functions have no `this`-binding traps when detached, passed as callbacks, or composed.
 - **No options bags on core primitives:** `agentLoop(model, tools)` takes no options object. Cross-cutting concerns live in small, independent wrappers so unrelated features never bloat a single function signature.
