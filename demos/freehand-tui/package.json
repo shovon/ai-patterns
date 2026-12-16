@@ -15,6 +15,7 @@
   "dependencies": {
     "@ai-patterns/agent-loop": "*",
     "@ai-patterns/conversation": "*",
+    "@ai-patterns/process": "*",
     "@ai-patterns/provider-anthropic": "*",
     "@ai-patterns/provider-chat-completions": "*",
     "@ai-patterns/provider-openai": "*",

@@ -21,6 +21,7 @@ import {
   parallel,
   type Session,
 } from "@ai-patterns/agent-loop";
+import { mapState } from "@ai-patterns/process";
 import {
   createBashPolicy,
   strictSequential,
@@ -309,4 +310,51 @@ test("combinator stack: retryEmpty + withApproval deny-with-feedback + withRollb
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("createThread exposes @ai-patterns/process snapshot(), mapState(), and await using disposal", async () => {
+  const model: Provider<AnyMessage, Part> = async function* ({ signal }) {
+    yield textPart("part-1 ");
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, 40);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    });
+    yield textPart("part-2");
+    yield stopEnd();
+  };
+
+  const session = memorySession();
+  let observedInFlight = "";
+  let disposedThread: ReturnType<typeof createThread> | undefined;
+
+  {
+    await using thread = createThread(
+      agentWith(model, [], session, parallel),
+      session,
+    );
+    disposedThread = thread;
+    const summary = mapState(thread, (s) => ({
+      busy: s.busy,
+      inFlight: s.inFlightText,
+    }));
+
+    thread.subscribe((ev) => {
+      if (ev.type === "text_delta" && !observedInFlight) {
+        observedInFlight = summary.snapshot().inFlight;
+      }
+    });
+
+    await thread.send("hello");
+    assert.equal(observedInFlight, "part-1 ");
+    assert.equal(summary.snapshot().busy, false);
+  }
+
+  await assert.rejects(() => disposedThread!.send("after-dispose"), /disposed/i);
 });
