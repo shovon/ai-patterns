@@ -1,0 +1,38 @@
+{
+  "name": "@ai-patterns/process",
+  "version": "0.0.0",
+  "description": "Minimal hot observable Process primitive (`createProcess`, `queued`, `mapState`, `events`). Zero dependencies, AI-agnostic.",
+  "license": "MIT",
+  "homepage": "https://shovon.github.io/ai-patterns/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shovon/ai-core.git",
+    "directory": "packages/process"
+  },
+  "type": "module",
+  "types": "./dist/process.d.ts",
+  "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
+  "exports": {
+    ".": {
+      "@ai-patterns/source": "./process.ts",
+      "types": "./dist/process.d.ts",
+      "default": "./dist/process.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node --eval \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node -C @ai-patterns/source --test \"*.test.mts\"",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}
