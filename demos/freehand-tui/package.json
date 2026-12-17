@@ -13,6 +13,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.15.0",
     "@ai-patterns/agent-loop": "*",
     "@ai-patterns/conversation": "*",
     "@ai-patterns/process": "*",

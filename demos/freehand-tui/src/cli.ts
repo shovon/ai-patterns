@@ -1,5 +1,6 @@
 // CLI entry point for `freehand-tui`:
-// - Interactive TTY mode launches `startTui(...)`
+// - `freehand acp` / `--acp` starts the ACP v1 stdio server (`src/acp.ts`, zero TUI imports)
+// - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) composes the Freehand `Provider` directly in ~15 flat lines
 //   and streams `for await (const chunk of agent(...))` with zero options-bag controller.
 
@@ -34,9 +35,9 @@ import {
   newSessionFile,
   resolveXdgPaths,
 } from "./store.ts";
-import { startTui } from "./tui.ts";
 
 export type CliArgs = {
+  acp: boolean;
   print: boolean;
   model?: string;
   continueLast: boolean;
@@ -48,6 +49,7 @@ export type CliArgs = {
 };
 
 export function parseCliArgs(argv: readonly string[]): CliArgs {
+  let acp = false;
   let print = false;
   let model: string | undefined;
   let continueLast = false;
@@ -59,7 +61,9 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "-p" || arg === "--print") {
+    if (arg === "--acp" || (arg === "acp" && !print && rest.length === 0)) {
+      acp = true;
+    } else if (arg === "-p" || arg === "--print") {
       print = true;
     } else if ((arg === "-m" || arg === "--model") && i + 1 < argv.length) {
       model = argv[++i];
@@ -78,6 +82,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     }
   }
   return {
+    acp,
     print,
     ...(model !== undefined && { model }),
     continueLast,
@@ -89,10 +94,13 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   };
 }
 
-const USAGE = `Usage: freehand [options] [prompt]
+const USAGE = `Usage: freehand [acp | options] [prompt]
+
+Modes:
+  acp, --acp                 Run as an ACP (Agent Client Protocol) v1 server over stdio
+  -p, --print                Headless single-shot print mode (also auto-enabled on piped stdin)
 
 Options:
-  -p, --print                Headless single-shot print mode (also auto-enabled on piped stdin)
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
   -c, --continue             Resume the most recent session for the current directory
       --resume <path>        Resume a specific transcript.json file
@@ -142,6 +150,23 @@ if (import.meta.main) {
   const catalog = buildCatalog(config, defaultProtocols(), process.env);
 
   const initialModel = args.model ?? process.env.FREEHAND_MODEL;
+
+  // Branch into ACP mode BEFORE touching `stdin` — ACP clients always spawn with a piped non-TTY stdin.
+  if (args.acp) {
+    if (overlayError) {
+      process.stderr.write(
+        `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
+      );
+    }
+    const { startAcp } = await import("./acp.ts");
+    await startAcp(catalog, xdgPaths, {
+      defaultCwd: cwd,
+      ...(initialModel !== undefined && { defaultModel: initialModel }),
+      defaultYolo: args.yolo,
+    });
+    process.exit(0);
+  }
+
   const sessionFile = args.resumeFile
     ? resolve(args.resumeFile)
     : args.continueLast
@@ -156,6 +181,7 @@ if (import.meta.main) {
     const notices = overlayError
       ? [`Warning: failed loading ${modelsFile}: ${overlayError}`]
       : [];
+    const { startTui } = await import("./tui.ts");
     await startTui(
       cwd,
       catalog,

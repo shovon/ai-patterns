@@ -20,6 +20,32 @@ Headless print mode (`-p` or piped stdin):
 git diff | ./demos/freehand-tui/freehand -p --model gemini "review this diff"
 ```
 
+## ACP Server Mode (`freehand acp`)
+
+Run Freehand as an **Agent Client Protocol (ACP) v1** server over `stdio` for ACP-compatible editors (Zed, JetBrains IDEs, Neovim):
+
+```sh
+./demos/freehand-tui/freehand acp
+./demos/freehand-tui/freehand acp --model openai/gpt-6-astra:high
+./demos/freehand-tui/freehand --acp --yolo
+```
+
+Example Zed `settings.json` entry:
+
+```json
+{
+  "agent_servers": {
+    "Freehand": {
+      "type": "custom",
+      "command": "/path/to/ai-agent-library/demos/freehand-tui/freehand",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/load` (history replay), `session/close`, `session/prompt` (text, image, embedded resource, and resource link blocks), `session/cancel`, `session/request_permission` (`allow_once`, `allow_session`, `deny`), `session/set_mode`, `session/set_config_option` (`model`, `thought_level`, `mode`), and streaming `session/update` notifications (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`, `usage_update`). Sessions share the same XDG store (`~/.local/share/freehand/sessions/<cwd-slug>/`) and `~/.config/freehand/models.json` overlay as the TUI.
+
 ## Keybindings & Slash Commands
 
 | Key / Command | Action |
@@ -51,5 +77,6 @@ Each file under `src/` isolates one swappable responsibility:
 - `meter.ts` — Dynamic-pricing `createMeter` and `capped` budget guard.
 - `catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
 - `thread.ts` — Agent-agnostic `createThread(agent, session, system)` (prompt queue, `AbortController`, zero-orphan-`tool_call` safety, prompt restoration — zero local imports; works for 1 TUI pane or N concurrent canvas agents).
+- `acp.ts` — ACP v1 `stdio` server composition root (`createAcpServer`, `startAcp`) reusing all Freehand combinators with zero TUI imports.
 - `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and composition root stacking the Freehand combinators directly onto `agentWith`.
-- `cli.ts` — Argument parsing, `.env` loading, and direct combinator composition for `-p` print mode vs. `startTui(...)`.
+- `cli.ts` — Argument parsing, `.env` loading, lazy dispatch to `startAcp(...)` / `startTui(...)`, and direct combinator composition for `-p` print mode.
