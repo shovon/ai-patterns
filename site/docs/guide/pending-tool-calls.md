@@ -30,7 +30,7 @@ Use `append()` to add `ToolResult` entries safely. When the history ends on a mo
 
 <<< ./pending-tool-calls.test.ts#some
 
-This lets you persist a history mid-execution (for example, while waiting on human approval) and resume cleanly later.
+This lets you persist a history mid-execution (for example, while waiting on human approval) and resume cleanly later. See [Durable Workflows](/patterns/durable-workflows) for full end-to-end recipes using `agentWith()` or external orchestrators such as Temporal, Cloudflare Workflows, and Restate.
 
 ## All Calls Answered
 

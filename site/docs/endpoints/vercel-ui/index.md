@@ -118,7 +118,7 @@ On a stateful single-process server (Node, Bun, Deno, or a sticky worker), wrapp
 | **Tab close vs. explicit stop** | Do not forward `req.signal` or `sse()`'s `onCancel` to the background provider; link `onCancel` only to a per-reader `AbortController` so suspended readers wake and clean up immediately without killing generation. Cancel the provider only from a dedicated `/stop` route. |
 | **Race-free snapshot + tailing** | Subscribe to `proc.subscribe()` before reading `proc.snapshot()`, and re-read `proc.snapshot()` after each `yield` before sleeping so a `done` transition emitted mid-yield never deadlocks a tailing reader. |
 | **Mid-stream producer errors** | Catch background producer errors, append a `{ type: "error", errorText }` chunk, and mark the run `done` so both active and reconnecting readers terminate cleanly with `data: [DONE]`. |
-| **Scope boundary (resumable streaming vs. durable execution)** | `x-workflow-run-id` + `startIndex` recovers from dropped browser connections and tab refreshes. Surviving server crashes mid-tool-batch or multi-day waits requires persisted turn/tool state or an external orchestrator (tracked in [issue #217](https://github.com/shovon/ai-patterns/issues/217) and [Pending Tool Calls](/guide/pending-tool-calls)). |
+| **Scope boundary (resumable streaming vs. durable execution)** | `x-workflow-run-id` + `startIndex` recovers from dropped browser connections and tab refreshes. Surviving server crashes mid-tool-batch or multi-day waits requires persisted turn/tool state or an external orchestrator (see [Durable Workflows](/patterns/durable-workflows) and [Pending Tool Calls](/guide/pending-tool-calls)). |
 
 ## HTTP Errors & Cancellation
 

@@ -1,0 +1,206 @@
+# Durable Workflows
+
+`loop()` in `@ai-patterns/agent-loop` is a pure function over plain JSON values (`AnyMessage[]`, `ToolCall`, `ToolResult`), with no hidden I/O, timers, `Date.now()`, or `Math.random()`. Because `Provider` and `Answer` are single-function contracts, any `@ai-patterns` agent plugs into battle-tested durable execution engines—**Temporal**, **Cloudflare Workflows**, **Restate**, **Inngest**, **DBOS**, and **Vercel Workflow DevKit**—in roughly 20 lines with zero extra runtime packages.
+
+All runnable helpers on this page are verified by `site/docs/patterns/durable-workflows.test.ts`.
+
+## Durability Tiers
+
+Not every LLM application needs a durable workflow engine. Match the persistence layer to the failure mode you actually face:
+
+| Tier | Workload | Recommended Primitive |
+| --- | --- | --- |
+| **1. Interactive chat & local CLIs** | Short turns where a human is present to click Retry if a turn drops. | [`agentWith()`](/packages/agent-loop) + a persisted `Session` storing `AnyMessage[]` between turns. |
+| **2. Tab-resilient / multi-device streaming** | Browser refreshes, mobile network drops, or serverless HTTP disconnects while a turn is streaming. | [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) using `encodeChunks()`, an indexed `ChunkBuffer`, or `@ai-patterns/process`. |
+| **3. Unattended / multi-day / side-effecting agents** | Background agents that run for 5–30 minutes across container deploys, serverless timeouts, upstream 5xx outages, or weekend human approvals without burning tokens or duplicating side effects. | Wrap `model` (`Provider`) and `answer` (`Answer`) in your durable engine's step/activity primitive (below), or park on [`pendingToolCalls()`](/guide/pending-tool-calls). |
+
+## Universal Step Adapter (`durableModel` & `durableAnswer`)
+
+Every replay-based durable workflow engine exposes one universal operation: run an async function once, persist its JSON return value under a key, and return the cached value on replay (`type Step = <T>(key: string, run: () => Promise<T>) => Promise<T>`).
+
+Wrapping `model` with `durableModel()` compacts each streaming turn into a single JSON `Reply` via `collect()` and replays the compacted parts on recovery. Wrapping `answer` with `durableAnswer()` keys each tool call by `call.id`, so parallel tool batches inside `loop()` execute as independent durable steps:
+
+<<< ./durable-workflows.test.ts#step-adapter
+
+Because `loop()` dispatches parallel tool calls with `Promise.all(calls.map(answer))`, a crash or transient failure on tool #2 of 2 leaves tool #1's result committed in the journal. Re-invoking the workflow replays Turn 1 and tool #1 from storage without calling the LLM or re-running tool #1:
+
+<<< ./durable-workflows.test.ts#crash-recovery
+
+> [!NOTE]
+> **Why `collect()` instead of raw delta arrays:** `collect()` folds hundreds of small streaming text deltas into one `TextPart` per turn. That keeps workflow history payloads compact (important for Temporal's payload/history limits and Cloudflare Workflows / Restate state sizes) while preserving `ToolCall`s, `usage`, `end`, `model`, `id`, and `details`.
+
+## Temporal Integration
+
+Temporal splits code into **activities** (normal Node.js with network/SDK access) and **workflows** (a deterministic V8 sandbox). Because `loop()` imports only pure helpers from `@ai-patterns/conversation`, `loop()` runs directly inside `workflows.ts` unchanged.
+
+### `activities.ts` (LLM and Tool Execution)
+
+```ts
+import { Context } from "@temporalio/activity";
+import {
+  collect,
+  type AnyMessage,
+  type ToolCall,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+import { answerForWorkflow } from "./workflow-helpers.ts";
+
+export async function askModel(request: {
+  messages: readonly AnyMessage[];
+  system?: string;
+  tools?: readonly ToolSpec[];
+}) {
+  const signal = Context.current().cancellationSignal;
+  // Optional: use `askModelWithSideband()` here to publish live deltas to a ChunkBuffer.
+  return collect(claudeModel({ ...request, signal }));
+}
+
+const answer = answerForWorkflow([deployTool, readFileTool]);
+
+export async function runTool(call: ToolCall) {
+  const signal = Context.current().cancellationSignal;
+  return answer(call, signal);
+}
+```
+
+### `workflows.ts` (Deterministic Sandbox)
+
+`proxyActivities()` intercepts `askModel()` and `runTool()`, persisting each JSON return value in Temporal's event history. On crash recovery or after a multi-day signal wait, Temporal replays `deployAgentWorkflow()` from line 1, feeds cached activity results back into `loop()`, and resumes live execution at the first unrecorded activity:
+
+```ts
+import {
+  condition,
+  defineSignal,
+  proxyActivities,
+  setHandler,
+} from "@temporalio/workflow";
+import {
+  append,
+  pendingToolCalls,
+  textPart,
+  toolResult,
+  type AnyMessage,
+} from "@ai-patterns/conversation";
+import { loop } from "@ai-patterns/agent-loop";
+import { replayReply } from "./workflow-helpers.ts";
+import type * as activities from "./activities.ts";
+
+const { askModel, runTool } = proxyActivities<typeof activities>({
+  startToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 5 },
+});
+
+export const approveSignal = defineSignal<[string]>("approve");
+
+const ownedTools = new Set(["deploy", "read_file"]);
+
+// Adapt the `askModel` activity back into a standard `Provider`.
+const temporalModel = async function* (
+  request: Parameters<typeof askModel>[0],
+) {
+  yield* replayReply(await askModel(request));
+};
+
+export async function deployAgentWorkflow(initialMessages: AnyMessage[]) {
+  const approvals: string[] = [];
+  setHandler(approveSignal, (decision) => {
+    approvals.push(decision);
+  });
+
+  // `loop()` runs untouched inside Temporal's deterministic sandbox.
+  const agent = loop(temporalModel, (call) =>
+    ownedTools.has(call.name) ? runTool(call) : undefined,
+  );
+
+  let messages: readonly AnyMessage[] = initialMessages;
+
+  for (;;) {
+    for await (const chunk of agent({
+      messages,
+      tools: [deploySpec, readFileSpec, requestApprovalSpec],
+    })) {
+      messages = append(messages, chunk);
+    }
+
+    // Unowned tool (such as human approval) left pending: sleep until signal arrives.
+    const waiting = pendingToolCalls(messages);
+    if (waiting.length === 0) return messages;
+
+    await condition(() => approvals.length > 0);
+    const decision = approvals.shift()!;
+    messages = append(messages, toolResult(waiting[0]!, [textPart(decision)]));
+  }
+}
+```
+
+## Step-Based Engines (Cloudflare Workflows, Restate, Inngest, DBOS & Vercel Workflow DevKit)
+
+Step-based durable engines expose a `step` helper directly inside the workflow handler, so `durableModel()` and `durableAnswer()` drop in with a one-line `Step` adapter:
+
+| Engine | `Step` Adapter | Human Approval Wait |
+| --- | --- | --- |
+| **Cloudflare Workflows** | `(key, fn) => step.do(key, fn)` | `step.waitForEvent("approval", { type: "approval", timeout: "7 days" })` |
+| **Restate** | `(key, fn) => ctx.run(key, fn)` | `ctx.awakeable<string>()` resolved via webhook |
+| **Inngest** | `(key, fn) => step.run(key, fn)` | `step.waitForEvent("wait-approval", { event: "app/approved", timeout: "7d" })` |
+| **DBOS** | `(key, fn) => DBOS.runStep(fn, { name: key })` | `DBOS.recv<string>("approval")` |
+| **Vercel Workflow DevKit** | Wrap `askModel` and `runTool` as `"use step"` functions inside a `"use workflow"` handler | `createHook<string>()` / `defineHook()` paired with [`WorkflowChatTransport`](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) |
+
+For example, inside a Cloudflare Workflow or Inngest function:
+
+```ts
+const stepAdapter: Step = (key, fn) => step.do(key, fn);
+const owned = new Set(["deploy", "read_file"]);
+const agent = loop(
+  durableModel(claudeModel, stepAdapter),
+  durableAnswer(answerForWorkflow([deployTool, readFileTool]), stepAdapter, owned),
+);
+
+let messages: readonly AnyMessage[] = initialMessages;
+for await (const chunk of agent({
+  messages,
+  tools: [deploySpec, readFileSpec, requestApprovalSpec],
+})) {
+  messages = append(messages, chunk);
+}
+```
+
+## Multi-Day Human Approvals Without a Workflow Engine
+
+If you do not need mid-batch crash replay and only need to pause an agent for hours or days waiting on human approval, `agentWith()` + `Session` + `pendingToolCalls()` already supports this with zero orchestrator dependencies.
+
+Pass the approval tool's `ToolSpec` in `request.tools` without registering a local runner for it. When the model calls `request_approval`, `agentWith()` persists the model's `tool_call` turn to `Session` and returns cleanly so the server process can exit. Days later, a webhook handler reloads the JSON history, appends the human's `ToolResult`, and re-invokes `agentWith()`:
+
+<<< ./durable-workflows.test.ts#human-approval-session
+
+See [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) for full rules on partial answers and turn endings.
+
+## Production Caveats & Guarantees
+
+### Live Token Streaming During Activities (Tier 2 + Tier 3)
+
+Workflow activities and steps return once finished, so `collect()` does not stream incremental tokens back to a browser by itself. To keep live streaming while preserving durable execution, wrap the model inside `askModel` with `traced()` and publish `encodeChunks()` output out-of-band into a shared `ChunkBuffer` (Redis Streams or Postgres) using the exact `x-workflow-run-id` + `GET ?startIndex=N` protocol documented in [Resumable Streams (`WorkflowChatTransport`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id):
+
+<<< ./durable-workflows.test.ts#sideband-streaming
+
+### Transient vs. Model-Readable Tool Errors (`answerForWorkflow`)
+
+`answerWith()` in `@ai-patterns/agent-loop` catches non-schema, non-abort errors thrown by tool runners and returns a `toolFailure` `ToolResult` so the model can read the error and recover. Inside a durable workflow, returning `toolFailure` looks like a successful activity return, so the workflow engine will not retry transient outages (such as upstream HTTP `503` or connection resets).
+
+Use `answerForWorkflow()` to rethrow transient infrastructure errors for engine-managed exponential backoff while still converting domain errors (such as missing files or rejected inputs) into model-readable `toolFailure` results:
+
+<<< ./durable-workflows.test.ts#transient-errors
+
+### Cancellation, Idempotency & Binary Payloads
+
+| Concern | Recommended Practice |
+| --- | --- |
+| **Cancellation (`AbortSignal`)** | `AbortSignal` is not JSON-serializable across workflow/activity boundaries. Omit `signal` from the activity input payload and wire the host engine's signal inside the activity (for example, `Context.current().cancellationSignal` in Temporal). |
+| **At-least-once side effects** | If a worker crashes *after* an external API succeeds and *before* the workflow engine records the step result, the step will execute again. Pass `context.call.id` from `ToolContext` as the deterministic idempotency key to downstream APIs (such as Stripe, deploy endpoints, or email APIs). |
+| **Binary attachments (`FilePart`)** | Workflow engines enforce strict payload and history size limits, and `JSON.stringify()` does not preserve raw `Uint8Array` or `URL` instances. Store large images, PDFs, or logs in object storage or disk and pass URL strings rather than inlining raw binary blobs into `AnyMessage[]`. |
+
+## Related Pages
+
+- [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) — Tier 2 browser-reconnect streaming using `encodeChunks()`, `ChunkBuffer`, and `@ai-patterns/process`.
+- [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) — Inspecting and resuming unanswered tool calls across pauses.
+- [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Keeping sideband UI output, approvals, and persistence cleanly separated from `Provider`.
+- [Custom Agent Loop](/patterns/agent-loop) — Full source code of `loop()` and how to adapt it to custom execution rules.

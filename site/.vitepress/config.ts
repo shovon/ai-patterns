@@ -136,6 +136,7 @@ export default defineConfig({
           { text: "Fallbacks & Multi-Vendor Routing", link: "/patterns/fallbacks" },
           { text: "Tracing Providers", link: "/patterns/tracing" },
           { text: "OpenTelemetry & Observability", link: "/patterns/opentelemetry" },
+          { text: "Durable Workflows", link: "/patterns/durable-workflows" },
           {
             text: "Freehand Agent Harness",
             collapsed: false,
