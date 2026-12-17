@@ -1,8 +1,8 @@
 # Functional Foundations: Plain Data & Functions
 
-`ai-patterns` intentionally omits classes, `this`-bound state, inheritance hierarchies, and configuration options bags. Every `Provider` is a plain function (`Request -> AsyncIterable<Part | End>`), every conversation is a plain JSON array (`Message[]`), and every tool is a plain `{ spec, run }` object.
+`ai-patterns` keeps its **library primitives** free of classes, `this`-bound state, inheritance hierarchies, and closed configuration options bags. Every `Provider` is a plain function (`Request -> AsyncIterable<Part | End>`), every conversation is a plain JSON array (`Message[]`), and every tool is a plain `{ spec, run }` object.
 
-Instead of waiting for a framework to add a flag or lifecycle hook for budgets, approvals, retries, routing, or telemetry, you extend an agentic flow using standard JavaScript and TypeScript patterns borrowed from functional programming.
+Instead of waiting for an SDK to ship a new flag or lifecycle hook for budgets, approvals, retries, routing, or telemetry, you own the control flow—either by composing small higher-order wrappers for simple flows or by dropping down to a plain imperative `for` / `for await` loop when an application combines multiple order-sensitive concerns.
 
 ## Framework Smells Replaced by Functions
 
@@ -20,10 +20,10 @@ Instead of waiting for a framework to add a flag or lifecycle hook for budgets, 
 
 Four pragmatic biases run through all seven pages:
 
-- **No classes, no `this`, no inheritance:** Behavior attaches by passing or wrapping functions, not by subclassing or mutating instance fields. Functions have no `this`-binding traps when detached, passed as callbacks, or composed.
-- **No options bags on core primitives:** `agentLoop(model, tools)` takes no options object. Cross-cutting concerns live in small, independent wrappers so unrelated features never bloat a single function signature.
+- **Open library seams, no options bags on core primitives:** `agentLoop(model, tools)` and `provider(client)` take no monolithic options object, so callers are never blocked on upstream flags.
+- **Plain data and plain functions at boundaries:** Keeping `Provider` (`Request -> AsyncIterable<Part | End>`), `AnyMessage[]`, and `{ spec, run }` free of classes or `this`-binding traps lets `append()`, `cleaned()`, `parseMessages()`, `traced()`, and `endpoint-*` compose across vendors and storage layers.
 - **Pragmatic JavaScript over category theory:** These pages stick to closures, pure functions, discriminated unions, and `async function*` generators—no monad tutorials or abstract algebra jargon.
-- **Know when to swap the seam:** Wrappers shine when the underlying contract stays intact. When conversation history must change mid-run—such as a `transcript.json` file edited by a `bash` tool—swap stateless `agentLoop()` for `agentWith()` backed by a `Session` (or drop down to a custom loop when you need non-standard turn control; see [Freehand Agent Harness](/patterns/freehand/)).
+- **Switch to imperative code when nesting hurts:** Higher-order wrappers shine for 1–3 independent concerns. Once an application harness combines retries, rollbacks, approvals, turn/dollar caps, and UI lifecycle events, write a plain imperative `for` / `for await` loop and a shared app-local runner (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) and [Custom Agent Loop](/patterns/agent-loop)).
 
 ## Relationship to Patterns & Idioms
 
