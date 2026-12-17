@@ -89,6 +89,37 @@ For stateless routes where `useChat` POSTs the full `{ id, messages: UIMessage[]
 
 When a provider or `@ai-patterns/agent-loop` yields a `ToolCall` without a following `ToolResult`, `encodeChunks()` emits `tool-input-available` and closes the stream with `finishReason: "tool-calls"`. `useChat` keeps the tool part in `state: "input-available"`, letting the browser render a UI or invoke `addToolResult()` and send the resolved tool output back on the next turn.
 
+## Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)
+
+`vercelUiEndpoint()` is intentionally stateless and closes the provider stream when the HTTP connection drops. When a `useChat()` frontend uses `WorkflowChatTransport` to survive page refreshes, mobile network drops, or serverless timeouts, compose `@ai-patterns/endpoint-vercel-ui`'s low-level exports (`decode()`, `encodeChunks()`, `sse()`, `UI_MESSAGE_STREAM_HEADERS`) into two routes:
+
+1. `POST /api/chat` starts a background producer draining `encodeChunks(provider(request))` into an indexed `UIMessageChunk[]` buffer and returns the stream with `x-workflow-run-id: <runId>`.
+2. `GET /api/chat/:runId/stream?startIndex=N` replays buffered chunks from index `N` onward and tails newly emitted chunks until `data: [DONE]`.
+
+All examples below are verified by `site/docs/endpoints/vercel-ui/resumable-streams.test.ts`.
+
+### Bare `Provider` With an Indexed Chunk Store
+
+A bare `Provider` (single model, fallback chain, or `@ai-patterns/agent-loop`) requires no extra runtime wrapper—only a background producer loop writing into an indexed `ChunkBuffer`. For multi-instance or serverless deployments where `GET /:runId/stream` may hit a different process than `POST /api/chat`, replace `memoryChunkBuffer()` with a shared store such as Redis Streams (`XADD` / `XREAD`) or Postgres keyed by `(runId, idx)`:
+
+<<< ./resumable-streams.test.ts#bare-provider
+
+### Single-Server Runner With `@ai-patterns/process` and `/stop`
+
+On a stateful single-process server (Node, Bun, Deno, or a sticky worker), wrapping the provider in `createProcess()` from `@ai-patterns/process` replaces manual waiter bookkeeping with event-sourced `snapshot()` reads, multicast `subscribe()` live tailing, and `[Symbol.asyncDispose]()` teardown for an explicit `POST /api/chat/:runId/stop` route:
+
+<<< ./resumable-streams.test.ts#process-runner
+
+### Implementation Invariants
+
+| Concern | Required Behavior |
+| --- | --- |
+| **Chunk index stability** | Run `encodeChunks()` once inside the background producer—not inside `POST` or `GET`—so chunk indices `0, 1, 2, ...` match across every `startIndex` reconnect. |
+| **Tab close vs. explicit stop** | Do not forward `req.signal` or `sse()`'s `onCancel` to the background provider; link `onCancel` only to a per-reader `AbortController` so suspended readers wake and clean up immediately without killing generation. Cancel the provider only from a dedicated `/stop` route. |
+| **Race-free snapshot + tailing** | Subscribe to `proc.subscribe()` before reading `proc.snapshot()`, and re-read `proc.snapshot()` after each `yield` before sleeping so a `done` transition emitted mid-yield never deadlocks a tailing reader. |
+| **Mid-stream producer errors** | Catch background producer errors, append a `{ type: "error", errorText }` chunk, and mark the run `done` so both active and reconnecting readers terminate cleanly with `data: [DONE]`. |
+| **Scope boundary (resumable streaming vs. durable execution)** | `x-workflow-run-id` + `startIndex` recovers from dropped browser connections and tab refreshes. Surviving server crashes mid-tool-batch or multi-day waits requires persisted turn/tool state or an external orchestrator (tracked in [issue #217](https://github.com/shovon/ai-patterns/issues/217) and [Pending Tool Calls](/guide/pending-tool-calls)). |
+
 ## HTTP Errors & Cancellation
 
 - Non-`POST` requests return `405 Method Not Allowed` with `Allow: POST`. Malformed JSON or invalid bodies return `400 Bad Request`.
