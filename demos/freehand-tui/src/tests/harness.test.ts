@@ -183,6 +183,21 @@ test("catalog merges ~/.config/freehand/models.json overlay, detects available e
     const oa = cat.resolve("openai");
     assert.equal(oa.id, "openai/gpt-6-astra");
     assert.ok(BUILTIN_CATALOG.providers.gemini);
+
+    // Unsupported protocol api fails schema validation up front (matches defaultProtocols)
+    assert.throws(
+      () =>
+        buildCatalog(
+          {
+            providers: {
+              bad: { api: "gemini", models: [{ id: "gemini-4-carbon" }] },
+            },
+          },
+          { anthropic: fakeFactory, openai: fakeFactory, "chat-completions": fakeFactory },
+          {},
+        ),
+      /enum|anthropic|openai|chat-completions/i,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,27 +15,23 @@ import {
   type Provider,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import {
-  agentWith,
-  attachTurn,
-  parallel,
-  type Session,
-} from "@ai-patterns/agent-loop";
-import { mapState } from "@ai-patterns/process";
-import {
-  createBashPolicy,
-  strictSequential,
-  withApproval,
-  withToolLifecycle,
-} from "../approval.ts";
-import { bashIn } from "../bash.ts";
+import { attachTurn } from "@ai-patterns/agent-loop";
+import { createBashPolicy } from "../approval.ts";
 import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
-import { retryEmpty } from "../decorators.ts";
 import { createMeter } from "../meter.ts";
 import { freehandSystem } from "../prompt.ts";
-import { freehandSession, isRevertable, withRollback } from "../session.ts";
+import {
+  runTurn,
+  TurnLimitError,
+  type RunnerEvent,
+} from "../runner.ts";
+import { freehandSession, type FreehandSession } from "../session.ts";
 import { newSessionFile, resolveXdgPaths } from "../store.ts";
-import { createThread, type ThreadEvent } from "../thread.ts";
+import {
+  createThread,
+  type ThreadEvent,
+  type ThreadTarget,
+} from "../thread.ts";
 
 const call = (id: string, command: string): ToolCall => ({
   type: "tool_call",
@@ -50,9 +46,10 @@ const stopEnd = (input = 1000, output = 200): End => ({
   usage: { input, output },
 });
 
-const memorySession = (): Session => {
+const memorySession = (): FreehandSession => {
   let live: readonly AnyMessage[] = [];
   return {
+    file: ":memory:",
     messages: () => live,
     set: (next) => {
       live = next;
@@ -60,8 +57,32 @@ const memorySession = (): Session => {
     commitTurn: (reply, results) => {
       live = attachTurn(live, reply, results);
     },
+    accept: () => {},
+    rollback: () => undefined,
   };
 };
+
+const makeTarget = (
+  getModel: () => Provider<AnyMessage, Part>,
+  session: FreehandSession,
+  cwd: string,
+  extra: Partial<Parameters<typeof runTurn>[0]> = {},
+): ThreadTarget => ({
+  run: (prompt, { signal, onEvent }) =>
+    runTurn({
+      prompt,
+      getModel,
+      session,
+      cwd,
+      meter: createMeter(),
+      policy: createBashPolicy(true),
+      askUser: async () => ({ kind: "allow" }),
+      signal,
+      onEvent,
+      ...extra,
+    }),
+  messages: () => session.messages(),
+});
 
 test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not disturb Thread B and leaves valid transcript.json", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-canvas-"));
@@ -75,7 +96,6 @@ test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not 
     );
     const fileA = newSessionFile(dir, paths);
 
-    // Thread A: full disk-backed Freehand agent composed directly via combinators
     let hitA = 0;
     const modelA: Provider<AnyMessage, Part> = async function* () {
       hitA++;
@@ -93,27 +113,28 @@ test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not 
       yield stopEnd();
     };
     const sessionA = freehandSession(fileA);
-    let cancelA: (() => void) | undefined;
-    const dispatchA = withToolLifecycle(strictSequential, (c) => {
-      if (c.id === "c2") setTimeout(() => cancelA?.(), 60);
-    });
-    const agentA = agentWith(modelA, [bashIn(dir)], sessionA, dispatchA);
-    const threadA = createThread(agentA, sessionA, freehandSystem(fileA, dir));
-    cancelA = () => threadA.cancel();
+    const threadA = createThread(
+      makeTarget(() => modelA, sessionA, dir, {
+        system: freehandSystem(fileA, dir),
+      }),
+    );
 
-    // Thread B: completely independent lightweight in-memory agent running concurrently
     const modelB: Provider<AnyMessage, Part> = async function* () {
       await new Promise((r) => setTimeout(r, 120));
       yield textPart("Thread B finished untouched.");
       yield stopEnd();
     };
     const sessionB = memorySession();
-    const agentB = agentWith(modelB, [], sessionB, parallel);
-    const threadB = createThread(agentB, sessionB);
+    const threadB = createThread(makeTarget(() => modelB, sessionB, dir));
 
     const eventsA: ThreadEvent[] = [];
     let textB = "";
-    threadA.subscribe((e) => eventsA.push(e));
+    threadA.subscribe((e) => {
+      eventsA.push(e);
+      if (e.type === "tool_start" && e.call.id === "c2") {
+        setTimeout(() => threadA.cancel(), 60);
+      }
+    });
     threadB.subscribe((e) => {
       if (e.type === "text_delta") textB += e.text;
     });
@@ -188,11 +209,9 @@ test("mid-session cross-vendor model switch strips foreign native blocks", async
   );
 
   let active = catalog.resolve("alpha/a1");
-  const dynamicModel: Provider<AnyMessage, Part> = (req) => active.model(req);
   const session = memorySession();
   const thread = createThread(
-    agentWith(dynamicModel, [], session, parallel),
-    session,
+    makeTarget(() => active.model, session, process.cwd()),
   );
 
   await thread.send("turn 1 on alpha");
@@ -231,7 +250,11 @@ test("createThread queues prompts while busy and restores unsent prompt on hard 
   };
 
   const session = memorySession();
-  const thread = createThread(agentWith(model, [], session, parallel), session);
+  const thread = createThread(
+    makeTarget(() => model, session, process.cwd(), {
+      maxTransientRetries: 0,
+    }),
+  );
   const events: ThreadEvent[] = [];
   thread.subscribe((e) => events.push(e));
 
@@ -250,12 +273,13 @@ test("createThread queues prompts while busy and restores unsent prompt on hard 
   );
 });
 
-test("combinator stack: retryEmpty + withApproval deny-with-feedback + withRollback work together", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "freehand-combo-"));
+test("runTurn handles empty retries without turn-counter drift, approval deny-with-feedback, HTTP 400 rollback, and turn caps", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-runner-"));
   try {
     const file = join(dir, "transcript.json");
     let hit = 0;
     let sawReason = false;
+    let sawRollbackNotice = false;
     const rawModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
       hit++;
       const last = messages.at(-1);
@@ -266,53 +290,169 @@ test("combinator stack: retryEmpty + withApproval deny-with-feedback + withRollb
           .map((p) => p.text)
           .join("");
         if (txt.includes("no file writes")) sawReason = true;
+        if (txt.includes("was reverted")) sawRollbackNotice = true;
       }
       if (hit === 1) {
+        // Silent empty reply -> should retry without advancing `turn`
         yield { type: "end", reason: "unknown", usage: { input: 50, output: 0 } };
         return;
       }
       if (hit === 2) {
+        // Mutating command -> denied with feedback
         yield call("c1", "echo bad > forbidden.txt");
         yield stopEnd();
         return;
       }
-      yield textPart("Skipped writing.");
+      if (hit === 3) {
+        // Read-only command that edits transcript.json on disk
+        yield call("c2", "pwd");
+        yield stopEnd();
+        return;
+      }
+      if (hit === 4) {
+        // Simulate provider rejecting edited transcript with HTTP 400
+        const err = Object.assign(new Error("invalid_request_error"), {
+          status: 400,
+        });
+        throw err;
+      }
+      yield textPart("Recovered after rollback.");
       yield stopEnd();
     };
 
     const meter = createMeter();
-    const session = freehandSession(file, { footer: meter.line });
-    let emptyRetries = 0;
-    const model = withRollback(
-      retryEmpty(meter.counting(rawModel), 2, () => {
-        emptyRetries++;
-      }),
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    );
-    const dispatch = withApproval(
-      strictSequential,
-      createBashPolicy(false).policy,
-      async () => ({ kind: "deny", reason: "no file writes" }),
-    );
-    const agent = agentWith(model, [bashIn(dir)], session, dispatch);
-    const thread = createThread(agent, session, freehandSystem(file, dir));
-
-    let out = "";
-    thread.subscribe((e) => {
-      if (e.type === "text_delta") out += e.text;
+    let reverted = 0;
+    const session = freehandSession(file, {
+      footer: meter.line,
+      onRevert: () => {
+        reverted++;
+      },
     });
-    await thread.send("write file");
+    const events: RunnerEvent[] = [];
 
-    assert.equal(emptyRetries, 1);
+    await runTurn({
+      prompt: "write file",
+      getModel: () => rawModel,
+      session,
+      system: freehandSystem(file, dir),
+      cwd: dir,
+      // Custom executor that mutates transcript.json on `c2` to arm rollback
+      exec: async (cmd) => {
+        if (cmd === "pwd") {
+          const cur = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
+          writeFileSync(
+            file,
+            JSON.stringify([
+              ...cur,
+              { from: "user", content: [textPart("edited on disk")] },
+            ]),
+          );
+          return dir;
+        }
+        return "ok";
+      },
+      meter,
+      policy: createBashPolicy(false),
+      askUser: async () => ({ kind: "deny", reason: "no file writes" }),
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(
+      events.filter((e) => e.type === "retry_empty").length,
+      1,
+    );
+    // Turn counter never drifted across the empty retry or HTTP 400 rollback:
+    assert.deepEqual(
+      events.filter((e) => e.type === "turn_start").map((e) => e.turn),
+      [1, 2, 3],
+    );
+    assert.equal(meter.stats().turn, 3);
     assert.equal(sawReason, true);
-    assert.equal(out, "Skipped writing.");
+    assert.equal(reverted, 1);
+    assert.equal(sawRollbackNotice, true);
+    assert.equal(
+      events
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.text)
+        .join(""),
+      "Recovered after rollback.",
+    );
+
+    // Denied call emitted tool_pending -> tool_end (denied: true), never tool_start
+    const c1Events = events
+      .filter(
+        (e) =>
+          (e.type === "tool_pending" ||
+            e.type === "tool_start" ||
+            e.type === "tool_end") &&
+          e.call.id === "c1",
+      )
+      .map((e) => e.type);
+    assert.deepEqual(c1Events, ["tool_pending", "tool_end"]);
+
+    // Turn cap throws TurnLimitError cleanly
+    const spinModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      yield call(`spin_${messages.length}`, "pwd");
+      yield stopEnd();
+    };
+    await assert.rejects(
+      () =>
+        runTurn({
+          prompt: "loop forever",
+          getModel: () => spinModel,
+          session: memorySession(),
+          cwd: dir,
+          exec: async () => dir,
+          meter: createMeter(),
+          policy: createBashPolicy(true),
+          askUser: async () => ({ kind: "allow" }),
+          maxTurns: 2,
+        }),
+      (err: unknown) => err instanceof TurnLimitError,
+    );
+
+    // Transient 429 error retries with backoff, and maxDollars caps runaway spend
+    let flakyCalls = 0;
+    const transientEvents: RunnerEvent[] = [];
+    const flakyModel: Provider<AnyMessage, Part> = async function* () {
+      flakyCalls++;
+      if (flakyCalls === 1) {
+        throw Object.assign(new Error("rate limit"), { status: 429 });
+      }
+      yield call(`spend_${flakyCalls}`, "pwd");
+      yield {
+        type: "end",
+        reason: "stop",
+        usage: { input: 1_000_000, output: 0 },
+      };
+    };
+    await assert.rejects(
+      () =>
+        runTurn({
+          prompt: "expensive loop",
+          getModel: () => flakyModel,
+          session: memorySession(),
+          cwd: dir,
+          exec: async () => dir,
+          meter: createMeter({ input: 15, cached: 0, caching: 0, output: 0 }),
+          policy: createBashPolicy(true),
+          askUser: async () => ({ kind: "allow" }),
+          maxDollars: 10,
+          transientBaseDelayMs: 5,
+          onEvent: (ev) => transientEvents.push(ev),
+        }),
+      /maxDollars \(\$10\) reached/,
+    );
+    assert.equal(
+      transientEvents.filter((e) => e.type === "retry_transient").length,
+      1,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("createThread exposes @ai-patterns/process snapshot(), mapState(), and await using disposal", async () => {
+test("createThread supports await using disposal and rejects sends after disposal", async () => {
   const model: Provider<AnyMessage, Part> = async function* ({ signal }) {
     yield textPart("part-1 ");
     await new Promise<void>((resolve, reject) => {
@@ -331,29 +471,24 @@ test("createThread exposes @ai-patterns/process snapshot(), mapState(), and awai
   };
 
   const session = memorySession();
-  let observedInFlight = "";
+  let observedBusy = false;
   let disposedThread: ReturnType<typeof createThread> | undefined;
 
   {
     await using thread = createThread(
-      agentWith(model, [], session, parallel),
-      session,
+      makeTarget(() => model, session, process.cwd()),
     );
     disposedThread = thread;
-    const summary = mapState(thread, (s) => ({
-      busy: s.busy,
-      inFlight: s.inFlightText,
-    }));
 
     thread.subscribe((ev) => {
-      if (ev.type === "text_delta" && !observedInFlight) {
-        observedInFlight = summary.snapshot().inFlight;
+      if (ev.type === "text_delta" && thread.isBusy()) {
+        observedBusy = true;
       }
     });
 
     await thread.send("hello");
-    assert.equal(observedInFlight, "part-1 ");
-    assert.equal(summary.snapshot().busy, false);
+    assert.equal(observedBusy, true);
+    assert.equal(thread.isBusy(), false);
   }
 
   await assert.rejects(() => disposedThread!.send("after-dispose"), /disposed/i);

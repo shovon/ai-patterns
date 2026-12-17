@@ -1,16 +1,7 @@
-// Dispatch & approval seam: pure command policy + `dispatch` decorators.
-// Zero knowledge of bash internals, sessions, models, or TUI rendering.
+// Command approval policy & interactive permission types.
+// Pure policy logic — execution order lives explicitly in `runner.ts`.
 
-import {
-  toolFailure,
-  type ToolCall,
-  type ToolResult,
-} from "@ai-patterns/conversation";
-import {
-  sequential,
-  type Answer,
-  type Execute,
-} from "@ai-patterns/agent-loop";
+import type { ToolCall } from "@ai-patterns/conversation";
 
 export type Decision = "allow" | "ask" | "deny";
 export type Policy = (call: ToolCall) => Decision;
@@ -25,6 +16,13 @@ export type AskUser = (
   signal?: AbortSignal,
 ) => Promise<ApprovalReply>;
 
+export type BashPolicy = {
+  readonly policy: Policy;
+  readonly isYolo: () => boolean;
+  readonly setYolo: (next: boolean) => void;
+  readonly allowForSession: (cmd: string) => void;
+};
+
 const HAS_SHELL_META = /[;&|`$<>()\n]/;
 const SAFE_READONLY =
   /^(ls|pwd|cat|head|tail|wc|rg|which|uname|whoami|date|node -v|npm -v|git (status|diff|log|branch|show|rev-parse))\b/;
@@ -32,7 +30,7 @@ const SAFE_READONLY =
 const rawCommand = (call: ToolCall): string =>
   String((call.input as { command?: string } | null)?.command ?? "");
 
-export function createBashPolicy(initialYolo = false) {
+export function createBashPolicy(initialYolo = false): BashPolicy {
   let yolo = initialYolo;
   const sessionAllowed = new Set<string>();
 
@@ -58,59 +56,3 @@ export function createBashPolicy(initialYolo = false) {
     },
   };
 }
-
-export const strictSequential = (answer: Answer): Execute =>
-  sequential(
-    async (call, signal) =>
-      (await answer(call, signal)) ??
-      toolFailure(call, new Error(`unknown tool: ${call.name}`)),
-  );
-
-export const withApproval =
-  (
-    dispatch: (answer: Answer) => Execute,
-    policy: Policy,
-    ask: AskUser,
-    onAllowSession?: (call: ToolCall) => void,
-  ) =>
-  (answer: Answer): Execute =>
-    dispatch(async (call, signal) => {
-      const verdict = policy(call);
-      if (verdict === "deny") {
-        return toolFailure(call, new Error("blocked by policy"));
-      }
-      if (verdict === "ask") {
-        const reply = await ask(call, signal);
-        if (reply.kind === "deny") {
-          const msg = reply.reason
-            ? `user denied command: ${reply.reason}`
-            : "user denied command";
-          return toolFailure(call, new Error(msg));
-        }
-        if (reply.kind === "allow_session") onAllowSession?.(call);
-      }
-      return answer(call, signal);
-    });
-
-export const withToolLifecycle =
-  (
-    dispatch: (answer: Answer) => Execute,
-    onStart?: (call: ToolCall) => void,
-    onEnd?: (
-      call: ToolCall,
-      result: ToolResult | undefined,
-      elapsedMs: number,
-    ) => void,
-  ) =>
-  (answer: Answer): Execute =>
-    dispatch(async (call, signal) => {
-      const started = Date.now();
-      onStart?.(call);
-      let result: ToolResult | undefined;
-      try {
-        result = await answer(call, signal);
-        return result;
-      } finally {
-        onEnd?.(call, result, Date.now() - started);
-      }
-    });

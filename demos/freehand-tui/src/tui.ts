@@ -1,6 +1,6 @@
-// Interactive `@earendil-works/pi-tui` composition root.
-// Composes the Freehand `Provider` directly from plain combinators and hands
-// `(agent, session, system)` to the agent-agnostic `createThread()`.
+// Interactive `@earendil-works/pi-tui` frontend.
+// Renders all live turn activity from a single typed `ThreadEvent` stream produced by
+// `createThread()` + the shared imperative `runTurn()` runner.
 
 import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
@@ -25,26 +25,24 @@ import {
   isText,
   isToolCall,
   type AnyMessage,
-  type Part,
-  type Provider,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
 import {
   createBashPolicy,
-  strictSequential,
-  withApproval,
-  withToolLifecycle,
   type ApprovalReply,
   type AskUser,
 } from "./approval.ts";
-import { bashIn, commandOf } from "./bash.ts";
+import { BASH_TOOL_SPEC, commandOf } from "./bash.ts";
 import type { ModelEntry, ResolvedCatalog } from "./catalog.ts";
-import { retryEmpty, retryTransient, withTurnNotice } from "./decorators.ts";
-import { capped, createMeter } from "./meter.ts";
+import { createMeter } from "./meter.ts";
 import { freehandSystem } from "./prompt.ts";
-import { freehandSession, isRevertable, withRollback } from "./session.ts";
+import { runTurn } from "./runner.ts";
+import { freehandSession } from "./session.ts";
 import { listSessions, newSessionFile, type XdgPaths } from "./store.ts";
-import { createThread, type ThreadEvent } from "./thread.ts";
+import {
+  createThread,
+  type ThreadEvent,
+  type ThreadTarget,
+} from "./thread.ts";
 import {
   BashCard,
   StatusBar,
@@ -234,22 +232,11 @@ export async function startTui(
       scheduleRender(true);
     });
 
-  // ── Direct Freehand combinator composition (the real agent entry point) ───
-  const tools = [
-    bashIn(cwd, ({ callId, text }) => {
-      const card = activeCards.get(callId);
-      if (card) {
-        card.append(text);
-        scheduleRender();
-      }
-    }),
-  ];
-  const toolSpecs = tools.map((t) => t.spec);
-
-  const composeForFile = (file: string) => {
+  // ── Shared imperative turn runner bound per session file ──────────────────
+  const targetForFile = (file: string): ThreadTarget => {
     const system = freehandSystem(file, cwd);
     const session = freehandSession(file, {
-      check: () => activeEntry.makeCheck?.(system, toolSpecs),
+      check: () => activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
       footer: meter.line,
       onEdit: (before, after) =>
         appendNotice(
@@ -265,74 +252,25 @@ export async function startTui(
       },
     });
 
-    const dynamicModel: Provider<AnyMessage, Part> = (req) =>
-      activeEntry.model(req);
-
-    const model = withTurnNotice(
-      withRollback(
-        retryEmpty(
-          retryTransient(
-            meter.counting(dynamicModel),
-            2,
-            1000,
-            (attempt, max, err) => {
-              const why = err instanceof Error ? err.message : String(err);
-              appendNotice(
-                chalk.yellow(
-                  `[harness] transient error (${why.slice(0, 100)}), retrying (${attempt}/${max})…`,
-                ),
-              );
-            },
-          ),
-          2,
-          (attempt, max) =>
-            appendNotice(
-              chalk.yellow(
-                `[harness] empty reply, retrying (${attempt}/${max})…`,
-              ),
-            ),
-        ),
-        session.accept,
-        (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-      ),
-      (turn) => {
-        currentThinking = undefined;
-        currentMarkdown = undefined;
-        currentText = "";
-        showLoader(`Waiting (turn ${turn})…`);
-      },
-    );
-
-    const dispatch = withToolLifecycle(
-      withApproval(strictSequential, policyState.policy, askUserInTui, (c) =>
-        policyState.allowForSession(commandOf(c)),
-      ),
-      (call) => {
-        const cmd = commandOf(call);
-        const card = new BashCard(call.id, cmd);
-        activeCards.set(call.id, card);
-        lastExpandable = card;
-        liveTurnContainer.addChild(card);
-        showLoader(`Running: $ ${cmd.split("\n")[0]?.slice(0, 48) ?? ""}`);
-      },
-      (call, result, elapsedMs) => {
-        const card = activeCards.get(call.id);
-        if (card) card.finish(!result?.error, elapsedMs);
-        scheduleRender(true);
-      },
-    );
-
-    const agent = capped(agentWith(model, tools, session, dispatch), () => {
-      if (meter.stats().dollars >= 20) {
-        throw new Error("maxDollars ($20) reached");
-      }
-    });
-
-    return { agent, session, system };
+    return {
+      run: (prompt, { signal, onEvent }) =>
+        runTurn({
+          prompt,
+          getModel: () => activeEntry.model,
+          session,
+          system,
+          cwd,
+          meter,
+          policy: policyState,
+          askUser: askUserInTui,
+          signal,
+          onEvent,
+        }),
+      messages: () => session.messages(),
+    };
   };
 
-  const initial = composeForFile(activeFile);
-  const thread = createThread(initial.agent, initial.session, initial.system);
+  const thread = createThread(targetForFile(activeFile));
 
   const snapshot = (): StatusSnapshot => ({
     modelId: activeEntry.id,
@@ -415,7 +353,7 @@ export async function startTui(
 
   renderSavedTranscript(await thread.messages());
 
-  // ── Thread event subscription (only generic Part | End / queue events) ────
+  // ── Unified thread event subscription (single live-turn rendering path) ───
   thread.subscribe((ev: ThreadEvent) => {
     refreshStatus();
     switch (ev.type) {
@@ -431,6 +369,29 @@ export async function startTui(
           new Text(`${chalk.bold.cyan("›")} ${chalk.white(ev.text)}`, 1, 0),
         );
         scheduleRender(true);
+        break;
+      case "turn_start":
+        currentThinking = undefined;
+        currentMarkdown = undefined;
+        currentText = "";
+        showLoader(`Waiting (turn ${ev.turn})…`);
+        break;
+      case "retry_transient": {
+        const why =
+          ev.error instanceof Error ? ev.error.message : String(ev.error);
+        appendNotice(
+          chalk.yellow(
+            `[harness] transient error (${why.slice(0, 100)}), retrying (${ev.attempt}/${ev.max})…`,
+          ),
+        );
+        break;
+      }
+      case "retry_empty":
+        appendNotice(
+          chalk.yellow(
+            `[harness] empty reply, retrying (${ev.attempt}/${ev.max})…`,
+          ),
+        );
         break;
       case "reasoning_delta":
         showLoader("Thinking…");
@@ -454,6 +415,33 @@ export async function startTui(
         }
         scheduleRender();
         break;
+      case "tool_pending":
+        break;
+      case "tool_start": {
+        const cmd = commandOf(ev.call);
+        const card = new BashCard(ev.call.id, cmd);
+        activeCards.set(ev.call.id, card);
+        lastExpandable = card;
+        liveTurnContainer.addChild(card);
+        showLoader(`Running: $ ${cmd.split("\n")[0]?.slice(0, 48) ?? ""}`);
+        break;
+      }
+      case "tool_output": {
+        const card = activeCards.get(ev.callId);
+        if (card) {
+          card.append(ev.text);
+          scheduleRender();
+        }
+        break;
+      }
+      case "tool_end": {
+        const card = activeCards.get(ev.call.id);
+        if (card) {
+          card.finish(!ev.result?.error, ev.elapsedMs);
+          scheduleRender(true);
+        }
+        break;
+      }
       case "turn_end":
         flushLiveTurnToHistory();
         break;
@@ -497,8 +485,7 @@ export async function startTui(
   };
 
   const switchSession = async (nextFile: string) => {
-    const next = composeForFile(nextFile);
-    thread.swap(next.agent, next.session, next.system);
+    thread.swap(targetForFile(nextFile));
     activeFile = nextFile;
     meter.reset();
     refreshStatus();

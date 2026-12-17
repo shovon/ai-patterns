@@ -1,35 +1,21 @@
 // CLI entry point for `freehand-tui`:
 // - `freehand acp` / `--acp` starts the ACP v1 stdio server (`src/acp.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
-// - `-p` / `--print` (or piped stdin) composes the Freehand `Provider` directly in ~15 flat lines
-//   and streams `for await (const chunk of agent(...))` with zero options-bag controller.
+// - `-p` / `--print` (or piped stdin) drives the shared imperative `runTurn()` runner
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  isEnd,
-  isReasoning,
-  isText,
-  textPart,
-  user,
-} from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
-import {
-  createBashPolicy,
-  strictSequential,
-  withApproval,
-  withToolLifecycle,
-} from "./approval.ts";
-import { bashIn, commandOf } from "./bash.ts";
+import { createBashPolicy } from "./approval.ts";
+import { BASH_TOOL_SPEC, commandOf } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
   loadCatalogConfig,
 } from "./catalog.ts";
-import { retryEmpty, retryTransient, withTurnNotice } from "./decorators.ts";
-import { capped, createMeter } from "./meter.ts";
+import { createMeter } from "./meter.ts";
 import { freehandSystem } from "./prompt.ts";
-import { freehandSession, isRevertable, withRollback } from "./session.ts";
+import { runTurn } from "./runner.ts";
+import { freehandSession } from "./session.ts";
 import {
   latestSession,
   newSessionFile,
@@ -207,13 +193,13 @@ if (import.meta.main) {
     );
   }
 
-  // Headless -p composition root: stack only the combinators needed for a 1-hit print run.
+  // Headless -p mode: thin adapter over the shared imperative `runTurn()` runner.
   const entry = catalog.resolve(initialModel);
   const meter = createMeter(entry.price);
   const system = freehandSystem(sessionFile, cwd);
-  const tools = [bashIn(cwd, ({ text }) => process.stderr.write(text))];
+  const policy = createBashPolicy(args.yolo);
   const session = freehandSession(sessionFile, {
-    check: () => entry.makeCheck?.(system, tools.map((t) => t.spec)),
+    check: () => entry.makeCheck?.(system, [BASH_TOOL_SPEC]),
     footer: meter.line,
     onEdit: (b, a) =>
       process.stderr.write(`[harness] transcript edited (${b} → ${a} msgs)\n`),
@@ -223,44 +209,6 @@ if (import.meta.main) {
       ),
   });
 
-  // In --yolo mode, omit `withApproval` altogether; otherwise fail-closed on mutating commands.
-  const baseDispatch = args.yolo
-    ? strictSequential
-    : withApproval(strictSequential, createBashPolicy(false).policy, async () => ({
-        kind: "deny",
-        reason: "headless print mode; pass --yolo to auto-approve mutating bash commands",
-      }));
-  const dispatch = withToolLifecycle(
-    baseDispatch,
-    (call) => process.stderr.write(`\n$ ${commandOf(call)}\n`),
-    (_call, res, ms) =>
-      process.stderr.write(
-        `[bash ${res?.error ? "error" : "ok"} · ${(ms / 1000).toFixed(1)}s]\n`,
-      ),
-  );
-
-  const model = withTurnNotice(
-    withRollback(
-      retryEmpty(
-        retryTransient(meter.counting(entry.model), 2, 1000, (n, max) =>
-          process.stderr.write(`[harness] transient error, retrying (${n}/${max})…\n`),
-        ),
-        2,
-        (n, max) =>
-          process.stderr.write(`[harness] empty reply, retrying (${n}/${max})…\n`),
-      ),
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    ),
-    (turn) => process.stderr.write(`\n[turn ${turn} · waiting…]\n`),
-  );
-
-  const agent = capped(agentWith(model, tools, session, dispatch), () => {
-    const s = meter.stats();
-    if (s.turn >= 40) throw new Error("maxTurns (40) reached");
-    if (s.dollars >= 20) throw new Error("maxDollars ($20) reached");
-  });
-
   const ac = new AbortController();
   process.once("SIGINT", () => {
     process.stderr.write("\n[harness] interrupting…\n");
@@ -268,37 +216,83 @@ if (import.meta.main) {
   });
 
   process.stderr.write(`[harness] model: ${entry.id}\n`);
-  const history = [...(await session.messages()), user(textPart(fullPrompt))];
   let inReasoning = false;
   let wroteText = false;
 
   try {
-    for await (const chunk of agent({ system, messages: history, signal: ac.signal })) {
-      if (isReasoning(chunk)) {
-        if (!inReasoning) {
-          inReasoning = true;
-          process.stderr.write("[thinking] ");
+    await runTurn({
+      prompt: fullPrompt,
+      getModel: () => entry.model,
+      session,
+      system,
+      cwd,
+      meter,
+      policy,
+      askUser: async () => ({
+        kind: "deny",
+        reason:
+          "headless print mode; pass --yolo to auto-approve mutating bash commands",
+      }),
+      signal: ac.signal,
+      onEvent: (ev) => {
+        switch (ev.type) {
+          case "turn_start":
+            process.stderr.write(`\n[turn ${ev.turn} · waiting…]\n`);
+            break;
+          case "retry_transient":
+            process.stderr.write(
+              `[harness] transient error, retrying (${ev.attempt}/${ev.max})…\n`,
+            );
+            break;
+          case "retry_empty":
+            process.stderr.write(
+              `[harness] empty reply, retrying (${ev.attempt}/${ev.max})…\n`,
+            );
+            break;
+          case "reasoning_delta":
+            if (!inReasoning) {
+              inReasoning = true;
+              process.stderr.write("[thinking] ");
+            }
+            process.stderr.write(ev.text);
+            break;
+          case "text_delta":
+            if (inReasoning) {
+              inReasoning = false;
+              process.stderr.write("\n");
+            }
+            wroteText = true;
+            process.stdout.write(ev.text);
+            break;
+          case "tool_start":
+            process.stderr.write(`\n$ ${commandOf(ev.call)}\n`);
+            break;
+          case "tool_output":
+            process.stderr.write(ev.text);
+            break;
+          case "tool_end":
+            if (!ev.denied) {
+              process.stderr.write(
+                `[bash ${ev.result?.error ? "error" : "ok"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+              );
+            }
+            break;
+          case "turn_end":
+            if (inReasoning) {
+              inReasoning = false;
+              process.stderr.write("\n");
+            }
+            if (wroteText) {
+              process.stdout.write("\n");
+              wroteText = false;
+            }
+            process.stderr.write(`${meter.line()}\n`);
+            break;
+          case "tool_pending":
+            break;
         }
-        process.stderr.write(chunk.text);
-      } else if (isText(chunk)) {
-        if (inReasoning) {
-          inReasoning = false;
-          process.stderr.write("\n");
-        }
-        wroteText = true;
-        process.stdout.write(chunk.text);
-      } else if (isEnd(chunk)) {
-        if (inReasoning) {
-          inReasoning = false;
-          process.stderr.write("\n");
-        }
-        if (wroteText) {
-          process.stdout.write("\n");
-          wroteText = false;
-        }
-        process.stderr.write(`${meter.line()}\n`);
-      }
-    }
+      },
+    });
     process.stderr.write(`[harness] transcript: ${sessionFile}\n`);
   } catch (err) {
     if (ac.signal.aborted) {

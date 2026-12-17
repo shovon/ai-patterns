@@ -1,6 +1,6 @@
-// ACP (Agent Client Protocol, v1) stdio server composition root.
-// Composes the Freehand `Provider` directly from plain combinators per session
-// and exposes it over JSON-RPC 2.0 NDJSON without loading any TUI dependencies.
+// ACP (Agent Client Protocol, v1) stdio server frontend.
+// Drives per-session runs through the shared imperative `runTurn()` runner
+// and exposes them over JSON-RPC 2.0 NDJSON without loading any TUI dependencies.
 
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -23,42 +23,44 @@ import {
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
 import {
-  isEnd,
   isReasoning,
   isText,
   isToolCall,
   isToolResult,
-  pendingToolCalls,
   textPart,
-  user,
   type AnyMessage,
   type End,
   type FilePart,
   type Part,
-  type Provider,
   type TextPart,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
 import {
   createBashPolicy,
-  strictSequential,
-  withApproval,
-  withToolLifecycle,
   type ApprovalReply,
   type AskUser,
+  type BashPolicy,
 } from "./approval.ts";
-import { bashIn, clipOutput, commandOf, MAX_OUTPUT_CHARS } from "./bash.ts";
+import {
+  BASH_TOOL_SPEC,
+  clipOutput,
+  commandOf,
+  MAX_OUTPUT_CHARS,
+} from "./bash.ts";
 import type { ModelEntry, ResolvedCatalog } from "./catalog.ts";
-import { retryEmpty, retryTransient } from "./decorators.ts";
-import { capped, createMeter, type Meter } from "./meter.ts";
+import { createMeter, type Meter } from "./meter.ts";
 import { freehandSystem } from "./prompt.ts";
 import {
+  combineSignals,
+  DEFAULT_MAX_DOLLARS,
+  DEFAULT_MAX_TURNS,
+  runTurn,
+  TurnLimitError,
+} from "./runner.ts";
+import {
   freehandSession,
-  isRevertable,
   readTranscript,
-  withRollback,
   type FreehandSession,
 } from "./session.ts";
 import {
@@ -69,8 +71,6 @@ import {
 } from "./store.ts";
 
 const FREEHAND_VERSION = "0.1.0";
-const DEFAULT_MAX_TURNS = 40;
-const DEFAULT_MAX_DOLLARS = 20;
 const TOOL_OUTPUT_THROTTLE_MS = 80;
 const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
 
@@ -83,13 +83,6 @@ const PERMISSION_OPTIONS: readonly PermissionOption[] = [
   },
   { optionId: "deny", name: "Deny", kind: "reject_once" },
 ];
-
-class TurnLimitError extends Error {
-  constructor(limit: number) {
-    super(`maxTurns (${limit}) reached`);
-    this.name = "TurnLimitError";
-  }
-}
 
 export const isValidSessionId = (id: string): boolean =>
   id.length > 0 && id !== "." && id !== ".." && VALID_SESSION_ID.test(id);
@@ -241,33 +234,6 @@ export const historyToSessionUpdates = (
   return updates;
 };
 
-const combineSignals = (
-  local: AbortSignal,
-  external?: AbortSignal,
-): { signal: AbortSignal; unlink: () => void } => {
-  if (!external) return { signal: local, unlink: () => {} };
-  const combined = new AbortController();
-  const onLocal = () => combined.abort(local.reason);
-  const onExternal = () => combined.abort(external.reason);
-  if (local.aborted) {
-    onLocal();
-    return { signal: combined.signal, unlink: () => {} };
-  }
-  if (external.aborted) {
-    onExternal();
-    return { signal: combined.signal, unlink: () => {} };
-  }
-  local.addEventListener("abort", onLocal, { once: true });
-  external.addEventListener("abort", onExternal, { once: true });
-  return {
-    signal: combined.signal,
-    unlink: () => {
-      local.removeEventListener("abort", onLocal);
-      external.removeEventListener("abort", onExternal);
-    },
-  };
-};
-
 export type AcpConfig = {
   readonly defaultCwd?: string;
   readonly defaultModel?: string;
@@ -291,15 +257,13 @@ type AcpSession = {
   readonly id: string;
   readonly cwd: string;
   readonly file: string;
-  session: FreehandSession;
+  readonly session: FreehandSession;
   readonly meter: Meter;
-  readonly policyState: ReturnType<typeof createBashPolicy>;
+  readonly policyState: BashPolicy;
   readonly system: readonly TextPart[];
-  agent: Provider<AnyMessage, Part>;
   activeEntry: ModelEntry;
   client: AgentContext;
   notifyChain: Promise<void>;
-  turnBaseline: number;
   activeTurn?: ActiveTurn;
   readonly liveTools: Map<string, LiveToolBuffer>;
 };
@@ -437,7 +401,7 @@ export function createAcpServer(
     });
   };
 
-  const composeSession = (
+  const createSessionState = (
     id: string,
     cwd: string,
     file: string,
@@ -449,61 +413,9 @@ export function createAcpServer(
     const system = freehandSystem(file, cwd);
     const liveTools = new Map<string, LiveToolBuffer>();
 
-    const state: AcpSession = {
-      id,
-      cwd,
-      file,
-      session: undefined as unknown as FreehandSession,
-      meter,
-      policyState,
-      system,
-      agent: undefined as unknown as Provider<AnyMessage, Part>,
-      activeEntry,
-      client,
-      notifyChain: Promise.resolve(),
-      turnBaseline: 0,
-      liveTools,
-    };
-
-    const flushToolOutput = (callId: string) => {
-      const buf = liveTools.get(callId);
-      if (!buf) return;
-      if (buf.timer) {
-        clearTimeout(buf.timer);
-        buf.timer = undefined;
-      }
-      if (buf.text) {
-        void emitUpdate(state, {
-          sessionUpdate: "tool_call_update",
-          toolCallId: callId,
-          status: "in_progress",
-          content: textToolContent(clipOutput(buf.text, MAX_OUTPUT_CHARS)),
-        });
-      }
-    };
-
-    const tools = [
-      bashIn(cwd, ({ callId, text }) => {
-        if (!callId) return;
-        let buf = liveTools.get(callId);
-        if (!buf) {
-          buf = { text: "" };
-          liveTools.set(callId, buf);
-        }
-        buf.text += text;
-        if (!buf.timer) {
-          buf.timer = setTimeout(
-            () => flushToolOutput(callId),
-            TOOL_OUTPUT_THROTTLE_MS,
-          );
-          buf.timer.unref();
-        }
-      }),
-    ];
-    const toolSpecs = tools.map((t) => t.spec);
-
+    let state!: AcpSession;
     const session = freehandSession(file, {
-      check: () => state.activeEntry.makeCheck?.(system, toolSpecs),
+      check: () => state.activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
       footer: meter.line,
       onEdit: (before, after) =>
         log(
@@ -515,19 +427,37 @@ export function createAcpServer(
         ),
     });
 
-    const askViaAcp: AskUser = async (call: ToolCall, signal?: AbortSignal) => {
+    state = {
+      id,
+      cwd,
+      file,
+      session,
+      meter,
+      policyState,
+      system,
+      activeEntry,
+      client,
+      notifyChain: Promise.resolve(),
+      liveTools,
+    };
+    return state;
+  };
+
+  const askViaAcp =
+    (s: AcpSession): AskUser =>
+    async (call: ToolCall, signal?: AbortSignal) => {
       if (signal?.aborted) {
         throw signal.reason ?? new DOMException("Aborted", "AbortError");
       }
       // Guarantee the preceding `tool_call` notification is flushed first.
-      await state.notifyChain;
+      await s.notifyChain;
       const cmd = commandOf(call);
       let res;
       try {
-        res = await state.client.request(
+        res = await s.client.request(
           methods.client.session.requestPermission,
           {
-            sessionId: id,
+            sessionId: s.id,
             toolCall: {
               toolCallId: call.id,
               title: cmd ? `$ ${cmd}` : call.name,
@@ -567,97 +497,8 @@ export function createAcpServer(
           reply = { kind: "deny" };
           break;
       }
-
-      if (reply.kind !== "deny") {
-        void emitUpdate(state, {
-          sessionUpdate: "tool_call_update",
-          toolCallId: call.id,
-          status: "in_progress",
-        });
-      }
       return reply;
     };
-
-    const dynamicModel: Provider<AnyMessage, Part> = (req) =>
-      state.activeEntry.model(req);
-
-    const model = withRollback(
-      retryEmpty(
-        retryTransient(
-          meter.counting(dynamicModel),
-          2,
-          1000,
-          (attempt, max, err) =>
-            log(
-              `[acp:${id}] transient error (${err instanceof Error ? err.message : String(err)}), retrying (${attempt}/${max})`,
-            ),
-        ),
-        2,
-        (attempt, max) =>
-          log(`[acp:${id}] empty reply, retrying (${attempt}/${max})`),
-      ),
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    );
-
-    // Order matters: `withToolLifecycle` runs outer `onStart` (emitting `tool_call`
-    // in `pending` / `in_progress`) BEFORE `withApproval` calls `session/request_permission`,
-    // and `onEnd` always emits the terminal `tool_call_update` in `finally`.
-    const dispatch = withApproval(
-      withToolLifecycle(
-        strictSequential,
-        (call) => {
-          const cmd = commandOf(call);
-          const initialStatus =
-            policyState.policy(call) === "ask" ? "pending" : "in_progress";
-          liveTools.set(call.id, { text: "" });
-          void emitUpdate(state, {
-            sessionUpdate: "tool_call",
-            toolCallId: call.id,
-            title: cmd ? `$ ${cmd}` : call.name,
-            name: call.name,
-            kind: "execute",
-            status: initialStatus,
-            rawInput: call.input,
-          });
-        },
-        (call, result) => {
-          const buf = liveTools.get(call.id);
-          if (buf?.timer) clearTimeout(buf.timer);
-          liveTools.delete(call.id);
-          const out = toolResultText(result) || buf?.text || "";
-          const clipped = out ? clipOutput(out, MAX_OUTPUT_CHARS) : "";
-          const failed = !result || Boolean(result.error);
-          void emitUpdate(state, {
-            sessionUpdate: "tool_call_update",
-            toolCallId: call.id,
-            status: failed ? "failed" : "completed",
-            ...(clipped && {
-              content: textToolContent(clipped),
-              rawOutput: clipped,
-            }),
-          });
-        },
-      ),
-      policyState.policy,
-      askViaAcp,
-      (call) => policyState.allowForSession(commandOf(call)),
-    );
-
-    const agent = capped(agentWith(model, tools, session, dispatch), () => {
-      const stats = meter.stats();
-      if (stats.turn - state.turnBaseline >= maxTurns) {
-        throw new TurnLimitError(maxTurns);
-      }
-      if (stats.dollars >= maxDollars) {
-        throw new Error(`maxDollars ($${maxDollars}) reached`);
-      }
-    });
-
-    state.session = session;
-    state.agent = agent;
-    return state;
-  };
 
   const cancelSessionTurn = async (s: AcpSession): Promise<void> => {
     const turn = s.activeTurn;
@@ -743,7 +584,7 @@ export function createAcpServer(
       const cwd = resolve(params.cwd || defaultCwd);
       const file = newSessionFile(cwd, xdgPaths);
       const sessionId = basename(file, ".json");
-      const created = composeSession(sessionId, cwd, file, client);
+      const created = createSessionState(sessionId, cwd, file, client);
       sessions.set(sessionId, created);
       return {
         sessionId,
@@ -786,7 +627,7 @@ export function createAcpServer(
       }
 
       const messages = readTranscript(file);
-      const loaded = composeSession(sessionId, cwd, file, client);
+      const loaded = createSessionState(sessionId, cwd, file, client);
       sessions.set(sessionId, loaded);
 
       for (const update of historyToSessionUpdates(messages)) {
@@ -930,46 +771,136 @@ export function createAcpServer(
           resolveDone = r;
         });
         s.activeTurn = { ac: turnAc, done };
-        s.turnBaseline = s.meter.stats().turn;
 
-        const beforePrompt = [...(await s.session.messages())];
-        const inputHistory = [...beforePrompt, user(...parts)];
-        let progressed = false;
-        let lastEnd: End | undefined;
+        const pendingApproval = new Set<string>();
+        const flushToolOutput = (callId: string) => {
+          const buf = s.liveTools.get(callId);
+          if (!buf) return;
+          if (buf.timer) {
+            clearTimeout(buf.timer);
+            buf.timer = undefined;
+          }
+          if (buf.text) {
+            void emitUpdate(s, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: callId,
+              status: "in_progress",
+              content: textToolContent(clipOutput(buf.text, MAX_OUTPUT_CHARS)),
+            });
+          }
+        };
 
         try {
-          for await (const chunk of s.agent({
+          const { lastEnd } = await runTurn({
+            prompt: parts,
+            getModel: () => s.activeEntry.model,
+            session: s.session,
             system: s.system,
-            messages: inputHistory,
+            cwd: s.cwd,
+            meter: s.meter,
+            policy: s.policyState,
+            askUser: askViaAcp(s),
+            maxTurns,
+            maxDollars,
             signal,
-          })) {
-            if (isReasoning(chunk)) {
-              void emitUpdate(s, {
-                sessionUpdate: "agent_thought_chunk",
-                content: { type: "text", text: chunk.text },
-              });
-            } else if (isText(chunk)) {
-              progressed = true;
-              void emitUpdate(s, {
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: chunk.text },
-              });
-            } else if (isEnd(chunk)) {
-              progressed = true;
-              lastEnd = chunk;
-              emitUsage(s);
-            }
-          }
+            onEvent: (ev) => {
+              switch (ev.type) {
+                case "turn_start":
+                  break;
+                case "retry_transient":
+                  log(
+                    `[acp:${s.id}] transient error (${ev.error instanceof Error ? ev.error.message : String(ev.error)}), retrying (${ev.attempt}/${ev.max})`,
+                  );
+                  break;
+                case "retry_empty":
+                  log(
+                    `[acp:${s.id}] empty reply, retrying (${ev.attempt}/${ev.max})`,
+                  );
+                  break;
+                case "reasoning_delta":
+                  void emitUpdate(s, {
+                    sessionUpdate: "agent_thought_chunk",
+                    content: { type: "text", text: ev.text },
+                  });
+                  break;
+                case "text_delta":
+                  void emitUpdate(s, {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: ev.text },
+                  });
+                  break;
+                case "turn_end":
+                  emitUsage(s);
+                  break;
+                case "tool_pending": {
+                  const cmd = commandOf(ev.call);
+                  s.liveTools.set(ev.call.id, { text: "" });
+                  if (ev.needsApproval) pendingApproval.add(ev.call.id);
+                  void emitUpdate(s, {
+                    sessionUpdate: "tool_call",
+                    toolCallId: ev.call.id,
+                    title: cmd ? `$ ${cmd}` : ev.call.name,
+                    name: ev.call.name,
+                    kind: "execute",
+                    status: ev.needsApproval ? "pending" : "in_progress",
+                    rawInput: ev.call.input,
+                  });
+                  break;
+                }
+                case "tool_start":
+                  if (pendingApproval.delete(ev.call.id)) {
+                    void emitUpdate(s, {
+                      sessionUpdate: "tool_call_update",
+                      toolCallId: ev.call.id,
+                      status: "in_progress",
+                    });
+                  }
+                  break;
+                case "tool_output": {
+                  if (!ev.callId) break;
+                  let buf = s.liveTools.get(ev.callId);
+                  if (!buf) {
+                    buf = { text: "" };
+                    s.liveTools.set(ev.callId, buf);
+                  }
+                  buf.text += ev.text;
+                  if (!buf.timer) {
+                    buf.timer = setTimeout(
+                      () => flushToolOutput(ev.callId),
+                      TOOL_OUTPUT_THROTTLE_MS,
+                    );
+                    buf.timer.unref();
+                  }
+                  break;
+                }
+                case "tool_end": {
+                  pendingApproval.delete(ev.call.id);
+                  const buf = s.liveTools.get(ev.call.id);
+                  if (buf?.timer) clearTimeout(buf.timer);
+                  s.liveTools.delete(ev.call.id);
+                  const out = toolResultText(ev.result) || buf?.text || "";
+                  const clipped = out ? clipOutput(out, MAX_OUTPUT_CHARS) : "";
+                  const failed = !ev.result || Boolean(ev.result.error);
+                  void emitUpdate(s, {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: ev.call.id,
+                    status: failed ? "failed" : "completed",
+                    ...(clipped && {
+                      content: textToolContent(clipped),
+                      rawOutput: clipped,
+                    }),
+                  });
+                  break;
+                }
+              }
+            },
+          });
           await s.notifyChain;
           if (signal.aborted) {
             return { stopReason: "cancelled" };
           }
           return { stopReason: endReasonToStopReason(lastEnd?.reason) };
         } catch (err) {
-          const current = await s.session.messages();
-          if (!progressed || pendingToolCalls(current).length > 0) {
-            await s.session.set(beforePrompt);
-          }
           await s.notifyChain;
           if (signal.aborted) {
             return { stopReason: "cancelled" };
