@@ -1,11 +1,11 @@
 # ai-patterns
 
-Plain TypeScript values and functions for calling AI models. `ai-patterns` is a minimal set of composable primitives rather than a framework:
+Cross-vendor streaming adapters, portable plain-JSON conversation histories, and tiny open loop primitives for TypeScript. `ai-patterns` absorbs vendor wire-format differences without locking your application behind a closed SDK options bag:
 
-- **Conversations are plain JSON arrays.** Store and load them with `JSON.stringify` / `JSON.parse` without needing the library.
-- **Providers are functions.** A provider takes a `Request` and returns an `AsyncIterable` of chunks.
-- **Tools are plain data.** A `ToolSpec` describes a tool's name, description, and JSON Schema; your code executes it.
-- **Agents are loops.** Write a `for` loop directly, or compose one with [`@ai-patterns/agent-loop`](/packages/agent-loop).
+- **Battle-tested streaming adapters (`provider-*`):** Normalize Anthropic Messages, OpenAI Responses, OpenAI-compatible Chat Completions, and Gemini Interactions streaming deltas, reasoning/signature blocks, tool calls, citations, and usage into one stateless `Provider` function (`Request -> AsyncIterable<Part | End>`).
+- **Portable plain-JSON histories (`AnyMessage[]`, `cleaned()`, `parseMessages()`):** Store transcripts in SQLite or JSON files with plain `JSON.stringify` / `JSON.parse`, validate them at boundaries with `parseMessages()`, and swap models mid-conversation across Anthropic, OpenAI, and Gemini via `cleaned()` without HTTP `400` errors.
+- **Imperative-first agent loops:** Write a plain `for` / `for await` loop directly over `collect()` and `pendingToolCalls()`, or use small, readable helpers in [`@ai-patterns/agent-loop`](/packages/agent-loop) (`loop`, `tool`, `answerWith`, `agentLoop`, `agentWith`) that you can wrap or outgrow cleanly.
+- **Stateless HTTP endpoints (`endpoint-*`):** Expose any `Provider` or agent as an Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, or Vercel AI SDK `useChat` Web Fetch handler.
 
 ## Quickstart
 
@@ -40,7 +40,7 @@ for (;;) {
 }
 ```
 
-If you prefer a reusable loop function instead of writing the loop manually, [`@ai-patterns/agent-loop`](/packages/agent-loop) wraps a model and tools into a standard `Provider`.
+Switch providers mid-conversation by passing `cleaned(messages)` to another adapter (such as `@ai-patterns/provider-openai` or `@ai-patterns/provider-gemini`), or hand `claude` and typed `tool()` definitions to [`@ai-patterns/agent-loop`](/packages/agent-loop) when you want a reusable `Provider` wrapper.
 
 ## Packages
 
@@ -48,8 +48,8 @@ All twelve packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Published |
 | --- | --- | --- |
-| [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, schema validation, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
-| [`@ai-patterns/agent-loop`](/packages/agent-loop) | Reusable tool loop (`loop`) and `agentLoop()` wrapper that returns a `Provider`. Depends only on `@ai-patterns/conversation`. | Not yet |
+| [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, `parseMessages()`, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
+| [`@ai-patterns/agent-loop`](/packages/agent-loop) | Reusable tool loops (`loop`, `loopWith`), typed `tool()` / `answerWith()` helpers, and `agentLoop()` / `agentWith()` (`Session`) wrappers returning a `Provider`. Depends only on `@ai-patterns/conversation`. | Not yet |
 | [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
 | [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
 | [`@ai-patterns/provider-anthropic`](/providers/anthropic/) | Provider for the Anthropic Messages API. Bring your own `@anthropic-ai/sdk`. | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |
@@ -67,6 +67,6 @@ All twelve packages ship as ES modules with TypeScript types included.
 - **[Packages](/packages/agent-loop):** API reference, rules, and invariants for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, and `@ai-patterns/fallback`.
 - **[Providers](/providers/anthropic/):** Setup, capabilities, and vendor-specific helpers for Anthropic, OpenAI, Chat Completions, and Gemini.
 - **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, and Vercel AI SDK `useChat`).
-- **[Functional Foundations](/foundations/):** Practical JavaScript/TypeScript functional programming patterns—decorators, combinators, deferred wiring, functional core/imperative shell, inversion of control, and errors as values—for extending agentic flows without classes or options bags.
+- **[Functional Foundations](/foundations/):** Practical JavaScript/TypeScript patterns—open library seams, plain data, decorators, combinators, deferred wiring, and when to prefer plain imperative loops—for extending agentic flows without closed SDK options bags.
 - **[Patterns & Idioms](/patterns/):** Test-backed recipes for custom agent loops, sharing agents, middleware, sub-agents, pipelines, routers, fallbacks, and tracing.
 - **[Writing a Custom Provider](/guide/custom-provider):** The full contract for implementing a custom provider or a 4-line test fake.
