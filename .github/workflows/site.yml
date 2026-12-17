@@ -50,7 +50,7 @@ jobs:
       # and find them where the workspace links them: in the repo's own
       # `node_modules`. So those workspace packages are installed first, without
       # installing unrelated workspaces such as `demos/desktop-app`.
-      - run: npm ci --workspace @ai-patterns/agent-loop --workspace @ai-patterns/endpoint-vercel-ui --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/process --workspace @ai-patterns/provider-anthropic --workspace @ai-patterns/provider-openai --workspace @ai-patterns/provider-gemini --workspace @ai-patterns/provider-chat-completions
+      - run: npm ci --workspace @ai-patterns/agent-loop --workspace @ai-patterns/endpoint-vercel-ui --workspace @ai-patterns/observer --workspace @ai-patterns/fallback --workspace @ai-patterns/provider-anthropic --workspace @ai-patterns/provider-openai --workspace @ai-patterns/provider-gemini --workspace @ai-patterns/provider-chat-completions
         working-directory: .
 
       - run: npm ci

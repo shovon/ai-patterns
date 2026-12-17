@@ -11,7 +11,7 @@ Not every LLM application needs a durable workflow engine. Match the persistence
 | Tier | Workload | Recommended Primitive |
 | --- | --- | --- |
 | **1. Interactive chat & local CLIs** | Short turns where a human is present to click Retry if a turn drops. | [`agentWith()`](/packages/agent-loop) + a persisted `Session` storing `AnyMessage[]` between turns. |
-| **2. Tab-resilient / multi-device streaming** | Browser refreshes, mobile network drops, or serverless HTTP disconnects while a turn is streaming. | [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) using `encodeChunks()`, an indexed `ChunkBuffer`, or `@ai-patterns/process`. |
+| **2. Tab-resilient / multi-device streaming** | Browser refreshes, mobile network drops, or serverless HTTP disconnects while a turn is streaming. | [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) using `encodeChunks()` and an indexed `ChunkBuffer` (or in-memory `Map` on a single server). |
 | **3. Unattended / multi-day / side-effecting agents** | Background agents that run for 5–30 minutes across container deploys, serverless timeouts, upstream 5xx outages, or weekend human approvals without burning tokens or duplicating side effects. | Wrap `model` (`Provider`) and `answer` (`Answer`) in your durable engine's step/activity primitive (below), or park on [`pendingToolCalls()`](/guide/pending-tool-calls). |
 
 ## Universal Step Adapter (`durableModel` & `durableAnswer`)
@@ -237,7 +237,7 @@ Use `answerForWorkflow()` to rethrow transient infrastructure errors for engine-
 
 ## Related Pages
 
-- [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) — Tier 2 browser-reconnect streaming using `encodeChunks()`, `ChunkBuffer`, and `@ai-patterns/process`.
+- [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) — Tier 2 browser-reconnect streaming using `encodeChunks()` and an indexed `ChunkBuffer`.
 - [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) — Inspecting and resuming unanswered tool calls across pauses.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Keeping sideband UI output, approvals, and persistence cleanly separated from `Provider`.
 - [Custom Agent Loop](/patterns/agent-loop) — Full source code of `loop()` and how to adapt it to custom execution rules.
