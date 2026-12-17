@@ -174,6 +174,43 @@ Pass the approval tool's `ToolSpec` in `request.tools` without registering a loc
 
 See [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) for full rules on partial answers and turn endings.
 
+## Plain SQL vs. External Orchestrators
+
+You do not need an external orchestrator on day one just to survive a server restart. On a single VPS, Docker container, or SQLite/Postgres host, replacing `memoryJournal()` with a single 3-column `workflow_steps` table and a small `jobs` recovery loop on boot gives you crash-safe replay in roughly 70 lines:
+
+```sql
+CREATE TABLE workflow_steps (
+  run_id   TEXT NOT NULL,
+  step_key TEXT NOT NULL,
+  result   JSONB NOT NULL,
+  PRIMARY KEY (run_id, step_key)
+);
+```
+
+```ts
+const pgStep = (sql: Sql, runId: string): Step => async (key, run) => {
+  const [hit] = await sql`
+    SELECT result FROM workflow_steps
+    WHERE run_id = ${runId} AND step_key = ${key}`;
+  if (hit) return hit.result;
+
+  const value = await run();
+  await sql`
+    INSERT INTO workflow_steps (run_id, step_key, result)
+    VALUES (${runId}, ${key}, ${value})
+    ON CONFLICT (run_id, step_key) DO NOTHING`;
+  return value;
+};
+```
+
+That boundary is deliberate: `@ai-patterns` intentionally stops short of shipping a built-in distributed scheduler, lease reaper, timer wheel, or dead-letter queue. Know when to stay lightweight and when to graduate to a real orchestrator:
+
+| Deployment Shape | Recommended Approach | What You Own |
+| --- | --- | --- |
+| **Single server / VPS / Docker container** | Plain SQLite or Postgres `Step` adapter | `workflow_steps` table, a `jobs` table (`status`, `attempts`), and a boot loop re-running unfinished rows. |
+| **Small multi-worker fleet** | Postgres `Step` + `SKIP LOCKED` queue (or BullMQ / SQS) | `lease_until` claiming, background lease heartbeats, and poison-pill `attempts` caps so two pods do not race on the same tool call. |
+| **Production fleet with long timers, retries & dashboards** | Graduate to Temporal, Cloudflare Workflows, Restate, Inngest, DBOS, or Vercel Workflow DevKit | Swap `pgStep` for the engine's `Step` adapter—your `Provider`, `loop()`, and tool code remain unchanged. |
+
 ## Production Caveats & Guarantees
 
 ### Live Token Streaming During Activities (Tier 2 + Tier 3)
