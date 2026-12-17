@@ -537,3 +537,122 @@ test("dynamic sub-agent spawning composes asymmetric child stacks at the point o
     "[sp-1] npm run typecheck: 0 errors",
   ]);
 });
+
+// #region single-flight-registry
+// Multi-session single-flight registry: allows concurrent runs across distinct
+// session IDs, rejects overlapping runs on the same ID, supports non-blocking
+// `cancel(id)`, and awaits cleanup before `close(id)` or `disposeAll()` returns.
+const createRunRegistry = () => {
+  const active = new Map<string, { ac: AbortController; done: Promise<void> }>();
+
+  const run = async <T>(
+    sessionId: string,
+    work: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
+    if (active.has(sessionId)) {
+      throw new Error(`session "${sessionId}" already has an active run`);
+    }
+    const ac = new AbortController();
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    active.set(sessionId, { ac, done });
+    try {
+      return await work(ac.signal);
+    } finally {
+      active.delete(sessionId);
+      release();
+    }
+  };
+
+  const cancel = (sessionId: string) => {
+    active.get(sessionId)?.ac.abort(new DOMException("Cancelled", "AbortError"));
+  };
+
+  const close = async (sessionId: string) => {
+    const entry = active.get(sessionId);
+    if (!entry) return;
+    entry.ac.abort(new DOMException("Session closed", "AbortError"));
+    await entry.done;
+  };
+
+  const disposeAll = async () => {
+    await Promise.all([...active.keys()].map((id) => close(id)));
+  };
+
+  return {
+    run,
+    cancel,
+    close,
+    disposeAll,
+    isActive: (id: string) => active.has(id),
+  };
+};
+// #endregion single-flight-registry
+
+test("multi-session single-flight registry isolates concurrent sessions, rejects overlap, and awaits cleanup on close", async () => {
+  const registry = createRunRegistry();
+
+  const waitUntilAborted = (signal: AbortSignal, ms: number) =>
+    new Promise<string>((resolve) => {
+      const timer = setTimeout(() => resolve("completed"), ms);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve("aborted");
+        },
+        { once: true },
+      );
+    });
+
+  // 1. Concurrent runs on distinct session IDs do not block each other.
+  const runA = registry.run("session-a", (signal) =>
+    waitUntilAborted(signal, 200),
+  );
+  const runB = registry.run("session-b", (signal) =>
+    waitUntilAborted(signal, 25),
+  );
+
+  // 2. Overlapping run on the same session ID rejects immediately.
+  await assert.rejects(
+    () => registry.run("session-a", async () => "overlap"),
+    /already has an active run/,
+  );
+
+  // 3. Non-blocking cancel aborts only session-a while session-b completes normally.
+  registry.cancel("session-a");
+  const [resA, resB] = await Promise.all([runA, runB]);
+  assert.equal(resA, "aborted");
+  assert.equal(resB, "completed");
+  assert.equal(registry.isActive("session-a"), false);
+  assert.equal(registry.isActive("session-b"), false);
+
+  // 4. close(id) aborts and awaits async finally cleanup before returning.
+  let cleanedUp = false;
+  const runC = registry.run("session-c", async (signal) => {
+    try {
+      await waitUntilAborted(signal, 500);
+    } finally {
+      await new Promise((r) => setTimeout(r, 20));
+      cleanedUp = true;
+    }
+  });
+  await registry.close("session-c");
+  assert.equal(cleanedUp, true);
+  assert.equal(registry.isActive("session-c"), false);
+  await runC;
+
+  // 5. disposeAll() cancels and settles all active sessions concurrently.
+  const runD = registry.run("session-d", (signal) =>
+    waitUntilAborted(signal, 500),
+  );
+  const runE = registry.run("session-e", (signal) =>
+    waitUntilAborted(signal, 500),
+  );
+  await registry.disposeAll();
+  assert.deepEqual(await Promise.all([runD, runE]), ["aborted", "aborted"]);
+  assert.equal(registry.isActive("session-d"), false);
+  assert.equal(registry.isActive("session-e"), false);
+});

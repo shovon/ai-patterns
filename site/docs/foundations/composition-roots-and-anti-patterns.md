@@ -88,6 +88,23 @@ When an application runs heterogeneous agents side-by-side—for example, a mult
 
 Use this split when the UI genuinely consumes arbitrary `(Provider, Session)` pairs. If a UI needs rich, domain-specific events (tool cards, live stdout, approval widgets, retry banners, cost meters) for one application harness, let the runner own those events explicitly rather than pushing 6–8 sideband closures outside an "agnostic" thread wrapper.
 
+### Multi-Session Single-Flight Registry
+
+Multi-session servers and desktop apps—such as an Electron IPC main process (`demos/desktop-app/src/main/features/threads/threads.ts`), an ACP `stdio` server (`demos/freehand-tui/src/acp.ts`), WebSockets, or a single-server resumable HTTP `/stop` route ([Vercel AI SDK Endpoint](/endpoints/vercel-ui/#single-server-runner-with-explicit-stop))—have a different concurrency shape than a single-session TUI prompt queue. They run independent sessions concurrently in one process, reject overlapping runs on the same session ID, and must abort and await cleanup before closing or deleting a session:
+
+<<< ./composition-roots-and-anti-patterns.test.ts#single-flight-registry
+
+Match the concurrency structure to the transport rather than forcing every frontend through one generic queue or observable runtime:
+
+| Surface | Concurrent Sessions | Same-Session Overlap | Transport-Specific Invariant |
+|---|---|---|---|
+| **Interactive TUI (`thread.ts`)** | 1 active pane | FIFO prompt queue | Drain queued prompts and restore cancelled text into the editor on `Esc`. |
+| **Desktop / Electron IPC (`threads.ts`)** | N threads over IPC | Reject (`Error`) | Lock branch navigation (`goTo`) while streaming; abort and await `done` before SQLite `remove`. |
+| **ACP Server (`acp.ts`)** | N sessions over 1 stdio pipe | Reject (`RequestError.invalidParams`) | Link external RPC `reqSignal`; serialize async `session/update` writes so `tool_call` precedes `requestPermission`. |
+| **Single-Server HTTP `/stop`** | N runs in memory | New `runId` per `POST` | Decouple background `AbortController` from `req.signal`; abort and await `finished` only on `POST /:runId/stop`. |
+
+Keep `createRunRegistry()` as a ~25-line inline idiom in your server or desktop module rather than extracting a general-purpose library package: each transport immediately customizes overlap error types (such as JSON-RPC `-32602`), external `AbortSignal` linking, lock scope (such as locking `goTo`), and abort persistence rules.
+
 ## Shared App Runners vs. Point-of-Creation Spawning
 
 Decide whether to share wiring or compose inline based on whether call sites share invariants or diverge in behavior:
