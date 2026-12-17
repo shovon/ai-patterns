@@ -96,7 +96,7 @@ test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, 
   }
 });
 
-test("parseCliArgs handles -p, -m, -c, --resume, --yolo, --models-file, and prompt", () => {
+test("parseCliArgs handles acp, -p, -m, -c, --resume, --yolo, --models-file, and prompt", () => {
   assert.deepEqual(
     parseCliArgs([
       "-p",
@@ -110,6 +110,7 @@ test("parseCliArgs handles -p, -m, -c, --resume, --yolo, --models-file, and prom
       "status",
     ]),
     {
+      acp: false,
       print: true,
       model: "openai/gpt-6-astra:low",
       continueLast: true,
@@ -120,4 +121,19 @@ test("parseCliArgs handles -p, -m, -c, --resume, --yolo, --models-file, and prom
     },
   );
   assert.equal(parseCliArgs(["--help"]).help, true);
+  assert.deepEqual(parseCliArgs(["acp", "--yolo", "-m", "openai"]), {
+    acp: true,
+    print: false,
+    model: "openai",
+    continueLast: false,
+    yolo: true,
+    help: false,
+    prompt: "",
+  });
+  assert.equal(parseCliArgs(["--acp"]).acp, true);
+  // Positional "acp" after -p or after another word stays part of the prompt.
+  assert.equal(parseCliArgs(["-p", "acp"]).acp, false);
+  assert.equal(parseCliArgs(["-p", "acp"]).prompt, "acp");
+  assert.equal(parseCliArgs(["explain", "acp"]).acp, false);
+  assert.equal(parseCliArgs(["explain", "acp"]).prompt, "explain acp");
 });
