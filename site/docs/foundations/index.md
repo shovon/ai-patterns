@@ -14,7 +14,7 @@ Instead of waiting for a framework to add a flag or lifecycle hook for budgets, 
 | Service classes tangling business logic with network I/O and mocking frameworks | Pure transforms over `Message[]` behind a thin `for await` shell, tested with plain fake functions | [Functional Core, Imperative Shell](/foundations/functional-core) |
 | Template Method inheritance (`class CustomAgent extends BaseAgent`) and hook bags | Single-function contracts (`Provider`, `Answer`, `Say`, `pick`, `see`) | [Inversion of Control with Functions](/foundations/inversion-of-control) |
 | Scattered `try/catch` blocks, defensive type checks, and opaque error strings | Tagged values for expected outcomes (`toolFailure()`, `End.reason`, `Seen`) and boundary schema parsing | [Errors as Values & Boundary Parsing](/foundations/errors-as-values) |
-| Monolithic `SuperAgent` / `AgentController` classes and options-bag factories (`createAgent(opts)`) | Flat composition roots wiring disposable `Provider`s, enduring `Session` data, and sideband closures | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
+| Closed library options-bag factories (`createAgent(opts)`) and monolithic `SuperAgent` classes | Open library primitives (`Provider`, `Session`, `{ system, tools }`) paired with flat composition roots or imperative app runners | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
 
 ## Design Biases in This Section
 

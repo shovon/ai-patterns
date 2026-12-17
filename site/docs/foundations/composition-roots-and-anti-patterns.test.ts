@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  append,
   isEnd,
   isText,
   isToolCall,
@@ -17,9 +18,11 @@ import {
   type Provider,
   type Takes,
   type ToolCall,
+  type ToolResult,
 } from "@ai-patterns/conversation";
 import {
   agentWith,
+  answerWith,
   attachTurn,
   parallel,
   sequential,
@@ -168,6 +171,195 @@ test("flat composition root keeps Provider open and wires sideband output via le
   ]);
   // Provider stream stayed pure Part | End; session holds clean user/model/tool/model turns.
   assert.equal((await session.messages()).length, 4);
+});
+
+// #region imperative-turn-loop
+type HarnessEvent =
+  | { type: "turn_start"; turn: number }
+  | { type: "retry"; attempt: number; max: number }
+  | { type: "text_delta"; text: string }
+  | { type: "tool_start"; callId: string; name: string }
+  | { type: "tool_output"; callId: string; chunk: string }
+  | { type: "tool_end"; callId: string; ok: boolean };
+
+// Plain imperative runner shared across app entrypoints (CLI, TUI, server).
+// `model` stays a canonical `Provider<AnyMessage, Part>`, while execution order—
+// turn cap, retry, approval, tool lifecycle, and commit—reads top-to-bottom.
+async function runHarnessTurn(opts: {
+  model: Provider<AnyMessage, Part>;
+  exec: Exec;
+  session: Session;
+  prompt: string;
+  maxTurns: number;
+  maxEmptyRetries: number;
+  approve: (call: ToolCall) => Promise<boolean>;
+  onEvent: (ev: HarnessEvent) => void;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const tools = [
+    shellTool(opts.exec, ({ callId, chunk }) =>
+      opts.onEvent({ type: "tool_output", callId, chunk }),
+    ),
+  ];
+  const answer = answerWith(tools);
+  const specs = tools.map((t) => t.spec);
+
+  await opts.session.set([
+    ...(await opts.session.messages()),
+    user(textPart(opts.prompt)),
+  ]);
+
+  for (let turn = 1; ; turn++) {
+    if (turn > opts.maxTurns) {
+      throw new Error(`maxTurns (${opts.maxTurns}) reached`);
+    }
+    opts.onEvent({ type: "turn_start", turn });
+
+    // Retry silent empty replies in place—one authoritative `turn` counter.
+    let reply: readonly AnyMessage[] = [];
+    for (let attempt = 0; ; attempt++) {
+      reply = [];
+      let hasContent = false;
+      for await (const chunk of opts.model({
+        messages: await opts.session.messages(),
+        tools: specs,
+        ...(opts.signal !== undefined && { signal: opts.signal }),
+      })) {
+        reply = append(reply, chunk);
+        if (isText(chunk)) {
+          if (chunk.text.trim() !== "") hasContent = true;
+          if (hasContent) opts.onEvent({ type: "text_delta", text: chunk.text });
+        } else if (isToolCall(chunk)) {
+          hasContent = true;
+        }
+      }
+      if (hasContent || attempt >= opts.maxEmptyRetries) break;
+      opts.onEvent({
+        type: "retry",
+        attempt: attempt + 1,
+        max: opts.maxEmptyRetries,
+      });
+    }
+
+    const calls = pendingToolCalls(reply);
+    if (calls.length === 0) {
+      await opts.session.set([...(await opts.session.messages()), ...reply]);
+      return;
+    }
+
+    // Explicit approval + lifecycle order: approve first, then emit start/end.
+    const results: ToolResult[] = [];
+    for (const call of calls) {
+      const allowed = await opts.approve(call);
+      if (!allowed) {
+        results.push(toolFailure(call, new Error("user denied command")));
+        continue;
+      }
+      opts.onEvent({ type: "tool_start", callId: call.id, name: call.name });
+      let result: ToolResult | undefined;
+      try {
+        result =
+          (await answer(call, opts.signal)) ??
+          toolFailure(call, new Error(`unknown tool: ${call.name}`));
+        results.push(result);
+      } finally {
+        opts.onEvent({
+          type: "tool_end",
+          callId: call.id,
+          ok: Boolean(result && !result.error),
+        });
+      }
+    }
+
+    await opts.session.commitTurn(reply, results);
+  }
+}
+// #endregion imperative-turn-loop
+
+test("imperative harness loop keeps order explicit and emits a single typed app event stream", async () => {
+  let hits = 0;
+  const scripted: Provider<AnyMessage, Part> = async function* ({ messages }) {
+    hits++;
+    if (hits === 1) {
+      yield { type: "end", reason: "unknown", usage: { input: 10, output: 0 } };
+      return;
+    }
+    const seen = toldSince(messages);
+    if (seen.length === 0) {
+      yield calls("c1", "shell", { command: "npm test" });
+      yield { type: "end", reason: "stop" };
+      return;
+    }
+    yield textPart(`Result: ${seen[0]!.trim().split("\n").at(-1)}`);
+    yield { type: "end", reason: "stop" };
+  };
+
+  const harnessSession = memorySession();
+  const events: HarnessEvent[] = [];
+
+  await runHarnessTurn({
+    model: scripted,
+    exec,
+    session: harnessSession,
+    prompt: "Run tests.",
+    maxTurns: 5,
+    maxEmptyRetries: 2,
+    approve: async () => true,
+    onEvent: (ev) => events.push(ev),
+  });
+
+  assert.deepEqual(events, [
+    { type: "turn_start", turn: 1 },
+    { type: "retry", attempt: 1, max: 2 },
+    { type: "tool_start", callId: "c1", name: "shell" },
+    { type: "tool_output", callId: "c1", chunk: "$ npm test\n" },
+    { type: "tool_output", callId: "c1", chunk: "npm test: 0 errors\n" },
+    { type: "tool_end", callId: "c1", ok: true },
+    { type: "turn_start", turn: 2 },
+    { type: "text_delta", text: "Result: npm test: 0 errors" },
+  ]);
+  assert.equal((await harnessSession.messages()).length, 4);
+});
+
+// #region contravariant-order
+const withLifecycle =
+  (
+    dispatch: (answer: Answer) => Execute,
+    onStart: (call: ToolCall) => void,
+  ) =>
+  (answer: Answer): Execute =>
+    dispatch(async (call, signal) => {
+      onStart(call);
+      return answer(call, signal);
+    });
+
+// Syntactically `withLifecycle` is on the outside, but because both wrappers
+// transform the incoming `answer` callback before passing it inward to
+// `sequential`, `withApproval` actually executes FIRST at runtime.
+const trace: string[] = [];
+const wrappedDispatch = withLifecycle(
+  withApproval(sequential, async () => {
+    trace.push("approve");
+    return true;
+  }),
+  () => trace.push("onStart"),
+);
+// Runtime trace for one tool call: ["approve", "onStart"] (inside-out!).
+// #endregion contravariant-order
+
+test("contravariant Execute decorators execute inside-out relative to syntactic nesting", async () => {
+  const execute = wrappedDispatch(async (call) => ({
+    type: "tool_result",
+    id: call.id,
+    name: call.name,
+    content: [textPart("ok")],
+  }));
+  const results: ToolResult[] = [];
+  for await (const res of execute([calls("t1", "shell", { command: "ls" })])) {
+    results.push(res);
+  }
+  assert.equal(results.length, 1);
+  assert.deepEqual(trace, ["approve", "onStart"]);
 });
 
 // #region thread-boundary
