@@ -1,6 +1,6 @@
 # Freehand TUI (`demos/freehand-tui`)
 
-Interactive terminal UI demo wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, approval gating, and pluggable `models.json` catalog) on `@ai-patterns/*` and `@earendil-works/pi-tui`.
+Interactive terminal UI demo wrapping the Freehand harness (`runTurn`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, approval gating, and pluggable `models.json` catalog) on `@ai-patterns/*` and `@earendil-works/pi-tui`.
 
 ## Quickstart
 
@@ -69,14 +69,14 @@ Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/
 
 Each file under `src/` isolates one swappable responsibility:
 
-- `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup) and `bash` tool.
-- `session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, `withRollback`.
+- `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bash` tool.
+- `session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, and HTTP 400 rollback helpers.
 - `store.ts` — XDG config/session paths and per-cwd session listing.
-- `approval.ts` — `createBashPolicy`, `strictSequential`, `withApproval`, `withToolLifecycle`.
-- `decorators.ts` — Generic `Provider` decorators (`retryTransient`, `retryEmpty`, `withTurnNotice`).
-- `meter.ts` — Dynamic-pricing `createMeter` and `capped` budget guard.
+- `approval.ts` — Pure `createBashPolicy` command policy and approval types.
+- `meter.ts` — Dynamic-pricing `createMeter` session usage tracker.
+- `runner.ts` — Shared imperative `runTurn()` harness loop (transient/empty retries, HTTP 400 rollback, turn/dollar caps, sequential approvals, tool lifecycle) emitting a typed `RunnerEvent` stream.
 - `catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
-- `thread.ts` — Agent-agnostic `createThread(agent, session, system)` (prompt queue, `AbortController`, zero-orphan-`tool_call` safety, prompt restoration — zero local imports; works for 1 TUI pane or N concurrent canvas agents).
-- `acp.ts` — ACP v1 `stdio` server composition root (`createAcpServer`, `startAcp`) reusing all Freehand combinators with zero TUI imports.
-- `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and composition root stacking the Freehand combinators directly onto `agentWith`.
-- `cli.ts` — Argument parsing, `.env` loading, lazy dispatch to `startAcp(...)` / `startTui(...)`, and direct combinator composition for `-p` print mode.
+- `thread.ts` — Imperative FIFO prompt queue (`createThread`) with `AbortController` cancellation, prompt restoration, session swapping, and `await using` disposal.
+- `acp.ts` — ACP v1 `stdio` server frontend (`createAcpServer`, `startAcp`) driving `runTurn()` with zero TUI imports.
+- `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and interactive frontend rendering from a single `ThreadEvent` subscription.
+- `cli.ts` — Argument parsing, `.env` loading, lazy dispatch to `startAcp(...)` / `startTui(...)`, and headless `-p` print mode over `runTurn()`.

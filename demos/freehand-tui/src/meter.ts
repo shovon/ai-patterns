@@ -1,13 +1,7 @@
-// Resource meter: pure pricing core behind a `Provider` usage counter (supports dynamic
-// price updates when switching models mid-session) and outer budget cap decorator.
+// Resource meter: pure pricing core behind a mutable session usage tracker
+// (supports dynamic price updates when switching models mid-session).
 
-import {
-  isEnd,
-  isToolCall,
-  type Part,
-  type Takes,
-  type Usage,
-} from "@ai-patterns/conversation";
+import type { Usage } from "@ai-patterns/conversation";
 
 export type Price = {
   /** Dollars per 1M tokens. */
@@ -44,6 +38,7 @@ export const addUsage = (
   spent: Spent,
   usage: Usage | undefined,
   price: Price,
+  countTurn = true,
 ): Spent => {
   const {
     input = 0,
@@ -59,8 +54,8 @@ export const addUsage = (
       output * price.output) /
     1e6;
   return {
-    turn: spent.turn + 1,
-    context: input,
+    turn: countTurn ? spent.turn + 1 : spent.turn,
+    context: input || spent.context,
     in: spent.in + input,
     cached: spent.cached + cacheRead,
     out: spent.out + output,
@@ -78,7 +73,7 @@ export type Meter = {
   line: () => string;
   setPrice: (next: Price) => void;
   reset: () => void;
-  counting: <R, Out extends Part>(provider: Takes<R, Out>) => Takes<R, Out>;
+  record: (usage: Usage | undefined, countTurn?: boolean) => void;
 };
 
 export const createMeter = (
@@ -102,30 +97,8 @@ export const createMeter = (
       began = Date.now();
       spent = EMPTY_SPENT;
     },
-    counting: <R, Out extends Part>(provider: Takes<R, Out>): Takes<R, Out> =>
-      async function* (request) {
-        for await (const chunk of provider(request)) {
-          if (isEnd(chunk)) spent = addUsage(spent, chunk.usage, price);
-          yield chunk;
-        }
-      },
+    record(usage, countTurn = true) {
+      spent = addUsage(spent, usage, price, countTurn);
+    },
   };
 };
-
-export const capped =
-  <R, Out extends Part>(
-    provider: Takes<R, Out>,
-    checkBudget: () => void,
-  ): Takes<R, Out> =>
-  async function* (request) {
-    let hasCalls = false;
-    for await (const chunk of provider(request)) {
-      if (isToolCall(chunk)) hasCalls = true;
-      yield chunk;
-      if (isEnd(chunk)) {
-        const more = hasCalls || chunk.reason === "pause";
-        hasCalls = false;
-        if (more) checkBudget();
-      }
-    }
-  };

@@ -1,5 +1,5 @@
 // Session seam: disk-backed editable `transcript.json`, native/signature restoration,
-// pre-flight boundary validation, and HTTP 400 rollback decorator.
+// pre-flight boundary validation, and HTTP 400 rollback helpers.
 // Zero knowledge of bash, approvals, models, or TUI rendering.
 
 import {
@@ -18,7 +18,6 @@ import {
   textPart,
   type AnyMessage,
   type Part,
-  type Takes,
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { attachTurn, type Session } from "@ai-patterns/agent-loop";
@@ -142,30 +141,6 @@ export const isRevertable = (err: unknown): boolean => {
     /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg)
   );
 };
-
-export const withRollback =
-  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
-    model: Takes<R, Out>,
-    onAccept: () => void,
-    onReject: (err: unknown) => readonly AnyMessage[] | undefined,
-  ): Takes<R, Out> =>
-  async function* (request) {
-    let accepted = false;
-    try {
-      for await (const chunk of model(request)) {
-        if (!accepted) {
-          accepted = true;
-          onAccept();
-        }
-        yield chunk;
-      }
-    } catch (err) {
-      if (accepted) throw err;
-      const recovered = onReject(err);
-      if (!recovered) throw err;
-      yield* model({ ...request, messages: recovered });
-    }
-  };
 
 export const readTranscript = (
   file: string,

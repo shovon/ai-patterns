@@ -1,284 +1,193 @@
-// Agent-agnostic interactive thread seam: wraps ANY `(Provider, Session)` in a
-// `@ai-patterns/process` `DisposableProcess` with pure state reduction, FIFO
-// prompt queueing, AbortSignal cancellation, zero-orphan-tool_call safety,
-// and prompt restoration on early abort or hard error.
-//
-// Zero local imports — knows nothing about Freehand, bash, models, catalogs, or UIs.
-// Spawn 1 thread in a TUI, or N concurrent threads on an infinite canvas.
+// Interactive prompt queue & cancellation seam for the TUI (or concurrent canvas cards).
+// Straightforward imperative FIFO queue with AbortSignal cancellation, prompt restoration,
+// session swapping, and `await using` disposal — zero `@ai-patterns/process` indirection.
 
-import {
-  isEnd,
-  isReasoning,
-  isText,
-  pendingToolCalls,
-  textPart,
-  user,
-  type AnyMessage,
-  type End,
-  type Part,
-  type Provider,
-  type TextPart,
-} from "@ai-patterns/conversation";
-import type { Session } from "@ai-patterns/agent-loop";
-import {
-  createProcess,
-  queued,
-  type DisposableProcess,
-  type SendOptions,
-} from "@ai-patterns/process";
+import type { AnyMessage } from "@ai-patterns/conversation";
+import { combineSignals, type RunnerEvent, type RunTurnResult } from "./runner.ts";
 
 export type ThreadEvent =
+  | RunnerEvent
   | { type: "busy"; busy: boolean }
   | { type: "user_message"; text: string }
-  | { type: "reasoning_delta"; text: string }
-  | { type: "text_delta"; text: string }
-  | { type: "turn_end"; end: End }
   | { type: "aborted" }
   | { type: "error"; message: string }
   | { type: "restore_prompt"; text: string }
   | { type: "queue_changed"; queued: readonly string[] };
 
-export type ThreadState = {
-  busy: boolean;
-  activePrompt: string | undefined;
-  inFlightText: string;
-  inFlightReasoning: string;
-  queued: readonly string[];
+export type ThreadTarget = {
+  readonly run: (
+    prompt: string,
+    opts: { signal: AbortSignal; onEvent: (ev: RunnerEvent) => void },
+  ) => Promise<RunTurnResult>;
+  readonly messages: () => readonly AnyMessage[] | Promise<readonly AnyMessage[]>;
 };
 
-const initialThreadState: ThreadState = {
-  busy: false,
-  activePrompt: undefined,
-  inFlightText: "",
-  inFlightReasoning: "",
-  queued: [],
+export type SendOptions = {
+  readonly signal?: AbortSignal;
 };
 
-export const reduceThread = (
-  state: ThreadState,
-  ev: ThreadEvent,
-): ThreadState => {
-  switch (ev.type) {
-    case "busy":
-      return ev.busy
-        ? { ...state, busy: true }
-        : {
-            ...state,
-            busy: false,
-            activePrompt: undefined,
-            inFlightText: "",
-            inFlightReasoning: "",
-          };
-    case "user_message":
-      return {
-        ...state,
-        activePrompt: ev.text,
-        inFlightText: "",
-        inFlightReasoning: "",
-      };
-    case "reasoning_delta":
-      return {
-        ...state,
-        inFlightReasoning: state.inFlightReasoning + ev.text,
-      };
-    case "text_delta":
-      return { ...state, inFlightText: state.inFlightText + ev.text };
-    case "queue_changed":
-      return { ...state, queued: ev.queued };
-    case "turn_end":
-    case "aborted":
-    case "error":
-    case "restore_prompt":
-      return state;
-  }
-};
-
-export type Thread = DisposableProcess<ThreadState, ThreadEvent, string> & {
-  cancel: () => string | undefined;
-  swap: (
-    agent: Provider<AnyMessage, Part>,
-    session: Session,
-    system?: readonly TextPart[],
-  ) => void;
-  isBusy: () => boolean;
-  queued: () => readonly string[];
-  messages: () => Promise<readonly AnyMessage[]>;
+export type Thread = {
+  readonly subscribe: (listener: (ev: ThreadEvent) => void) => () => void;
+  readonly send: (prompt: string, opts?: SendOptions) => Promise<void>;
+  readonly cancel: () => string | undefined;
+  readonly swap: (next: ThreadTarget) => void;
+  readonly isBusy: () => boolean;
+  readonly queued: () => readonly string[];
+  readonly messages: () => Promise<readonly AnyMessage[]>;
+  readonly [Symbol.asyncDispose]: () => Promise<void>;
 };
 
 type QueuedEntry = {
-  prompt: string;
-  ac: AbortController;
+  readonly prompt: string;
+  readonly ac: AbortController;
+  readonly externalSignal?: AbortSignal;
+  readonly resolve: () => void;
+  readonly reject: (err: unknown) => void;
+  readonly cleanupExternal: () => void;
 };
 
-const combineSignals = (
-  local: AbortSignal,
-  external?: AbortSignal,
-): { signal: AbortSignal; unlink: () => void } => {
-  if (!external) return { signal: local, unlink: () => {} };
-  const combined = new AbortController();
-  const onLocal = () => combined.abort(local.reason);
-  const onExternal = () => combined.abort(external.reason);
-  if (local.aborted) {
-    onLocal();
-    return { signal: combined.signal, unlink: () => {} };
-  }
-  if (external.aborted) {
-    onExternal();
-    return { signal: combined.signal, unlink: () => {} };
-  }
-  local.addEventListener("abort", onLocal, { once: true });
-  external.addEventListener("abort", onExternal, { once: true });
-  return {
-    signal: combined.signal,
-    unlink: () => {
-      local.removeEventListener("abort", onLocal);
-      external.removeEventListener("abort", onExternal);
-    },
-  };
-};
+const abortError = (signal: AbortSignal): unknown =>
+  signal.reason ?? new DOMException("Aborted", "AbortError");
 
-export function createThread(
-  initialAgent: Provider<AnyMessage, Part>,
-  initialSession: Session,
-  initialSystem?: readonly TextPart[],
-): Thread {
-  let agent = initialAgent;
-  let session = initialSession;
-  let system = initialSystem;
-
-  let activeEntry: QueuedEntry | undefined;
+export function createThread(initialTarget: ThreadTarget): Thread {
+  let target = initialTarget;
+  let active: QueuedEntry | undefined;
   const waiting: QueuedEntry[] = [];
-  const queueListeners = new Set<(ev: ThreadEvent) => void>();
+  const listeners = new Set<(ev: ThreadEvent) => void>();
 
-  const emitQueueChanged = () => {
-    const ev: ThreadEvent = {
-      type: "queue_changed",
-      queued: waiting.map((w) => w.prompt),
-    };
-    for (const fn of [...queueListeners]) {
+  let draining: Promise<void> | undefined;
+  let disposing = false;
+  let disposed = false;
+  let disposePromise: Promise<void> | undefined;
+
+  const emit = (ev: ThreadEvent) => {
+    for (const fn of [...listeners]) {
       try {
         fn(ev);
       } catch {
-        // Isolate subscriber errors just like `@ai-patterns/process`.
+        // Isolate subscriber errors so one failing listener cannot break the active run.
       }
     }
   };
 
-  const base = createProcess<ThreadState, ThreadEvent, QueuedEntry>(
-    initialThreadState,
-    reduceThread,
-    async (entry, { emit, signal }) => {
-      const idx = waiting.indexOf(entry);
-      if (idx !== -1) {
-        waiting.splice(idx, 1);
-        emitQueueChanged();
-      }
-      activeEntry = entry;
-      const { prompt } = entry;
-      const beforePrompt = [...(await session.messages())];
-      let progressed = false;
+  let queueVisible = false;
+  const emitQueueChanged = () => {
+    const prompts = waiting.map((w) => w.prompt);
+    if (prompts.length === 0 && !queueVisible) return;
+    queueVisible = prompts.length > 0;
+    emit({ type: "queue_changed", queued: prompts });
+  };
 
-      emit({ type: "busy", busy: true });
-      emit({ type: "user_message", text: prompt });
+  const runEntry = async (entry: QueuedEntry) => {
+    active = entry;
+    let progressed = false;
+    const { signal, unlink } = combineSignals(
+      entry.ac.signal,
+      entry.externalSignal,
+    );
 
-      const inputHistory = [...beforePrompt, user(textPart(prompt))];
-      try {
-        for await (const chunk of agent({
-          ...(system !== undefined && { system }),
-          messages: inputHistory,
-          signal,
-        })) {
-          if (isReasoning(chunk)) {
-            emit({ type: "reasoning_delta", text: chunk.text });
-          } else if (isText(chunk)) {
+    emit({ type: "busy", busy: true });
+    emit({ type: "user_message", text: entry.prompt });
+
+    try {
+      await target.run(entry.prompt, {
+        signal,
+        onEvent: (ev) => {
+          if (ev.type === "text_delta" || ev.type === "turn_end") {
             progressed = true;
-            emit({ type: "text_delta", text: chunk.text });
-          } else if (isEnd(chunk)) {
-            progressed = true;
-            emit({ type: "turn_end", end: chunk });
           }
-        }
-      } catch (err) {
-        const current = await session.messages();
-        // Safety invariant: never leave an unanswered user prompt or orphaned tool_call.
-        if (!progressed || pendingToolCalls(current).length > 0) {
-          await session.set(beforePrompt);
-        }
-        if (signal.aborted) {
-          emit({ type: "aborted" });
-          if (!progressed) emit({ type: "restore_prompt", text: prompt });
-        } else {
-          const msg = err instanceof Error ? err.message : String(err);
-          emit({ type: "error", message: msg });
-          if (!progressed) emit({ type: "restore_prompt", text: prompt });
-        }
-      } finally {
-        activeEntry = undefined;
-        emit({ type: "busy", busy: false });
+          emit(ev);
+        },
+      });
+    } catch (err) {
+      if (signal.aborted) {
+        emit({ type: "aborted" });
+        if (!progressed) emit({ type: "restore_prompt", text: entry.prompt });
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        emit({ type: "error", message: msg });
+        if (!progressed) emit({ type: "restore_prompt", text: entry.prompt });
       }
-    },
-  );
-
-  const proc = queued(base);
-
-  let lastBaseSnap: ThreadState | undefined;
-  let lastQueuedKey = "";
-  let cachedSnap: ThreadState = initialThreadState;
-
-  const snapshot = (): ThreadState => {
-    const baseSnap = proc.snapshot();
-    const queuedPrompts = waiting.map((w) => w.prompt);
-    const key = queuedPrompts.join("\0");
-    if (Object.is(baseSnap, lastBaseSnap) && key === lastQueuedKey) {
-      return cachedSnap;
+    } finally {
+      unlink();
+      active = undefined;
+      emit({ type: "busy", busy: false });
     }
-    lastBaseSnap = baseSnap;
-    lastQueuedKey = key;
-    cachedSnap =
-      queuedPrompts.length === 0 && baseSnap.queued.length === 0
-        ? baseSnap
-        : { ...baseSnap, queued: queuedPrompts };
-    return cachedSnap;
+  };
+
+  const drain = async () => {
+    try {
+      while (waiting.length > 0 && !disposing) {
+        const next = waiting.shift()!;
+        next.cleanupExternal();
+        emitQueueChanged();
+        if (next.externalSignal?.aborted) {
+          next.reject(abortError(next.externalSignal));
+          continue;
+        }
+        await runEntry(next);
+        next.resolve();
+      }
+    } finally {
+      draining = undefined;
+      if (waiting.length > 0 && !disposing) {
+        draining = drain();
+      }
+    }
   };
 
   return {
-    snapshot,
-
     subscribe(listener) {
-      const unsubProc = proc.subscribe(listener);
-      queueListeners.add(listener);
+      if (disposed) return () => {};
+      listeners.add(listener);
       return () => {
-        unsubProc();
-        queueListeners.delete(listener);
+        listeners.delete(listener);
       };
     },
 
-    async send(raw: string, opts?: SendOptions) {
-      const prompt = raw.trim();
-      if (!prompt) return;
-
-      const entry: QueuedEntry = { prompt, ac: new AbortController() };
-      const isQueued = activeEntry !== undefined || waiting.length > 0;
-      if (isQueued) {
-        waiting.push(entry);
-        emitQueueChanged();
+    send(raw, opts) {
+      if (disposing || disposed) {
+        return Promise.reject(new Error("Thread has been disposed."));
       }
+      if (opts?.signal?.aborted) {
+        return Promise.reject(abortError(opts.signal));
+      }
+      const prompt = raw.trim();
+      if (!prompt) return Promise.resolve();
 
-      const { signal, unlink } = combineSignals(entry.ac.signal, opts?.signal);
-      try {
-        await proc.send(entry, { signal });
-      } catch (err) {
-        const idx = waiting.indexOf(entry);
-        if (idx !== -1) {
-          waiting.splice(idx, 1);
+      return new Promise<void>((resolve, reject) => {
+        const externalSignal = opts?.signal;
+        const onExternalAbort = () => {
+          const idx = waiting.indexOf(entry);
+          if (idx !== -1) {
+            waiting.splice(idx, 1);
+            emitQueueChanged();
+            reject(abortError(externalSignal!));
+          }
+        };
+
+        const entry: QueuedEntry = {
+          prompt,
+          ac: new AbortController(),
+          ...(externalSignal !== undefined && { externalSignal }),
+          resolve,
+          reject,
+          cleanupExternal: () => {
+            externalSignal?.removeEventListener("abort", onExternalAbort);
+          },
+        };
+
+        externalSignal?.addEventListener("abort", onExternalAbort, {
+          once: true,
+        });
+        waiting.push(entry);
+        if (active !== undefined || waiting.length > 1) {
           emitQueueChanged();
         }
-        // User-initiated `cancel()` aborts queued prompts silently (restored to editor).
-        if (entry.ac.signal.aborted && !opts?.signal?.aborted) return;
-        throw err;
-      } finally {
-        unlink();
-      }
+        if (!draining) {
+          draining = drain();
+        }
+      });
     },
 
     cancel() {
@@ -287,39 +196,53 @@ export function createThread(
         const dropped = waiting.splice(0, waiting.length);
         restored = dropped.map((d) => d.prompt).join("\n\n");
         emitQueueChanged();
-        const reason = new DOMException("Cancelled by user", "AbortError");
-        for (const d of dropped) d.ac.abort(reason);
+        for (const d of dropped) {
+          d.cleanupExternal();
+          d.resolve();
+        }
       }
-      if (activeEntry && !activeEntry.ac.signal.aborted) {
-        const currentPrompt = activeEntry.prompt;
-        activeEntry.ac.abort(
-          new DOMException("Cancelled by user", "AbortError"),
-        );
+      if (active && !active.ac.signal.aborted) {
+        const currentPrompt = active.prompt;
+        active.ac.abort(new DOMException("Cancelled by user", "AbortError"));
         return restored ?? currentPrompt;
       }
       return restored;
     },
 
-    swap(nextAgent, nextSession, nextSystem) {
-      if (proc.snapshot().busy || activeEntry !== undefined) {
+    swap(next) {
+      if (active !== undefined || waiting.length > 0) {
         throw new Error("Cancel the active run before swapping sessions.");
       }
-      agent = nextAgent;
-      session = nextSession;
-      system = nextSystem;
+      target = next;
     },
 
-    isBusy: () => snapshot().busy,
-    queued: () => [...snapshot().queued],
-    messages: async () => session.messages(),
+    isBusy: () => active !== undefined,
+    queued: () => waiting.map((w) => w.prompt),
+    messages: async () => target.messages(),
 
-    async [Symbol.asyncDispose]() {
-      if (waiting.length > 0) {
-        waiting.length = 0;
-        emitQueueChanged();
-      }
-      await proc[Symbol.asyncDispose]();
-      queueListeners.clear();
+    [Symbol.asyncDispose]() {
+      if (disposePromise) return disposePromise;
+      disposing = true;
+      disposePromise = (async () => {
+        const err = new Error("Thread has been disposed.");
+        if (waiting.length > 0) {
+          const dropped = waiting.splice(0, waiting.length);
+          emitQueueChanged();
+          for (const d of dropped) {
+            d.cleanupExternal();
+            d.reject(err);
+          }
+        }
+        if (active && !active.ac.signal.aborted) {
+          active.ac.abort(new DOMException("Thread disposed", "AbortError"));
+        }
+        if (draining) {
+          await draining.catch(() => {});
+        }
+        disposed = true;
+        listeners.clear();
+      })();
+      return disposePromise;
     },
   };
 }

@@ -157,36 +157,35 @@ export const localExec =
       });
     });
 
+export const BASH_TOOL_SPEC = {
+  name: "bash",
+  description:
+    "Run a bash command and return its output. `timeout_s` is 1–86400 seconds (default 120).",
+  schema: {
+    type: "object",
+    properties: {
+      command: { type: "string" },
+      timeout_s: { type: "number" },
+    },
+    required: ["command"],
+  },
+} as const;
+
 export const bashWith = (
   exec: ShellExecutor,
   onOutput?: (ev: ShellOutput) => void,
 ) =>
-  tool(
-    {
-      name: "bash",
-      description:
-        "Run a bash command and return its output. `timeout_s` is 1–86400 seconds (default 120).",
-      schema: {
-        type: "object",
-        properties: {
-          command: { type: "string" },
-          timeout_s: { type: "number" },
-        },
-        required: ["command"],
-      },
-    },
-    async ({ command, timeout_s = 120 }, { call, signal }) => {
-      const timeoutSec = Math.min(86_400, Math.max(1, timeout_s));
-      const out = await exec(command, {
-        timeoutSec,
-        signal,
-        onOutput: onOutput
-          ? (chunk) => onOutput({ callId: call?.id ?? "", ...chunk })
-          : undefined,
-      });
-      return [textPart(out)];
-    },
-  );
+  tool(BASH_TOOL_SPEC, async ({ command, timeout_s = 120 }, { call, signal }) => {
+    const timeoutSec = Math.min(86_400, Math.max(1, timeout_s));
+    const out = await exec(command, {
+      timeoutSec,
+      signal,
+      onOutput: onOutput
+        ? (chunk) => onOutput({ callId: call?.id ?? "", ...chunk })
+        : undefined,
+    });
+    return [textPart(out)];
+  });
 
 export const bashIn = (
   cwd: string,
