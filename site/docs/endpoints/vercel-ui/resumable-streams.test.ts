@@ -155,34 +155,29 @@ const resumableRoutes = <Out extends Part>(
 };
 // #endregion bare-provider
 
-// #region process-runner
-import { createProcess, type Process } from "@ai-patterns/process";
-
-type StreamState = {
-  readonly chunks: readonly UIMessageChunk[];
-  readonly done: boolean;
+// #region single-server-runner
+type LiveRun = {
+  readonly chunks: UIMessageChunk[];
+  readonly listeners: Set<() => void>;
+  readonly ac: AbortController;
+  done: boolean;
+  finished: Promise<void>;
 };
 
-type StreamEvent =
-  | { readonly type: "chunk"; readonly chunk: UIMessageChunk }
-  | { readonly type: "done" };
-
-type StreamProcess = Process<
-  StreamState,
-  StreamEvent,
-  Parameters<Provider<PortableMessage, Part>>[0]
->;
-
-// Single-server variant backed by `@ai-patterns/process`: holds buffered chunks
-// in `State`, tails live chunks via `subscribe()`, and exposes explicit `/stop`.
-const processResumableRoutes = <Out extends Part>(
+// Single-server variant backed by a plain in-memory Map: buffers chunks for
+// `startIndex` replay, notifies live tailing readers, and exposes explicit `/stop`.
+const singleServerResumableRoutes = <Out extends Part>(
   provider: Provider<PortableMessage, Out>,
   nextId: () => string = () => crypto.randomUUID(),
 ) => {
-  const runs = new Map<string, StreamProcess>();
+  const runs = new Map<string, LiveRun>();
 
-  const readProcessFrom = async function* (
-    proc: StreamProcess,
+  const notifyAll = (run: LiveRun) => {
+    for (const fn of [...run.listeners]) fn();
+  };
+
+  const readRunFrom = async function* (
+    run: LiveRun,
     startIndex: number,
     signal?: AbortSignal,
   ): AsyncIterable<UIMessageChunk> {
@@ -194,29 +189,28 @@ const processResumableRoutes = <Out extends Part>(
       fn?.();
     };
 
-    // Subscribe before reading `snapshot()` so no chunk is lost in between.
-    const unsub = proc.subscribe(notify);
+    // Register before reading `run.chunks` / `run.done` so no chunk is missed.
+    run.listeners.add(notify);
     signal?.addEventListener("abort", notify, { once: true });
     try {
       while (!signal?.aborted) {
-        const { chunks, done } = proc.snapshot();
-        if (cursor < chunks.length) {
-          yield chunks[cursor++]!;
+        if (cursor < run.chunks.length) {
+          yield run.chunks[cursor++]!;
           continue;
         }
-        if (done) return;
+        if (run.done) return;
         await new Promise<void>((resolve) => {
           wake = resolve;
         });
       }
     } finally {
-      unsub();
+      run.listeners.delete(notify);
       signal?.removeEventListener("abort", notify);
     }
   };
 
-  const streamProcessFrom = (
-    proc: StreamProcess,
+  const streamRunFrom = (
+    run: LiveRun,
     startIndex: number,
     reqSignal: AbortSignal,
     headers: Record<string, string>,
@@ -224,7 +218,7 @@ const processResumableRoutes = <Out extends Part>(
     const readerAc = new AbortController();
     const signal = AbortSignal.any([reqSignal, readerAc.signal]);
     return new Response(
-      sse(readProcessFrom(proc, startIndex, signal), {
+      sse(readRunFrom(run, startIndex, signal), {
         onCancel: () => readerAc.abort(),
       }),
       { headers },
@@ -236,46 +230,39 @@ const processResumableRoutes = <Out extends Part>(
     async post(req: Request): Promise<Response> {
       const { request } = decode(await req.json());
       const runId = nextId();
+      const ac = new AbortController();
+      const run: LiveRun = {
+        chunks: [],
+        listeners: new Set(),
+        ac,
+        done: false,
+        finished: Promise.resolve(),
+      };
+      runs.set(runId, run);
 
-      const proc: StreamProcess = createProcess<
-        StreamState,
-        StreamEvent,
-        Parameters<Provider<PortableMessage, Out>>[0]
-      >(
-        { chunks: [], done: false },
-        (state, ev) =>
-          ev.type === "chunk"
-            ? { ...state, chunks: [...state.chunks, ev.chunk] }
-            : { ...state, done: true },
-        async (input, { emit, signal }) => {
-          try {
-            for await (const chunk of encodeChunks(
-              provider({ ...input, signal }),
-            )) {
-              emit({ type: "chunk", chunk });
-            }
-          } catch (error) {
-            if (!signal.aborted) {
-              emit({
-                type: "chunk",
-                chunk: {
-                  type: "error",
-                  errorText:
-                    error instanceof Error ? error.message : String(error),
-                },
-              });
-            }
-          } finally {
-            emit({ type: "done" });
+      // Background producer: closing the POST tab must not abort `ac`.
+      run.finished = (async () => {
+        try {
+          for await (const chunk of encodeChunks(
+            provider({ ...request, signal: ac.signal }),
+          )) {
+            run.chunks.push(chunk);
+            notifyAll(run);
           }
-        },
-      );
+        } catch (error) {
+          if (!ac.signal.aborted) {
+            run.chunks.push({
+              type: "error",
+              errorText: error instanceof Error ? error.message : String(error),
+            });
+          }
+        } finally {
+          run.done = true;
+          notifyAll(run);
+        }
+      })();
 
-      runs.set(runId, proc);
-      // Fire-and-forget: closing the POST tab must not cancel `proc`.
-      void proc.send(request).catch(() => {});
-
-      return streamProcessFrom(proc, 0, req.signal, {
+      return streamRunFrom(run, 0, req.signal, {
         ...UI_MESSAGE_STREAM_HEADERS,
         "x-workflow-run-id": runId,
       });
@@ -283,29 +270,24 @@ const processResumableRoutes = <Out extends Part>(
 
     // GET /api/chat/:runId/stream?startIndex=N
     get(req: Request, runId: string): Response {
-      const proc = runs.get(runId);
-      if (!proc) return new Response("Run not found", { status: 404 });
+      const run = runs.get(runId);
+      if (!run) return new Response("Run not found", { status: 404 });
       const raw = new URL(req.url).searchParams.get("startIndex") ?? "0";
       const startIndex = Number.isFinite(Number(raw)) ? Number(raw) : 0;
-
-      return streamProcessFrom(
-        proc,
-        startIndex,
-        req.signal,
-        UI_MESSAGE_STREAM_HEADERS,
-      );
+      return streamRunFrom(run, startIndex, req.signal, UI_MESSAGE_STREAM_HEADERS);
     },
 
     // POST /api/chat/:runId/stop — explicit server-side cancellation.
     async stop(runId: string): Promise<Response> {
-      const proc = runs.get(runId);
-      if (!proc) return new Response("Run not found", { status: 404 });
-      await proc[Symbol.asyncDispose]?.();
+      const run = runs.get(runId);
+      if (!run) return new Response("Run not found", { status: 404 });
+      run.ac.abort(new DOMException("Stopped by client", "AbortError"));
+      await run.finished;
       return new Response(null, { status: 204 });
     },
   };
 };
-// #endregion process-runner
+// #endregion single-server-runner
 
 // ── Test helpers ────────────────────────────────────────────────────────────
 
@@ -506,9 +488,9 @@ test("bare Provider: mid-stream error is buffered and terminates reconnecting cl
   assert.deepEqual(replayed.frames, frames);
 });
 
-test("@ai-patterns/process: live tailing reconnect and explicit /stop cancellation", async () => {
+test("single-server Map runner: live tailing reconnect and explicit /stop cancellation", async () => {
   const run = controlledProvider();
-  const routes = processResumableRoutes(run.provider, () => "proc-1");
+  const routes = singleServerResumableRoutes(run.provider, () => "proc-1");
 
   const postRes = await routes.post(postChatRequest("Hi"));
   assert.equal(postRes.headers.get("x-workflow-run-id"), "proc-1");
@@ -538,7 +520,7 @@ test("@ai-patterns/process: live tailing reconnect and explicit /stop cancellati
 
   // Second run: test explicit server-side /stop cancellation.
   const cancellable = controlledProvider();
-  const stopRoutes = processResumableRoutes(
+  const stopRoutes = singleServerResumableRoutes(
     cancellable.provider,
     () => "proc-stop",
   );

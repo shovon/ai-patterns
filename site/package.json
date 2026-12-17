@@ -16,7 +16,6 @@
     "@ai-patterns/endpoint-vercel-ui": "file:../packages/endpoint-vercel-ui",
     "@ai-patterns/fallback": "file:../packages/fallback",
     "@ai-patterns/observer": "file:../packages/observer",
-    "@ai-patterns/process": "file:../packages/process",
     "@ai-patterns/provider-anthropic": "file:../packages/provider-anthropic",
     "@anthropic-ai/sdk": "1.9.0",
     "@opentelemetry/api": "^1.10.0",

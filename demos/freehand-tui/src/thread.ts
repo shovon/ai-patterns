@@ -1,6 +1,6 @@
 // Interactive prompt queue & cancellation seam for the TUI (or concurrent canvas cards).
 // Straightforward imperative FIFO queue with AbortSignal cancellation, prompt restoration,
-// session swapping, and `await using` disposal — zero `@ai-patterns/process` indirection.
+// session swapping, and `await using` disposal.
 
 import type { AnyMessage } from "@ai-patterns/conversation";
 import { combineSignals, type RunnerEvent, type RunTurnResult } from "./runner.ts";

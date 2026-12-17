@@ -104,11 +104,11 @@ A bare `Provider` (single model, fallback chain, or `@ai-patterns/agent-loop`) r
 
 <<< ./resumable-streams.test.ts#bare-provider
 
-### Single-Server Runner With `@ai-patterns/process` and `/stop`
+### Single-Server Runner With Explicit `/stop`
 
-On a stateful single-process server (Node, Bun, Deno, or a sticky worker), wrapping the provider in `createProcess()` from `@ai-patterns/process` replaces manual waiter bookkeeping with event-sourced `snapshot()` reads, multicast `subscribe()` live tailing, and `[Symbol.asyncDispose]()` teardown for an explicit `POST /api/chat/:runId/stop` route:
+On a stateful single-process server (Node, Bun, Deno, or a sticky worker), a plain in-memory `Map<string, LiveRun>` holding `{ chunks, listeners, ac, done, finished }` supports live multicast tailing and an explicit `POST /api/chat/:runId/stop` cancellation route with zero extra dependencies:
 
-<<< ./resumable-streams.test.ts#process-runner
+<<< ./resumable-streams.test.ts#single-server-runner
 
 ### Implementation Invariants
 
@@ -116,7 +116,7 @@ On a stateful single-process server (Node, Bun, Deno, or a sticky worker), wrapp
 | --- | --- |
 | **Chunk index stability** | Run `encodeChunks()` once inside the background producer—not inside `POST` or `GET`—so chunk indices `0, 1, 2, ...` match across every `startIndex` reconnect. |
 | **Tab close vs. explicit stop** | Do not forward `req.signal` or `sse()`'s `onCancel` to the background provider; link `onCancel` only to a per-reader `AbortController` so suspended readers wake and clean up immediately without killing generation. Cancel the provider only from a dedicated `/stop` route. |
-| **Race-free snapshot + tailing** | Subscribe to `proc.subscribe()` before reading `proc.snapshot()`, and re-read `proc.snapshot()` after each `yield` before sleeping so a `done` transition emitted mid-yield never deadlocks a tailing reader. |
+| **Race-free replay + tailing** | Register the reader's listener (`run.listeners.add(notify)`) before reading `run.chunks` and `run.done`, and re-check both after each `yield` before sleeping so a `done` transition emitted mid-yield never deadlocks a tailing reader. |
 | **Mid-stream producer errors** | Catch background producer errors, append a `{ type: "error", errorText }` chunk, and mark the run `done` so both active and reconnecting readers terminate cleanly with `data: [DONE]`. |
 | **Scope boundary (resumable streaming vs. durable execution)** | `x-workflow-run-id` + `startIndex` recovers from dropped browser connections and tab refreshes. Surviving server crashes mid-tool-batch or multi-day waits requires persisted turn/tool state or an external orchestrator (see [Durable Workflows](/patterns/durable-workflows) and [Pending Tool Calls](/guide/pending-tool-calls)). |
 
