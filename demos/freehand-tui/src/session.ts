@@ -21,6 +21,7 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { attachTurn, type Session } from "@ai-patterns/agent-loop";
+import type { Channel, HarnessNotice } from "./notices.ts";
 
 export type HistoryCheck = (messages: readonly AnyMessage[]) => void;
 
@@ -165,6 +166,7 @@ export type FreehandSession = Session & {
 export type FreehandSessionHooks = {
   check?: () => HistoryCheck | undefined;
   footer?: () => string;
+  notices?: Channel<HarnessNotice>;
   onEdit?: (beforeCount: number, afterCount: number) => void;
   onRevert?: (err: unknown) => void;
 };
@@ -173,7 +175,15 @@ export function freehandSession(
   file: string,
   hooks: FreehandSessionHooks = {},
 ): FreehandSession {
-  const { check: getCheck, footer, onEdit, onRevert } = hooks;
+  const { check: getCheck, footer, notices, onEdit, onRevert } = hooks;
+  const emitEdit = (before: number, after: number) => {
+    notices?.emit({ type: "transcript_edited", before, after });
+    onEdit?.(before, after);
+  };
+  const emitRevert = (err: unknown) => {
+    notices?.emit({ type: "transcript_reverted", error: err });
+    onRevert?.(err);
+  };
   let live: readonly AnyMessage[] = readTranscript(file);
   let disk: readonly AnyMessage[] = stripForDisc(live);
   let fallback: readonly AnyMessage[] | undefined;
@@ -207,13 +217,13 @@ export function freehandSession(
         if (changed) {
           parseMessages(next);
           check?.(next);
-          onEdit?.(beforeDisk.length, edited.length);
+          emitEdit(beforeDisk.length, edited.length);
         }
         fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
         project(next);
       } catch (err) {
         fallback = undefined;
-        onRevert?.(err);
+        emitRevert(err);
         project(
           appendRevertNotice(
             attachTurn(beforeLive, reply, committed),
@@ -230,7 +240,7 @@ export function freehandSession(
 
     rollback(err) {
       if (!fallback) return undefined;
-      onRevert?.(err);
+      emitRevert(err);
       const restored = appendRevertNotice(fallback, file, err);
       fallback = undefined;
       project(restored);

@@ -1,6 +1,6 @@
 # Freehand TUI (`demos/freehand-tui`)
 
-Interactive terminal UI demo wrapping the Freehand harness (`runTurn`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, approval gating, and pluggable `models.json` catalog) on `@ai-patterns/*` and `@earendil-works/pi-tui`.
+Interactive terminal UI demo wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, handle-backed approval gating, and pluggable `models.json` catalog) on `@ai-patterns/*` and `@earendil-works/pi-tui`.
 
 ## Quickstart
 
@@ -69,14 +69,16 @@ Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/
 
 Each file under `src/` isolates one swappable responsibility:
 
-- `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bash` tool.
+- `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bash` tool publishing live output to process handles.
+- `handles.ts` — Generic replayable `createHandleRegistry<S, Delta>` plus Freehand's `createCallProcesses()` call-lifecycle handles keyed by `call.id`.
+- `notices.ts` — Lightweight typed `createNoticeChannel()` pub/sub sink for non-tool harness telemetry (`turn_start`, retries, transcript edits/reverts).
+- `decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`).
 - `session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, and HTTP 400 rollback helpers.
 - `store.ts` — XDG config/session paths and per-cwd session listing.
-- `approval.ts` — Pure `createBashPolicy` command policy and approval types.
+- `approval.ts` — Pure `createBashPolicy` command policy plus `strictSequential` and handle-backed `withApproval` `Execute` gates.
 - `meter.ts` — Dynamic-pricing `createMeter` session usage tracker.
-- `runner.ts` — Shared imperative `runTurn()` harness loop (transient/empty retries, HTTP 400 rollback, turn/dollar caps, sequential approvals, tool lifecycle) emitting a typed `RunnerEvent` stream.
 - `catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
-- `thread.ts` — Imperative FIFO prompt queue (`createThread`) with `AbortController` cancellation, prompt restoration, session swapping, and `await using` disposal.
-- `acp.ts` — ACP v1 `stdio` server frontend (`createAcpServer`, `startAcp`) driving `runTurn()` with zero TUI imports.
-- `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and interactive frontend rendering from a single `ThreadEvent` subscription.
-- `cli.ts` — Argument parsing, `.env` loading, lazy dispatch to `startAcp(...)` / `startTui(...)`, and headless `-p` print mode over `runTurn()`.
+- `thread.ts` — Agent-agnostic FIFO prompt queue (`createThread`) over any `(Provider, Session)` pair with `AbortController` cancellation, prompt restoration, session swapping, and `await using` disposal.
+- `acp.ts` — ACP v1 `stdio` server frontend (`createAcpServer`, `startAcp`) composing `agentWith()` directly and latching onto call handles over JSON-RPC 2.0 NDJSON.
+- `tui-components.ts` & `tui.ts` — `@earendil-works/pi-tui` components and interactive frontend composing `agentWith()` behind `createThread()` and latching onto call handles on `ToolCall`.
+- `cli.ts` — Argument parsing, `.env` loading, lazy dispatch to `startAcp(...)` / `startTui(...)`, and headless `-p` print mode composing `agentWith()` directly.

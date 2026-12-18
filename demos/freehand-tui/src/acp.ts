@@ -1,6 +1,6 @@
 // ACP (Agent Client Protocol, v1) stdio server frontend.
-// Drives per-session runs through the shared imperative `runTurn()` runner
-// and exposes them over JSON-RPC 2.0 NDJSON without loading any TUI dependencies.
+// Composes `agentWith()` directly as a canonical `Provider<AnyMessage, Part>` per session,
+// latching onto `processes.of(call.id)` handles for permissions and live stdout over JSON-RPC 2.0 NDJSON.
 
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -23,41 +23,54 @@ import {
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
 import {
+  isEnd,
   isReasoning,
   isText,
   isToolCall,
   isToolResult,
   textPart,
+  user,
   type AnyMessage,
   type End,
   type FilePart,
   type Part,
+  type Provider,
   type TextPart,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
+import { agentWith } from "@ai-patterns/agent-loop";
 import {
   createBashPolicy,
+  withApproval,
   type ApprovalReply,
-  type AskUser,
   type BashPolicy,
 } from "./approval.ts";
 import {
   BASH_TOOL_SPEC,
+  bashIn,
   clipOutput,
   commandOf,
   MAX_OUTPUT_CHARS,
 } from "./bash.ts";
 import type { ModelEntry, ResolvedCatalog } from "./catalog.ts";
-import { createMeter, type Meter } from "./meter.ts";
-import { freehandSystem } from "./prompt.ts";
 import {
+  capped,
   combineSignals,
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
-  runTurn,
+  pipe,
+  resilient,
   TurnLimitError,
-} from "./runner.ts";
+  withPromptGuard,
+} from "./decorators.ts";
+import {
+  createCallProcesses,
+  type CallProcessRegistry,
+} from "./handles.ts";
+import { createMeter, type Meter } from "./meter.ts";
+import { createNoticeChannel } from "./notices.ts";
+import { freehandSystem } from "./prompt.ts";
 import {
   freehandSession,
   readTranscript,
@@ -257,10 +270,13 @@ type AcpSession = {
   readonly id: string;
   readonly cwd: string;
   readonly file: string;
+  readonly agent: Provider<AnyMessage, Part>;
   readonly session: FreehandSession;
+  readonly processes: CallProcessRegistry;
   readonly meter: Meter;
   readonly policyState: BashPolicy;
   readonly system: readonly TextPart[];
+  readonly unsubNotices: () => void;
   activeEntry: ModelEntry;
   client: AgentContext;
   notifyChain: Promise<void>;
@@ -408,33 +424,69 @@ export function createAcpServer(
     client: AgentContext,
   ): AcpSession => {
     const activeEntry = catalog.resolve(config.defaultModel);
+    const processes = createCallProcesses();
+    const notices = createNoticeChannel();
     const meter = createMeter(activeEntry.price);
     const policyState = createBashPolicy(defaultYolo);
     const system = freehandSystem(file, cwd);
+    const tools = [bashIn(cwd, processes)];
     const liveTools = new Map<string, LiveToolBuffer>();
 
     let state!: AcpSession;
     const session = freehandSession(file, {
       check: () => state.activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
       footer: meter.line,
-      onEdit: (before, after) =>
-        log(
-          `[acp:${id}] transcript edited on disk (${before} -> ${after} msgs)`,
-        ),
-      onRevert: (err) =>
-        log(
-          `[acp:${id}] transcript edit reverted: ${err instanceof Error ? err.message : String(err)}`,
-        ),
+      notices,
+    });
+
+    const model = resilient(
+      (req) => state.activeEntry.model(req),
+      session,
+      meter,
+      notices,
+    );
+    const agent = pipe(
+      agentWith(model, tools, session, withApproval(policyState, processes)),
+      capped(meter, { maxTurns, maxDollars }),
+      withPromptGuard(session),
+    );
+
+    const unsubNotices = notices.subscribe((n) => {
+      switch (n.type) {
+        case "retry_transient":
+          log(
+            `[acp:${id}] transient error (${n.error instanceof Error ? n.error.message : String(n.error)}), retrying (${n.attempt}/${n.max})`,
+          );
+          break;
+        case "retry_empty":
+          log(`[acp:${id}] empty reply, retrying (${n.attempt}/${n.max})`);
+          break;
+        case "transcript_edited":
+          log(
+            `[acp:${id}] transcript edited on disk (${n.before} -> ${n.after} msgs)`,
+          );
+          break;
+        case "transcript_reverted":
+          log(
+            `[acp:${id}] transcript edit reverted: ${n.error instanceof Error ? n.error.message : String(n.error)}`,
+          );
+          break;
+        case "turn_start":
+          break;
+      }
     });
 
     state = {
       id,
       cwd,
       file,
+      agent,
       session,
+      processes,
       meter,
       policyState,
       system,
+      unsubNotices,
       activeEntry,
       client,
       notifyChain: Promise.resolve(),
@@ -443,9 +495,11 @@ export function createAcpServer(
     return state;
   };
 
-  const askViaAcp =
-    (s: AcpSession): AskUser =>
-    async (call: ToolCall, signal?: AbortSignal) => {
+  const askViaAcp = async (
+    s: AcpSession,
+    call: ToolCall,
+    signal?: AbortSignal,
+  ): Promise<ApprovalReply> => {
       if (signal?.aborted) {
         throw signal.reason ?? new DOMException("Aborted", "AbortError");
       }
@@ -516,6 +570,8 @@ export function createAcpServer(
       const closing = [...sessions.values()];
       await Promise.allSettled(closing.map((s) => cancelSessionTurn(s)));
       for (const s of closing) {
+        s.unsubNotices();
+        s.processes.clear();
         for (const buf of s.liveTools.values()) {
           if (buf.timer) clearTimeout(buf.timer);
         }
@@ -643,6 +699,8 @@ export function createAcpServer(
       const s = sessions.get(params.sessionId);
       if (!s) return {};
       await cancelSessionTurn(s);
+      s.unsubNotices();
+      s.processes.clear();
       sessions.delete(params.sessionId);
       return {};
     })
@@ -772,7 +830,7 @@ export function createAcpServer(
         });
         s.activeTurn = { ac: turnAc, done };
 
-        const pendingApproval = new Set<string>();
+        const activeUnsubs = new Set<() => void>();
         const flushToolOutput = (callId: string) => {
           const buf = s.liveTools.get(callId);
           if (!buf) return;
@@ -790,111 +848,116 @@ export function createAcpServer(
           }
         };
 
+        let lastEnd: End | undefined;
         try {
-          const { lastEnd } = await runTurn({
-            prompt: parts,
-            getModel: () => s.activeEntry.model,
-            session: s.session,
+          const messages = [
+            ...(await s.session.messages()),
+            user(...parts),
+          ];
+          for await (const chunk of s.agent({
             system: s.system,
-            cwd: s.cwd,
-            meter: s.meter,
-            policy: s.policyState,
-            askUser: askViaAcp(s),
-            maxTurns,
-            maxDollars,
+            messages,
             signal,
-            onEvent: (ev) => {
-              switch (ev.type) {
-                case "turn_start":
-                  break;
-                case "retry_transient":
-                  log(
-                    `[acp:${s.id}] transient error (${ev.error instanceof Error ? ev.error.message : String(ev.error)}), retrying (${ev.attempt}/${ev.max})`,
-                  );
-                  break;
-                case "retry_empty":
-                  log(
-                    `[acp:${s.id}] empty reply, retrying (${ev.attempt}/${ev.max})`,
-                  );
-                  break;
-                case "reasoning_delta":
-                  void emitUpdate(s, {
-                    sessionUpdate: "agent_thought_chunk",
-                    content: { type: "text", text: ev.text },
-                  });
-                  break;
-                case "text_delta":
-                  void emitUpdate(s, {
-                    sessionUpdate: "agent_message_chunk",
-                    content: { type: "text", text: ev.text },
-                  });
-                  break;
-                case "turn_end":
-                  emitUsage(s);
-                  break;
-                case "tool_pending": {
-                  const cmd = commandOf(ev.call);
-                  s.liveTools.set(ev.call.id, { text: "" });
-                  if (ev.needsApproval) pendingApproval.add(ev.call.id);
-                  void emitUpdate(s, {
-                    sessionUpdate: "tool_call",
-                    toolCallId: ev.call.id,
-                    title: cmd ? `$ ${cmd}` : ev.call.name,
-                    name: ev.call.name,
-                    kind: "execute",
-                    status: ev.needsApproval ? "pending" : "in_progress",
-                    rawInput: ev.call.input,
-                  });
-                  break;
+          })) {
+            if (isReasoning(chunk)) {
+              void emitUpdate(s, {
+                sessionUpdate: "agent_thought_chunk",
+                content: { type: "text", text: chunk.text },
+              });
+            } else if (isText(chunk)) {
+              void emitUpdate(s, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: chunk.text },
+              });
+            } else if (isToolCall(chunk)) {
+              const cmd = commandOf(chunk);
+              const needsApproval = s.policyState.policy(chunk) === "ask";
+              s.liveTools.set(chunk.id, { text: "" });
+              void emitUpdate(s, {
+                sessionUpdate: "tool_call",
+                toolCallId: chunk.id,
+                title: cmd ? `$ ${cmd}` : chunk.name,
+                name: chunk.name,
+                kind: "execute",
+                status: needsApproval ? "pending" : "in_progress",
+                rawInput: chunk.input,
+              });
+
+              const handle = s.processes.of(chunk.id);
+              let asked = false;
+              let announcedRunning = !needsApproval;
+              let finished = false;
+              let unsub: (() => void) | undefined;
+
+              const detach = () => {
+                finished = true;
+                if (unsub) {
+                  unsub();
+                  activeUnsubs.delete(unsub);
                 }
-                case "tool_start":
-                  if (pendingApproval.delete(ev.call.id)) {
-                    void emitUpdate(s, {
-                      sessionUpdate: "tool_call_update",
-                      toolCallId: ev.call.id,
-                      status: "in_progress",
-                    });
-                  }
-                  break;
-                case "tool_output": {
-                  if (!ev.callId) break;
-                  let buf = s.liveTools.get(ev.callId);
+                s.processes.delete(chunk.id);
+              };
+
+              unsub = handle.subscribe((snap, delta) => {
+                if (snap.status === "awaiting_approval" && !asked) {
+                  asked = true;
+                  void askViaAcp(s, snap.call, signal).then(
+                    (reply) => handle.respond(reply),
+                    () => handle.cancel(snap.call),
+                  );
+                } else if (snap.status === "running" && !announcedRunning) {
+                  announcedRunning = true;
+                  void emitUpdate(s, {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: chunk.id,
+                    status: "in_progress",
+                  });
+                }
+                if (delta) {
+                  let buf = s.liveTools.get(chunk.id);
                   if (!buf) {
                     buf = { text: "" };
-                    s.liveTools.set(ev.callId, buf);
+                    s.liveTools.set(chunk.id, buf);
                   }
-                  buf.text += ev.text;
+                  buf.text += delta.text;
                   if (!buf.timer) {
                     buf.timer = setTimeout(
-                      () => flushToolOutput(ev.callId),
+                      () => flushToolOutput(chunk.id),
                       TOOL_OUTPUT_THROTTLE_MS,
                     );
                     buf.timer.unref();
                   }
-                  break;
                 }
-                case "tool_end": {
-                  pendingApproval.delete(ev.call.id);
-                  const buf = s.liveTools.get(ev.call.id);
+                if (snap.status === "done" || snap.status === "cancelled") {
+                  const buf = s.liveTools.get(chunk.id);
                   if (buf?.timer) clearTimeout(buf.timer);
-                  s.liveTools.delete(ev.call.id);
-                  const out = toolResultText(ev.result) || buf?.text || "";
+                  s.liveTools.delete(chunk.id);
+                  const out = snap.output || buf?.text || "";
                   const clipped = out ? clipOutput(out, MAX_OUTPUT_CHARS) : "";
-                  const failed = !ev.result || Boolean(ev.result.error);
+                  const failed = snap.status === "cancelled" || !snap.ok;
                   void emitUpdate(s, {
                     sessionUpdate: "tool_call_update",
-                    toolCallId: ev.call.id,
+                    toolCallId: chunk.id,
                     status: failed ? "failed" : "completed",
                     ...(clipped && {
                       content: textToolContent(clipped),
                       rawOutput: clipped,
                     }),
                   });
-                  break;
+                  detach();
                 }
+              });
+
+              if (finished) {
+                unsub();
+              } else {
+                activeUnsubs.add(unsub);
               }
-            },
-          });
+            } else if (isEnd(chunk)) {
+              lastEnd = chunk;
+              emitUsage(s);
+            }
+          }
           await s.notifyChain;
           if (signal.aborted) {
             return { stopReason: "cancelled" };
@@ -910,6 +973,12 @@ export function createAcpServer(
           }
           throw err;
         } finally {
+          for (const unsub of activeUnsubs) unsub();
+          activeUnsubs.clear();
+          for (const buf of s.liveTools.values()) {
+            if (buf.timer) clearTimeout(buf.timer);
+          }
+          s.liveTools.clear();
           unlink();
           s.activeTurn = undefined;
           resolveDone();

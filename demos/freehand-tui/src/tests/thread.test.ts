@@ -5,26 +5,44 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   isText,
+  isToolCall,
+  isToolResult,
   parseMessages,
   pendingToolCalls,
   textPart,
+  user,
   type AnyMessage,
   type End,
   type NativePart,
   type Part,
   type Provider,
   type ToolCall,
+  type ToolResult,
 } from "@ai-patterns/conversation";
-import { attachTurn } from "@ai-patterns/agent-loop";
-import { createBashPolicy } from "../approval.ts";
-import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
-import { createMeter } from "../meter.ts";
-import { freehandSystem } from "../prompt.ts";
+import { agentWith, attachTurn, type Answer } from "@ai-patterns/agent-loop";
 import {
-  runTurn,
+  createBashPolicy,
+  strictSequential,
+  withApproval,
+} from "../approval.ts";
+import { bashIn, bashWith } from "../bash.ts";
+import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
+import {
+  capped,
+  pipe,
+  resilient,
   TurnLimitError,
-  type RunnerEvent,
-} from "../runner.ts";
+  withPromptGuard,
+  type ResilientOptions,
+} from "../decorators.ts";
+import {
+  createCallProcesses,
+  createHandleRegistry,
+  type CallProcessState,
+} from "../handles.ts";
+import { createMeter } from "../meter.ts";
+import { createNoticeChannel, type HarnessNotice } from "../notices.ts";
+import { freehandSystem } from "../prompt.ts";
 import { freehandSession, type FreehandSession } from "../session.ts";
 import { newSessionFile, resolveXdgPaths } from "../store.ts";
 import {
@@ -66,22 +84,81 @@ const makeTarget = (
   getModel: () => Provider<AnyMessage, Part>,
   session: FreehandSession,
   cwd: string,
-  extra: Partial<Parameters<typeof runTurn>[0]> = {},
-): ThreadTarget => ({
-  run: (prompt, { signal, onEvent }) =>
-    runTurn({
-      prompt,
-      getModel,
-      session,
-      cwd,
-      meter: createMeter(),
-      policy: createBashPolicy(true),
-      askUser: async () => ({ kind: "allow" }),
-      signal,
-      onEvent,
-      ...extra,
+  opts: {
+    system?: readonly ReturnType<typeof textPart>[];
+    resilient?: ResilientOptions;
+    maxTurns?: number;
+    maxDollars?: number;
+  } = {},
+): ThreadTarget & {
+  processes: ReturnType<typeof createCallProcesses>;
+  notices: ReturnType<typeof createNoticeChannel>;
+  meter: ReturnType<typeof createMeter>;
+} => {
+  const processes = createCallProcesses();
+  const notices = createNoticeChannel();
+  const meter = createMeter();
+  const tools = [bashIn(cwd, processes)];
+  const model = resilient(
+    (req) => getModel()(req),
+    session,
+    meter,
+    notices,
+    opts.resilient,
+  );
+  const agent = pipe(
+    agentWith(model, tools, session, (answer: Answer) =>
+      strictSequential(answer, processes),
+    ),
+    capped(meter, {
+      ...(opts.maxTurns !== undefined && { maxTurns: opts.maxTurns }),
+      ...(opts.maxDollars !== undefined && { maxDollars: opts.maxDollars }),
     }),
-  messages: () => session.messages(),
+    withPromptGuard(session),
+  );
+  return {
+    agent,
+    session,
+    ...(opts.system !== undefined && { system: opts.system }),
+    processes,
+    notices,
+    meter,
+  };
+};
+
+test("generic createHandleRegistry supports idempotent early/late subscribers, snapshot replay, deltas, and cleanup", () => {
+  const reg = createHandleRegistry<{ count: number; log: string }, string>(
+    () => ({ count: 0, log: "" }),
+  );
+
+  // Early subscriber latches before producer starts
+  const earlySeen: Array<{ count: number; delta?: string }> = [];
+  const hEarly = reg.of("job-1");
+  const unsubEarly = hEarly.subscribe((snap, delta) => {
+    earlySeen.push({ count: snap.count, ...(delta !== undefined && { delta }) });
+  });
+
+  // Producer updates the exact same handle by ID
+  const hProd = reg.of("job-1");
+  assert.equal(hEarly, hProd);
+  hProd.update((prev) => ({ count: prev.count + 1, log: prev.log + "a" }), "a");
+  hProd.update((prev) => ({ count: prev.count + 1, log: prev.log + "b" }), "b");
+
+  // Late subscriber gets immediate replay of current snapshot
+  const lateSeen: number[] = [];
+  const unsubLate = reg.of("job-1").subscribe((snap) => lateSeen.push(snap.count));
+  assert.deepEqual(lateSeen, [2]);
+  assert.deepEqual(earlySeen, [
+    { count: 0 },
+    { count: 1, delta: "a" },
+    { count: 2, delta: "b" },
+  ]);
+
+  unsubEarly();
+  unsubLate();
+  assert.equal(hProd.hasSubscribers(), false);
+  assert.equal(reg.delete("job-1"), true);
+  assert.equal(reg.size(), 0);
 });
 
 test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not disturb Thread B and leaves valid transcript.json", async () => {
@@ -113,11 +190,10 @@ test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not 
       yield stopEnd();
     };
     const sessionA = freehandSession(fileA);
-    const threadA = createThread(
-      makeTarget(() => modelA, sessionA, dir, {
-        system: freehandSystem(fileA, dir),
-      }),
-    );
+    const targetA = makeTarget(() => modelA, sessionA, dir, {
+      system: freehandSystem(fileA, dir),
+    });
+    const threadA = createThread(targetA);
 
     const modelB: Provider<AnyMessage, Part> = async function* () {
       await new Promise((r) => setTimeout(r, 120));
@@ -129,10 +205,19 @@ test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not 
 
     const eventsA: ThreadEvent[] = [];
     let textB = "";
+    let cancelledC2Handle = false;
     threadA.subscribe((e) => {
       eventsA.push(e);
-      if (e.type === "tool_start" && e.call.id === "c2") {
-        setTimeout(() => threadA.cancel(), 60);
+      if (e.type === "tool_call" && e.call.id === "c2") {
+        let unsub: (() => void) | undefined;
+        unsub = targetA.processes.of("c2").subscribe((snap) => {
+          if (snap.status === "running") {
+            setTimeout(() => threadA.cancel(), 60);
+          } else if (snap.status === "cancelled") {
+            cancelledC2Handle = true;
+            unsub?.();
+          }
+        });
       }
     });
     threadB.subscribe((e) => {
@@ -145,6 +230,7 @@ test("concurrent canvas threads: cancelling Freehand Thread A mid-bash does not 
     ]);
 
     assert.ok(eventsA.some((e) => e.type === "aborted"));
+    assert.equal(cancelledC2Handle, true);
     assert.equal(textB, "Thread B finished untouched.");
 
     // Thread A's transcript.json on disk is valid and has ZERO dangling tool_calls
@@ -252,7 +338,7 @@ test("createThread queues prompts while busy and restores unsent prompt on hard 
   const session = memorySession();
   const thread = createThread(
     makeTarget(() => model, session, process.cwd(), {
-      maxTransientRetries: 0,
+      resilient: { maxTransientRetries: 0 },
     }),
   );
   const events: ThreadEvent[] = [];
@@ -273,8 +359,8 @@ test("createThread queues prompts while busy and restores unsent prompt on hard 
   );
 });
 
-test("runTurn handles empty retries without turn-counter drift, approval deny-with-feedback, HTTP 400 rollback, and turn caps", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "freehand-runner-"));
+test("combinator stack handles empty retries without turn-counter drift, handle-backed approval deny-with-feedback, HTTP 400 rollback, and turn/dollar caps", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-combinators-"));
   try {
     const file = join(dir, "transcript.json");
     let hit = 0;
@@ -293,20 +379,20 @@ test("runTurn handles empty retries without turn-counter drift, approval deny-wi
         if (txt.includes("was reverted")) sawRollbackNotice = true;
       }
       if (hit === 1) {
-        // Silent empty reply -> should retry without advancing `turn`
+        // Silent empty reply -> bills tokens without advancing `turn`
         yield { type: "end", reason: "unknown", usage: { input: 50, output: 0 } };
         return;
       }
       if (hit === 2) {
-        // Mutating command -> denied with feedback
+        // Mutating command -> denied via process handle with feedback
         yield call("c1", "echo bad > forbidden.txt");
-        yield stopEnd();
+        yield stopEnd(100, 20);
         return;
       }
       if (hit === 3) {
         // Read-only command that edits transcript.json on disk
         yield call("c2", "pwd");
-        yield stopEnd();
+        yield stopEnd(200, 30);
         return;
       }
       if (hit === 4) {
@@ -317,27 +403,22 @@ test("runTurn handles empty retries without turn-counter drift, approval deny-wi
         throw err;
       }
       yield textPart("Recovered after rollback.");
-      yield stopEnd();
+      yield stopEnd(300, 40);
     };
 
-    const meter = createMeter();
-    let reverted = 0;
+    const processes = createCallProcesses();
+    const notices = createNoticeChannel();
+    const meter = createMeter({ input: 10, cached: 0, caching: 0, output: 0 });
+    const policy = createBashPolicy(false);
+    const noticeLog: HarnessNotice[] = [];
+    notices.subscribe((n) => noticeLog.push(n));
+
     const session = freehandSession(file, {
       footer: meter.line,
-      onRevert: () => {
-        reverted++;
-      },
+      notices,
     });
-    const events: RunnerEvent[] = [];
-
-    await runTurn({
-      prompt: "write file",
-      getModel: () => rawModel,
-      session,
-      system: freehandSystem(file, dir),
-      cwd: dir,
-      // Custom executor that mutates transcript.json on `c2` to arm rollback
-      exec: async (cmd) => {
+    const tools = [
+      bashWith(async (cmd) => {
         if (cmd === "pwd") {
           const cur = JSON.parse(readFileSync(file, "utf8")) as AnyMessage[];
           writeFileSync(
@@ -350,70 +431,126 @@ test("runTurn handles empty retries without turn-counter drift, approval deny-wi
           return dir;
         }
         return "ok";
-      },
-      meter,
-      policy: createBashPolicy(false),
-      askUser: async () => ({ kind: "deny", reason: "no file writes" }),
-      onEvent: (ev) => events.push(ev),
-    });
+      }, processes),
+    ];
 
-    assert.equal(
-      events.filter((e) => e.type === "retry_empty").length,
-      1,
+    const model = resilient(rawModel, session, meter, notices);
+    const agent = pipe(
+      agentWith(model, tools, session, withApproval(policy, processes)),
+      capped(meter),
+      withPromptGuard(session),
     );
-    // Turn counter never drifted across the empty retry or HTTP 400 rollback:
+
+    const c1States: CallProcessState["status"][] = [];
+    let outputText = "";
+
+    for await (const chunk of agent({
+      system: freehandSystem(file, dir),
+      messages: [user(textPart("write file"))],
+    })) {
+      if (isText(chunk)) outputText += chunk.text;
+      if (isToolCall(chunk) && chunk.id === "c1") {
+        const h = processes.of("c1");
+        h.subscribe((snap) => {
+          c1States.push(snap.status);
+          if (snap.status === "awaiting_approval") {
+            h.respond({ kind: "deny", reason: "no file writes" });
+          }
+        });
+      }
+    }
+
+    assert.equal(noticeLog.filter((n) => n.type === "retry_empty").length, 1);
     assert.deepEqual(
-      events.filter((e) => e.type === "turn_start").map((e) => e.turn),
+      noticeLog.filter((n) => n.type === "turn_start").map((n) => n.turn),
       [1, 2, 3],
     );
+    // 3 accepted turns, and discarded empty-reply input tokens (50) were still billed!
     assert.equal(meter.stats().turn, 3);
+    assert.equal(meter.stats().in, 50 + 100 + 200 + 300);
     assert.equal(sawReason, true);
-    assert.equal(reverted, 1);
-    assert.equal(sawRollbackNotice, true);
     assert.equal(
-      events
-        .filter((e) => e.type === "text_delta")
-        .map((e) => e.text)
-        .join(""),
-      "Recovered after rollback.",
+      noticeLog.filter((n) => n.type === "transcript_reverted").length,
+      1,
     );
+    assert.equal(sawRollbackNotice, true);
+    assert.equal(outputText, "Recovered after rollback.");
+    // Denied call went queued -> awaiting_approval -> done (never running!)
+    assert.deepEqual(c1States, ["queued", "awaiting_approval", "done"]);
 
-    // Denied call emitted tool_pending -> tool_end (denied: true), never tool_start
-    const c1Events = events
-      .filter(
-        (e) =>
-          (e.type === "tool_pending" ||
-            e.type === "tool_start" ||
-            e.type === "tool_end") &&
-          e.call.id === "c1",
-      )
-      .map((e) => e.type);
-    assert.deepEqual(c1Events, ["tool_pending", "tool_end"]);
+    // Final answer on turn `maxTurns` succeeds cleanly without throwing!
+    let turn2Hit = 0;
+    const cleanFinalModel: Provider<AnyMessage, Part> = async function* () {
+      turn2Hit++;
+      if (turn2Hit === 1) {
+        yield call("ok_1", "pwd");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("Finished cleanly on turn 2.");
+      yield stopEnd();
+    };
+    const cleanMeter = createMeter();
+    const cleanSession = memorySession();
+    const cleanProcs = createCallProcesses();
+    const cleanAgent = pipe(
+      agentWith(
+        resilient(cleanFinalModel, cleanSession, cleanMeter),
+        [bashWith(async () => dir, cleanProcs)],
+        cleanSession,
+        (a: Answer) => strictSequential(a, cleanProcs),
+      ),
+      capped(cleanMeter, { maxTurns: 2 }),
+      withPromptGuard(cleanSession),
+    );
+    let cleanText = "";
+    for await (const chunk of cleanAgent({
+      messages: [user(textPart("finish on turn 2"))],
+    })) {
+      if (isText(chunk)) cleanText += chunk.text;
+    }
+    assert.equal(cleanText, "Finished cleanly on turn 2.");
 
-    // Turn cap throws TurnLimitError cleanly
+    // Attempting tool calls on turn `maxTurns` throws TurnLimitError before tool execution
+    let spinToolRuns = 0;
     const spinModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
       yield call(`spin_${messages.length}`, "pwd");
       yield stopEnd();
     };
-    await assert.rejects(
-      () =>
-        runTurn({
-          prompt: "loop forever",
-          getModel: () => spinModel,
-          session: memorySession(),
-          cwd: dir,
-          exec: async () => dir,
-          meter: createMeter(),
-          policy: createBashPolicy(true),
-          askUser: async () => ({ kind: "allow" }),
-          maxTurns: 2,
-        }),
-      (err: unknown) => err instanceof TurnLimitError,
+    const spinSession = memorySession();
+    const spinMeter = createMeter();
+    const spinProcs = createCallProcesses();
+    const spinAgent = pipe(
+      agentWith(
+        resilient(spinModel, spinSession, spinMeter),
+        [
+          bashWith(async () => {
+            spinToolRuns++;
+            return dir;
+          }, spinProcs),
+        ],
+        spinSession,
+        (a: Answer) => strictSequential(a, spinProcs),
+      ),
+      capped(spinMeter, { maxTurns: 2 }),
+      withPromptGuard(spinSession),
     );
+    await assert.rejects(async () => {
+      for await (const _chunk of spinAgent({
+        messages: [user(textPart("loop forever"))],
+      })) {
+        // drain
+      }
+    }, (err: unknown) => err instanceof TurnLimitError);
+    // Turn 1 executed 1 tool, Turn 2 threw TurnLimitError BEFORE executing tool #2
+    assert.equal(spinToolRuns, 1);
+    assert.equal(pendingToolCalls(await spinSession.messages()).length, 0);
 
     // Transient 429 error retries with backoff, and maxDollars caps runaway spend
     let flakyCalls = 0;
-    const transientEvents: RunnerEvent[] = [];
+    const transientNotices: HarnessNotice[] = [];
+    const flakyNotices = createNoticeChannel();
+    flakyNotices.subscribe((n) => transientNotices.push(n));
     const flakyModel: Provider<AnyMessage, Part> = async function* () {
       flakyCalls++;
       if (flakyCalls === 1) {
@@ -426,30 +563,170 @@ test("runTurn handles empty retries without turn-counter drift, approval deny-wi
         usage: { input: 1_000_000, output: 0 },
       };
     };
-    await assert.rejects(
-      () =>
-        runTurn({
-          prompt: "expensive loop",
-          getModel: () => flakyModel,
-          session: memorySession(),
-          cwd: dir,
-          exec: async () => dir,
-          meter: createMeter({ input: 15, cached: 0, caching: 0, output: 0 }),
-          policy: createBashPolicy(true),
-          askUser: async () => ({ kind: "allow" }),
-          maxDollars: 10,
+    const flakySession = memorySession();
+    const flakyMeter = createMeter({
+      input: 15,
+      cached: 0,
+      caching: 0,
+      output: 0,
+    });
+    const flakyProcs = createCallProcesses();
+    const flakyAgent = pipe(
+      agentWith(
+        resilient(flakyModel, flakySession, flakyMeter, flakyNotices, {
           transientBaseDelayMs: 5,
-          onEvent: (ev) => transientEvents.push(ev),
         }),
-      /maxDollars \(\$10\) reached/,
+        [bashWith(async () => dir, flakyProcs)],
+        flakySession,
+        (a: Answer) => strictSequential(a, flakyProcs),
+      ),
+      capped(flakyMeter, { maxDollars: 10 }),
+      withPromptGuard(flakySession),
     );
+    await assert.rejects(async () => {
+      for await (const _chunk of flakyAgent({
+        messages: [user(textPart("expensive loop"))],
+      })) {
+        // drain
+      }
+    }, /maxDollars \(\$10\) reached/);
     assert.equal(
-      transientEvents.filter((e) => e.type === "retry_transient").length,
+      transientNotices.filter((n) => n.type === "retry_transient").length,
       1,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("handle-backed approval aborts cleanly on AbortSignal, unknown tools return toolFailure, and multi-tool abort cleans up queued handles", async () => {
+  // 1. Abort mid-approval transitions handle to `cancelled` and rejects cleanly
+  const processes = createCallProcesses();
+  const policy = createBashPolicy(false);
+  const session = memorySession();
+  const meter = createMeter();
+  const approvalModel: Provider<AnyMessage, Part> = async function* () {
+    yield call("need_ok", "rm -rf /tmp/demo");
+    yield stopEnd();
+  };
+  const agent = pipe(
+    agentWith(
+      resilient(approvalModel, session, meter),
+      [bashWith(async () => "ran", processes)],
+      session,
+      withApproval(policy, processes),
+    ),
+    capped(meter),
+    withPromptGuard(session),
+  );
+
+  const ac = new AbortController();
+  const seenStates: CallProcessState["status"][] = [];
+  await assert.rejects(async () => {
+    for await (const chunk of agent({
+      messages: [user(textPart("delete temp"))],
+      signal: ac.signal,
+    })) {
+      if (isToolCall(chunk)) {
+        processes.of(chunk.id).subscribe((snap) => {
+          seenStates.push(snap.status);
+          if (snap.status === "awaiting_approval") {
+            ac.abort(new DOMException("User hit Esc", "AbortError"));
+          }
+        });
+      }
+    }
+  }, /User hit Esc|AbortError/);
+  assert.deepEqual(seenStates, ["queued", "awaiting_approval", "cancelled"]);
+  assert.equal(pendingToolCalls(await session.messages()).length, 0);
+
+  // 2. Unknown tool returns toolFailure (never exits leaving an orphaned tool_call)
+  const unknownProcs = createCallProcesses();
+  const unknownSession = memorySession();
+  const unknownMeter = createMeter();
+  let unknownHit = 0;
+  const unknownModel: Provider<AnyMessage, Part> = async function* () {
+    unknownHit++;
+    if (unknownHit === 1) {
+      yield {
+        type: "tool_call",
+        id: "bad_1",
+        name: "nonexistent_tool",
+        input: {},
+      };
+      yield stopEnd();
+      return;
+    }
+    yield textPart("handled unknown tool");
+    yield stopEnd();
+  };
+  const unknownAgent = pipe(
+    agentWith(
+      resilient(unknownModel, unknownSession, unknownMeter),
+      [bashWith(async () => "ok", unknownProcs)],
+      unknownSession,
+      withApproval(createBashPolicy(true), unknownProcs),
+    ),
+    capped(unknownMeter),
+    withPromptGuard(unknownSession),
+  );
+  const results: ToolResult[] = [];
+  for await (const chunk of unknownAgent({
+    messages: [user(textPart("call missing tool"))],
+  })) {
+    if (isToolResult(chunk)) results.push(chunk);
+  }
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.error, true);
+  assert.equal(unknownProcs.of("bad_1").snapshot().status, "done");
+  assert.equal(pendingToolCalls(await unknownSession.messages()).length, 0);
+
+  // 3. Multi-tool batch abort mid-c1 cleans up queued c2 handle without leaks or orphan calls
+  const batchProcs = createCallProcesses();
+  const batchSession = memorySession();
+  const batchMeter = createMeter();
+  const batchModel: Provider<AnyMessage, Part> = async function* () {
+    yield call("b1", "sleep 10");
+    yield call("b2", "echo never-runs");
+    yield stopEnd();
+  };
+  const batchAgent = pipe(
+    agentWith(
+      resilient(batchModel, batchSession, batchMeter),
+      [bashIn(process.cwd(), batchProcs)],
+      batchSession,
+      (a: Answer) => strictSequential(a, batchProcs),
+    ),
+    capped(batchMeter),
+    withPromptGuard(batchSession),
+  );
+  const batchAc = new AbortController();
+  const unsubs = new Set<() => void>();
+  try {
+    await assert.rejects(async () => {
+      for await (const chunk of batchAgent({
+        messages: [user(textPart("run two commands"))],
+        signal: batchAc.signal,
+      })) {
+        if (isToolCall(chunk)) {
+          const unsub = batchProcs.of(chunk.id).subscribe((snap) => {
+            if (chunk.id === "b1" && snap.status === "running") {
+              setTimeout(() => batchAc.abort(), 40);
+            }
+          });
+          unsubs.add(unsub);
+        }
+      }
+    }, /AbortError|aborted/i);
+  } finally {
+    for (const u of unsubs) u();
+    unsubs.clear();
+  }
+  assert.equal(batchProcs.of("b1").snapshot().status, "cancelled");
+  assert.equal(batchProcs.of("b2").snapshot().status, "queued");
+  batchProcs.clear();
+  assert.equal(batchProcs.size(), 0);
+  assert.equal(pendingToolCalls(await batchSession.messages()).length, 0);
 });
 
 test("createThread supports await using disposal and rejects sends after disposal", async () => {

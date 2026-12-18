@@ -1,25 +1,44 @@
-// Interactive prompt queue & cancellation seam for the TUI (or concurrent canvas cards).
-// Straightforward imperative FIFO queue with AbortSignal cancellation, prompt restoration,
-// session swapping, and `await using` disposal.
+// Agent-agnostic interactive prompt queue & cancellation seam for TUIs or canvases.
+// Drives any `(Provider, Session)` pair over canonical `Part | End` chunks with
+// FIFO prompt queueing, AbortSignal cancellation, session swapping, and `await using` disposal.
+// Zero knowledge of bash, approvals, handles, meters, retries, or model catalogs.
 
-import type { AnyMessage } from "@ai-patterns/conversation";
-import { combineSignals, type RunnerEvent, type RunTurnResult } from "./runner.ts";
+import {
+  isEnd,
+  isReasoning,
+  isText,
+  isToolCall,
+  isToolResult,
+  textPart,
+  user,
+  type AnyMessage,
+  type End,
+  type Part,
+  type Provider,
+  type TextPart,
+  type ToolCall,
+  type ToolResult,
+} from "@ai-patterns/conversation";
+import type { Session } from "@ai-patterns/agent-loop";
+import { combineSignals } from "./decorators.ts";
 
 export type ThreadEvent =
-  | RunnerEvent
   | { type: "busy"; busy: boolean }
   | { type: "user_message"; text: string }
+  | { type: "reasoning_delta"; text: string }
+  | { type: "text_delta"; text: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "tool_result"; result: ToolResult }
+  | { type: "turn_end"; end: End }
   | { type: "aborted" }
   | { type: "error"; message: string }
   | { type: "restore_prompt"; text: string }
   | { type: "queue_changed"; queued: readonly string[] };
 
 export type ThreadTarget = {
-  readonly run: (
-    prompt: string,
-    opts: { signal: AbortSignal; onEvent: (ev: RunnerEvent) => void },
-  ) => Promise<RunTurnResult>;
-  readonly messages: () => readonly AnyMessage[] | Promise<readonly AnyMessage[]>;
+  readonly agent: Provider<AnyMessage, Part>;
+  readonly session: Session;
+  readonly system?: readonly TextPart[];
 };
 
 export type SendOptions = {
@@ -90,15 +109,29 @@ export function createThread(initialTarget: ThreadTarget): Thread {
     emit({ type: "user_message", text: entry.prompt });
 
     try {
-      await target.run(entry.prompt, {
+      const history = [
+        ...(await target.session.messages()),
+        user(textPart(entry.prompt)),
+      ];
+      for await (const chunk of target.agent({
+        ...(target.system !== undefined && { system: target.system }),
+        messages: history,
         signal,
-        onEvent: (ev) => {
-          if (ev.type === "text_delta" || ev.type === "turn_end") {
-            progressed = true;
-          }
-          emit(ev);
-        },
-      });
+      })) {
+        if (isReasoning(chunk)) {
+          emit({ type: "reasoning_delta", text: chunk.text });
+        } else if (isText(chunk)) {
+          progressed = true;
+          emit({ type: "text_delta", text: chunk.text });
+        } else if (isToolCall(chunk)) {
+          emit({ type: "tool_call", call: chunk });
+        } else if (isToolResult(chunk)) {
+          emit({ type: "tool_result", result: chunk });
+        } else if (isEnd(chunk)) {
+          progressed = true;
+          emit({ type: "turn_end", end: chunk });
+        }
+      }
     } catch (err) {
       if (signal.aborted) {
         emit({ type: "aborted" });
@@ -218,7 +251,7 @@ export function createThread(initialTarget: ThreadTarget): Thread {
 
     isBusy: () => active !== undefined,
     queued: () => waiting.map((w) => w.prompt),
-    messages: async () => target.messages(),
+    messages: async () => target.session.messages(),
 
     [Symbol.asyncDispose]() {
       if (disposePromise) return disposePromise;
