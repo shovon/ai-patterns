@@ -656,3 +656,162 @@ test("multi-session single-flight registry isolates concurrent sessions, rejects
   assert.equal(registry.isActive("session-d"), false);
   assert.equal(registry.isActive("session-e"), false);
 });
+
+// #region piped-handles
+// Left-to-right composition keeps multi-layer Provider stacks readable without hiding `agentWith()`.
+const pipe = <T>(initial: T, ...fns: ReadonlyArray<(value: T) => T>): T =>
+  fns.reduce((acc, fn) => fn(acc), initial);
+
+type CallState =
+  | { status: "queued"; output: string }
+  | { status: "running"; output: string }
+  | { status: "done"; output: string; ok: boolean };
+
+// Minimal keyed handle registry: tools publish live state by `call.id`,
+// and clients attach via `scope.watch(call.id, fn)` when `ToolCall` arrives on the stream.
+function createCallHandles() {
+  const map = new Map<
+    string,
+    { state: CallState; listeners: Set<(s: CallState, delta?: string) => void> }
+  >();
+  const entry = (id: string) => {
+    let e = map.get(id);
+    if (!e) {
+      e = { state: { status: "queued", output: "" }, listeners: new Set() };
+      map.set(id, e);
+    }
+    return e;
+  };
+  return {
+    update(id: string, next: CallState, delta?: string) {
+      const e = entry(id);
+      e.state = next;
+      const current = [...e.listeners];
+      if (next.status === "done") e.listeners.clear();
+      for (const fn of current) fn(next, delta);
+    },
+    scope() {
+      const active = new Map<string, () => void>();
+      return {
+        watch(id: string, fn: (s: CallState, delta?: string) => void) {
+          const e = entry(id);
+          fn(e.state);
+          if (e.state.status === "done") {
+            map.delete(id);
+            return;
+          }
+          const wrapped = (s: CallState, delta?: string) => {
+            fn(s, delta);
+            if (s.status === "done") {
+              active.delete(id);
+              map.delete(id);
+            }
+          };
+          e.listeners.add(wrapped);
+          active.set(id, () => e.listeners.delete(wrapped));
+        },
+        close() {
+          for (const [id, unsub] of active) {
+            unsub();
+            map.delete(id);
+          }
+          active.clear();
+        },
+      };
+    },
+    size: () => map.size,
+  };
+}
+// #endregion piped-handles
+
+test("piped Provider combinators with scoped call handles preserve Provider closure and auto-evict on completion", async () => {
+  const handles = createCallHandles();
+  const handleShell = tool(
+    {
+      name: "shell",
+      description: "Run a shell command.",
+      schema: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    },
+    async ({ command }, { call }) => {
+      const id = call!.id;
+      let acc = "";
+      handles.update(id, { status: "running", output: "" });
+      for (const chunk of [`$ ${command}\n`, "ok\n"]) {
+        acc += chunk;
+        handles.update(id, { status: "running", output: acc }, chunk);
+      }
+      handles.update(id, { status: "done", output: acc, ok: true });
+      return [textPart(acc)];
+    },
+  );
+
+  let turn = 0;
+  const rawModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
+    turn++;
+    if (turn === 1) {
+      yield { type: "end", reason: "unknown" }; // empty reply retried by `retryEmpty`
+      return;
+    }
+    const seen = toldSince(messages);
+    if (seen.length === 0) {
+      yield calls("h1", "shell", { command: "pwd" });
+      yield { type: "end", reason: "stop" };
+      return;
+    }
+    yield textPart(`done: ${seen[0]!.trim().split("\n").at(-1)}`);
+    yield { type: "end", reason: "stop" };
+  };
+
+  const notices: string[] = [];
+  const withNotice =
+    (onNotice: (msg: string) => void) =>
+    <R, Out extends Part>(m: Takes<R, Out>): Takes<R, Out> =>
+    async function* (req) {
+      onNotice("turn_start");
+      yield* m(req);
+    };
+
+  const handleSession = memorySession();
+  const model = pipe(
+    rawModel,
+    (m) => retryEmpty(m, 2),
+    withNotice((msg) => notices.push(msg)),
+  );
+  // Composed agent stays a pure `Provider<AnyMessage, Part>`:
+  const pipedAgent = agentWith(
+    model,
+    [handleShell],
+    handleSession,
+    withApproval(sequential, async () => true),
+  );
+
+  const observedDeltas: string[] = [];
+  const observedStatuses: CallState["status"][] = [];
+  let answerText = "";
+  const scope = handles.scope();
+  try {
+    for await (const chunk of pipedAgent({
+      messages: [user(textPart("check dir"))],
+    })) {
+      if (isText(chunk)) answerText += chunk.text;
+      if (isToolCall(chunk)) {
+        scope.watch(chunk.id, (snap, delta) => {
+          observedStatuses.push(snap.status);
+          if (delta) observedDeltas.push(delta);
+        });
+      }
+    }
+  } finally {
+    scope.close();
+  }
+
+  assert.equal(answerText, "done: ok");
+  assert.deepEqual(observedDeltas, ["$ pwd\n", "ok\n"]);
+  assert.deepEqual(observedStatuses, ["queued", "running", "running", "running", "done"]);
+  assert.equal(handles.size(), 0);
+  assert.deepEqual(notices, ["turn_start", "turn_start"]);
+});

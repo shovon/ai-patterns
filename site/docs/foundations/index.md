@@ -2,7 +2,7 @@
 
 `ai-patterns` keeps its **library primitives** free of classes, `this`-bound state, inheritance hierarchies, and closed configuration options bags. Every `Provider` is a plain function (`Request -> AsyncIterable<Part | End>`), every conversation is a plain JSON array (`Message[]`), and every tool is a plain `{ spec, run }` object.
 
-Instead of waiting for an SDK to ship a new flag or lifecycle hook for budgets, approvals, retries, routing, or telemetry, you own the control flow—either by composing small higher-order wrappers for simple flows or by dropping down to a plain imperative `for` / `for await` loop when an application combines multiple order-sensitive concerns.
+Instead of waiting for an SDK to ship a new flag or lifecycle hook for budgets, approvals, retries, routing, or telemetry, you own the control flow—either by composing named `Provider -> Provider` combinators with `pipe()` and scoped call handles (preserving `Provider` closure), or by dropping down to a plain imperative `for` / `for await` loop when you prefer one linear app runner.
 
 ## Framework Smells Replaced by Functions
 
@@ -23,7 +23,7 @@ Four pragmatic biases run through all seven pages:
 - **Open library seams, no options bags on core primitives:** `agentLoop(model, tools)` and `provider(client)` take no monolithic options object, so callers are never blocked on upstream flags.
 - **Plain data and plain functions at boundaries:** Keeping `Provider` (`Request -> AsyncIterable<Part | End>`), `AnyMessage[]`, and `{ spec, run }` free of classes or `this`-binding traps lets `append()`, `cleaned()`, `parseMessages()`, `traced()`, and `endpoint-*` compose across vendors and storage layers.
 - **Pragmatic JavaScript over category theory:** These pages stick to closures, pure functions, discriminated unions, and `async function*` generators—no monad tutorials or abstract algebra jargon.
-- **Switch to imperative code when nesting hurts:** Higher-order wrappers shine for 1–3 independent concerns. Once an application harness combines retries, rollbacks, approvals, turn/dollar caps, and UI lifecycle events, write a plain imperative `for` / `for await` loop and a shared app-local runner (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) and [Custom Agent Loop](/patterns/agent-loop)).
+- **Pick the right harness shape for your app:** Keep library boundaries open; inside an application, either compose named `Provider -> Provider` combinators left-to-right with `pipe()`, `agentWith()`, and scoped call handles (`demos/freehand-tui`) when you want outer `Provider` closure, or write a plain imperative `for` / `for await` runner (`demos/desktop-app`) when you prefer one linear control-flow function (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) and [Custom Agent Loop](/patterns/agent-loop)).
 
 ## Relationship to Patterns & Idioms
 
