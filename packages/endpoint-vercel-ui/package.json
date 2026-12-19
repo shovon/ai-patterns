@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/endpoint-vercel-ui",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Expose any @ai-patterns/conversation provider or agent as a stateless Vercel AI SDK useChat (UI Message Stream v1) Web Fetch handler.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@ai-patterns/agent-loop": "*",
