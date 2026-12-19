@@ -63,13 +63,13 @@ import {
   resilient,
   TurnLimitError,
   withPromptGuard,
+  type NoticeSink,
 } from "./decorators.ts";
 import {
   createCallProcesses,
   type CallProcessRegistry,
 } from "./handles.ts";
 import { createMeter, type Meter } from "./meter.ts";
-import { createNoticeChannel } from "./notices.ts";
 import { freehandSystem } from "./prompt.ts";
 import {
   freehandSession,
@@ -276,7 +276,6 @@ type AcpSession = {
   readonly meter: Meter;
   readonly policyState: BashPolicy;
   readonly system: readonly TextPart[];
-  readonly unsubNotices: () => void;
   activeEntry: ModelEntry;
   client: AgentContext;
   notifyChain: Promise<void>;
@@ -425,33 +424,13 @@ export function createAcpServer(
   ): AcpSession => {
     const activeEntry = catalog.resolve(config.defaultModel);
     const processes = createCallProcesses();
-    const notices = createNoticeChannel();
     const meter = createMeter(activeEntry.price);
     const policyState = createBashPolicy(defaultYolo);
     const system = freehandSystem(file, cwd);
     const tools = [bashIn(cwd, processes)];
     const liveTools = new Map<string, LiveToolBuffer>();
 
-    let state!: AcpSession;
-    const session = freehandSession(file, {
-      check: () => state.activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
-      footer: meter.line,
-      notices,
-    });
-
-    const model = resilient(
-      (req) => state.activeEntry.model(req),
-      session,
-      meter,
-      notices,
-    );
-    const agent = pipe(
-      agentWith(model, tools, session, withApproval(policyState, processes)),
-      capped(meter, { maxTurns, maxDollars }),
-      withPromptGuard(session),
-    );
-
-    const unsubNotices = notices.subscribe((n) => {
+    const onNotice: NoticeSink = (n) => {
       switch (n.type) {
         case "retry_transient":
           log(
@@ -474,7 +453,26 @@ export function createAcpServer(
         case "turn_start":
           break;
       }
+    };
+
+    let state!: AcpSession;
+    const session = freehandSession(file, {
+      check: () => state.activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
+      footer: meter.line,
+      onNotice,
     });
+
+    const model = resilient(
+      (req) => state.activeEntry.model(req),
+      session,
+      meter,
+      onNotice,
+    );
+    const agent = pipe(
+      agentWith(model, tools, session, withApproval(policyState, processes)),
+      capped(meter, { maxTurns, maxDollars }),
+      withPromptGuard(session),
+    );
 
     state = {
       id,
@@ -486,7 +484,6 @@ export function createAcpServer(
       meter,
       policyState,
       system,
-      unsubNotices,
       activeEntry,
       client,
       notifyChain: Promise.resolve(),
@@ -570,7 +567,6 @@ export function createAcpServer(
       const closing = [...sessions.values()];
       await Promise.allSettled(closing.map((s) => cancelSessionTurn(s)));
       for (const s of closing) {
-        s.unsubNotices();
         s.processes.clear();
         for (const buf of s.liveTools.values()) {
           if (buf.timer) clearTimeout(buf.timer);
@@ -699,7 +695,6 @@ export function createAcpServer(
       const s = sessions.get(params.sessionId);
       if (!s) return {};
       await cancelSessionTurn(s);
-      s.unsubNotices();
       s.processes.clear();
       sessions.delete(params.sessionId);
       return {};
@@ -830,7 +825,7 @@ export function createAcpServer(
         });
         s.activeTurn = { ac: turnAc, done };
 
-        const activeUnsubs = new Set<() => void>();
+        const scope = s.processes.scope();
         const flushToolOutput = (callId: string) => {
           const buf = s.liveTools.get(callId);
           if (!buf) return;
@@ -883,22 +878,10 @@ export function createAcpServer(
                 rawInput: chunk.input,
               });
 
-              const handle = s.processes.of(chunk.id);
               let asked = false;
               let announcedRunning = !needsApproval;
-              let finished = false;
-              let unsub: (() => void) | undefined;
 
-              const detach = () => {
-                finished = true;
-                if (unsub) {
-                  unsub();
-                  activeUnsubs.delete(unsub);
-                }
-                s.processes.delete(chunk.id);
-              };
-
-              unsub = handle.subscribe((snap, delta) => {
+              scope.watch(chunk.id, (snap, delta, handle) => {
                 if (snap.status === "awaiting_approval" && !asked) {
                   asked = true;
                   void askViaAcp(s, snap.call, signal).then(
@@ -944,15 +927,8 @@ export function createAcpServer(
                       rawOutput: clipped,
                     }),
                   });
-                  detach();
                 }
               });
-
-              if (finished) {
-                unsub();
-              } else {
-                activeUnsubs.add(unsub);
-              }
             } else if (isEnd(chunk)) {
               lastEnd = chunk;
               emitUsage(s);
@@ -973,8 +949,7 @@ export function createAcpServer(
           }
           throw err;
         } finally {
-          for (const unsub of activeUnsubs) unsub();
-          activeUnsubs.clear();
+          scope.close();
           for (const buf of s.liveTools.values()) {
             if (buf.timer) clearTimeout(buf.timer);
           }

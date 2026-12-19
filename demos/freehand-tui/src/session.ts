@@ -21,7 +21,7 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { attachTurn, type Session } from "@ai-patterns/agent-loop";
-import type { Channel, HarnessNotice } from "./notices.ts";
+import type { NoticeSink } from "./decorators.ts";
 
 export type HistoryCheck = (messages: readonly AnyMessage[]) => void;
 
@@ -166,7 +166,7 @@ export type FreehandSession = Session & {
 export type FreehandSessionHooks = {
   check?: () => HistoryCheck | undefined;
   footer?: () => string;
-  notices?: Channel<HarnessNotice>;
+  onNotice?: NoticeSink;
   onEdit?: (beforeCount: number, afterCount: number) => void;
   onRevert?: (err: unknown) => void;
 };
@@ -175,13 +175,13 @@ export function freehandSession(
   file: string,
   hooks: FreehandSessionHooks = {},
 ): FreehandSession {
-  const { check: getCheck, footer, notices, onEdit, onRevert } = hooks;
+  const { check: getCheck, footer, onNotice, onEdit, onRevert } = hooks;
   const emitEdit = (before: number, after: number) => {
-    notices?.emit({ type: "transcript_edited", before, after });
+    onNotice?.({ type: "transcript_edited", before, after });
     onEdit?.(before, after);
   };
   const emitRevert = (err: unknown) => {
-    notices?.emit({ type: "transcript_reverted", error: err });
+    onNotice?.({ type: "transcript_reverted", error: err });
     onRevert?.(err);
   };
   let live: readonly AnyMessage[] = readTranscript(file);

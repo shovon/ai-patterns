@@ -16,8 +16,6 @@
     "@agentclientprotocol/sdk": "^2.15.0",
     "@ai-patterns/agent-loop": "*",
     "@ai-patterns/conversation": "*",
-    "@ai-patterns/endpoint-anthropic": "*",
-    "@ai-patterns/observer": "*",
     "@ai-patterns/provider-anthropic": "*",
     "@ai-patterns/provider-chat-completions": "*",
     "@ai-patterns/provider-openai": "*",
@@ -27,6 +25,8 @@
     "openai": "^7.69.0"
   },
   "devDependencies": {
+    "@ai-patterns/endpoint-anthropic": "*",
+    "@ai-patterns/observer": "*",
     "@types/node": "^26.6.6"
   }
 }

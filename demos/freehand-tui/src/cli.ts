@@ -30,10 +30,10 @@ import {
   pipe,
   resilient,
   withPromptGuard,
+  type NoticeSink,
 } from "./decorators.ts";
 import { createCallProcesses } from "./handles.ts";
 import { createMeter } from "./meter.ts";
-import { createNoticeChannel } from "./notices.ts";
 import { freehandSystem } from "./prompt.ts";
 import { freehandSession } from "./session.ts";
 import {
@@ -214,30 +214,7 @@ if (import.meta.main) {
   }
 
   // ── Flat headless composition root (~10 lines, zero options-bag factory) ──
-  const entry = catalog.resolve(initialModel);
-  const processes = createCallProcesses();
-  const notices = createNoticeChannel();
-  const meter = createMeter(entry.price);
-  const system = freehandSystem(sessionFile, cwd);
-  const tools = [bashIn(cwd, processes)];
-  const policy = createBashPolicy(args.yolo);
-  const session = freehandSession(sessionFile, {
-    check: () => entry.makeCheck?.(system, [BASH_TOOL_SPEC]),
-    footer: meter.line,
-    notices,
-  });
-
-  const model = resilient(entry.model, session, meter, notices);
-  const dispatch = args.yolo
-    ? (answer: Answer) => strictSequential(answer, processes)
-    : withApproval(policy, processes);
-  const agent = pipe(
-    agentWith(model, tools, session, dispatch),
-    capped(meter),
-    withPromptGuard(session),
-  );
-
-  const unsubNotices = notices.subscribe((n) => {
+  const onNotice: NoticeSink = (n) => {
     switch (n.type) {
       case "turn_start":
         process.stderr.write(`\n[turn ${n.turn} · waiting…]\n`);
@@ -263,7 +240,29 @@ if (import.meta.main) {
         );
         break;
     }
+  };
+
+  const entry = catalog.resolve(initialModel);
+  const processes = createCallProcesses();
+  const meter = createMeter(entry.price);
+  const system = freehandSystem(sessionFile, cwd);
+  const tools = [bashIn(cwd, processes)];
+  const policy = createBashPolicy(args.yolo);
+  const session = freehandSession(sessionFile, {
+    check: () => entry.makeCheck?.(system, [BASH_TOOL_SPEC]),
+    footer: meter.line,
+    onNotice,
   });
+
+  const model = resilient(entry.model, session, meter, onNotice);
+  const dispatch = args.yolo
+    ? (answer: Answer) => strictSequential(answer, processes)
+    : withApproval(policy, processes);
+  const agent = pipe(
+    agentWith(model, tools, session, dispatch),
+    capped(meter),
+    withPromptGuard(session),
+  );
 
   const ac = new AbortController();
   process.once("SIGINT", () => {
@@ -272,7 +271,7 @@ if (import.meta.main) {
   });
 
   process.stderr.write(`[harness] model: ${entry.id}\n`);
-  const activeUnsubs = new Set<() => void>();
+  const scope = processes.scope();
   let inReasoning = false;
   let wroteText = false;
 
@@ -293,12 +292,8 @@ if (import.meta.main) {
         wroteText = true;
         process.stdout.write(chunk.text);
       } else if (isToolCall(chunk)) {
-        // Latch onto the process handle for this call.id
-        const handle = processes.of(chunk.id);
         let announcedStart = false;
-        let finished = false;
-        let unsub: (() => void) | undefined;
-        unsub = handle.subscribe((snap, delta) => {
+        scope.watch(chunk.id, (snap, delta, handle) => {
           if (snap.status === "awaiting_approval") {
             handle.respond({
               kind: "deny",
@@ -312,31 +307,18 @@ if (import.meta.main) {
           if (delta) {
             process.stderr.write(delta.text);
           }
-          if (snap.status === "done" || snap.status === "cancelled") {
-            finished = true;
-            if (snap.status === "done") {
-              if (snap.denied) {
-                process.stderr.write(
-                  `\n$ ${commandOf(snap.call) || snap.call.name}\n[bash denied] ${snap.output}\n`,
-                );
-              } else {
-                process.stderr.write(
-                  `[bash ${snap.ok ? "ok" : "error"} · ${(snap.elapsedMs / 1000).toFixed(1)}s]\n`,
-                );
-              }
+          if (snap.status === "done") {
+            if (snap.denied) {
+              process.stderr.write(
+                `\n$ ${commandOf(snap.call) || snap.call.name}\n[bash denied] ${snap.output}\n`,
+              );
+            } else {
+              process.stderr.write(
+                `[bash ${snap.ok ? "ok" : "error"} · ${(snap.elapsedMs / 1000).toFixed(1)}s]\n`,
+              );
             }
-            if (unsub) {
-              unsub();
-              activeUnsubs.delete(unsub);
-            }
-            processes.delete(chunk.id);
           }
         });
-        if (finished) {
-          unsub();
-        } else {
-          activeUnsubs.add(unsub);
-        }
       } else if (isEnd(chunk)) {
         if (inReasoning) {
           inReasoning = false;
@@ -360,9 +342,6 @@ if (import.meta.main) {
     );
     process.exit(1);
   } finally {
-    for (const unsub of activeUnsubs) unsub();
-    activeUnsubs.clear();
-    unsubNotices();
-    processes.clear();
+    scope.close();
   }
 }

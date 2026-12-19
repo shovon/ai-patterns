@@ -70,9 +70,8 @@ Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/
 Each file under `src/` isolates one swappable responsibility:
 
 - `bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bash` tool publishing live output to process handles.
-- `handles.ts` — Generic replayable `createHandleRegistry<S, Delta>` plus Freehand's `createCallProcesses()` call-lifecycle handles keyed by `call.id`.
-- `notices.ts` — Lightweight typed `createNoticeChannel()` pub/sub sink for non-tool harness telemetry (`turn_start`, retries, transcript edits/reverts).
-- `decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`).
+- `handles.ts` — Generic replayable `createHandleRegistry<S, Delta>` (with `scope().watch()` auto-detach & eviction) plus Freehand's `createCallProcesses()` handles keyed by `call.id`.
+- `decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`) and typed `NoticeSink` telemetry callback.
 - `session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, and HTTP 400 rollback helpers.
 - `store.ts` — XDG config/session paths and per-cwd session listing.
 - `approval.ts` — Pure `createBashPolicy` command policy plus `strictSequential` and handle-backed `withApproval` `Execute` gates.

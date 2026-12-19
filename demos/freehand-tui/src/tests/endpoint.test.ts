@@ -33,7 +33,6 @@ import {
 } from "../decorators.ts";
 import { createCallProcesses } from "../handles.ts";
 import { createMeter } from "../meter.ts";
-import { createNoticeChannel } from "../notices.ts";
 import { freehandSystem } from "../prompt.ts";
 import { freehandSession } from "../session.ts";
 
@@ -76,12 +75,11 @@ test("Provider closure: composed Freehand agent plugs directly into traced() and
 
     // Exact same ~10-line flat composition root used by cli/tui/acp:
     const processes = createCallProcesses();
-    const notices = createNoticeChannel();
     const meter = createMeter();
     const system = freehandSystem(file, dir);
     const tools = [bashIn(dir, processes)];
-    const session = freehandSession(file, { footer: meter.line, notices });
-    const model = resilient(rawModel, session, meter, notices);
+    const session = freehandSession(file, { footer: meter.line });
+    const model = resilient(rawModel, session, meter);
 
     const traceEvents: Array<Seen<unknown, Part>> = [];
     const agent = pipe(
