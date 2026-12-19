@@ -16,8 +16,26 @@ import {
 } from "@ai-patterns/conversation";
 import type { Session } from "@ai-patterns/agent-loop";
 import type { Meter } from "./meter.ts";
-import type { Channel, HarnessNotice } from "./notices.ts";
 import { isRevertable, type FreehandSession } from "./session.ts";
+
+export type HarnessNotice =
+  | { readonly type: "turn_start"; readonly turn: number }
+  | {
+      readonly type: "retry_transient";
+      readonly attempt: number;
+      readonly max: number;
+      readonly error: unknown;
+    }
+  | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
+  | {
+      readonly type: "transcript_edited";
+      readonly before: number;
+      readonly after: number;
+    }
+  | { readonly type: "transcript_reverted"; readonly error: unknown };
+
+/** Single typed telemetry callback for non-tool harness events (mirrors `traced()`). */
+export type NoticeSink = (notice: HarnessNotice) => void;
 
 export const DEFAULT_MAX_TURNS = 40;
 export const DEFAULT_MAX_DOLLARS = 20;
@@ -108,7 +126,7 @@ export const retryTransient =
   (
     maxRetries = DEFAULT_MAX_TRANSIENT_RETRIES,
     baseDelayMs = DEFAULT_TRANSIENT_BASE_DELAY_MS,
-    notices?: Channel<HarnessNotice>,
+    onNotice?: NoticeSink,
   ) =>
   <R extends { signal?: AbortSignal }, Out extends Part>(
     model: Takes<R, Out>,
@@ -131,7 +149,7 @@ export const retryTransient =
         ) {
           throw err;
         }
-        notices?.emit({
+        onNotice?.({
           type: "retry_transient",
           attempt: attempt + 1,
           max: maxRetries,
@@ -155,7 +173,7 @@ export const retryEmpty =
     maxRetries = DEFAULT_MAX_EMPTY_RETRIES,
     opts: {
       onDiscard?: (end: End) => void;
-      notices?: Channel<HarnessNotice>;
+      onNotice?: NoticeSink;
     } = {},
   ) =>
   <R, Out extends Part>(model: Takes<R, Out>): Takes<R, Out> =>
@@ -201,7 +219,7 @@ export const retryEmpty =
       }
 
       if (lastEnd) opts.onDiscard?.(lastEnd);
-      opts.notices?.emit({
+      opts.onNotice?.({
         type: "retry_empty",
         attempt: attempt + 1,
         max: maxRetries,
@@ -252,10 +270,10 @@ export const withRollback =
  * and records accepted `End.usage` on `meter`.
  */
 export const withMeter =
-  (meter: Meter, notices?: Channel<HarnessNotice>) =>
+  (meter: Meter, onNotice?: NoticeSink) =>
   <R, Out extends Part>(model: Takes<R, Out>): Takes<R, Out> =>
   async function* (request) {
-    notices?.emit({ type: "turn_start", turn: meter.stats().turn + 1 });
+    onNotice?.({ type: "turn_start", turn: meter.stats().turn + 1 });
     for await (const chunk of model(request)) {
       if (isEnd(chunk)) {
         meter.record(chunk.usage, true);
@@ -279,7 +297,7 @@ export const resilient = (
   model: Provider<AnyMessage, Part>,
   session: FreehandSession,
   meter: Meter,
-  notices?: Channel<HarnessNotice>,
+  onNotice?: NoticeSink,
   opts: ResilientOptions = {},
 ): Provider<AnyMessage, Part> =>
   pipe(
@@ -287,16 +305,16 @@ export const resilient = (
     retryTransient(
       opts.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES,
       opts.transientBaseDelayMs ?? DEFAULT_TRANSIENT_BASE_DELAY_MS,
-      notices,
+      onNotice,
     ),
     retryEmpty(opts.maxEmptyRetries ?? DEFAULT_MAX_EMPTY_RETRIES, {
       onDiscard: (end) => {
         if (end.usage) meter.record(end.usage, false);
       },
-      ...(notices !== undefined && { notices }),
+      ...(onNotice !== undefined && { onNotice }),
     }),
     withRollback(session),
-    withMeter(meter, notices),
+    withMeter(meter, onNotice),
   );
 
 /**

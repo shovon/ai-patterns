@@ -35,6 +35,8 @@ import {
   resilient,
   TurnLimitError,
   withPromptGuard,
+  type HarnessNotice,
+  type NoticeSink,
   type ResilientOptions,
 } from "../decorators.ts";
 import {
@@ -43,7 +45,6 @@ import {
   type CallProcessState,
 } from "../handles.ts";
 import { createMeter } from "../meter.ts";
-import { createNoticeChannel, type HarnessNotice } from "../notices.ts";
 import { freehandSystem } from "../prompt.ts";
 import { freehandSession, type FreehandSession } from "../session.ts";
 import { newSessionFile, resolveXdgPaths } from "../store.ts";
@@ -91,21 +92,20 @@ const makeTarget = (
     resilient?: ResilientOptions;
     maxTurns?: number;
     maxDollars?: number;
+    onNotice?: NoticeSink;
   } = {},
 ): ThreadTarget & {
   processes: ReturnType<typeof createCallProcesses>;
-  notices: ReturnType<typeof createNoticeChannel>;
   meter: ReturnType<typeof createMeter>;
 } => {
   const processes = createCallProcesses();
-  const notices = createNoticeChannel();
   const meter = createMeter();
   const tools = [bashIn(cwd, processes)];
   const model = resilient(
     (req) => getModel()(req),
     session,
     meter,
-    notices,
+    opts.onNotice,
     opts.resilient,
   );
   const agent = pipe(
@@ -123,15 +123,15 @@ const makeTarget = (
     session,
     ...(opts.system !== undefined && { system: opts.system }),
     processes,
-    notices,
     meter,
   };
 };
 
-test("generic createHandleRegistry supports idempotent early/late subscribers, snapshot replay, deltas, and cleanup", () => {
-  const reg = createHandleRegistry<{ count: number; log: string }, string>(
-    () => ({ count: 0, log: "" }),
-  );
+test("generic createHandleRegistry supports early/late replay, auto-detach on terminal state, and scoped eviction", () => {
+  const reg = createHandleRegistry<
+    { count: number; log: string; done?: boolean },
+    string
+  >(() => ({ count: 0, log: "" }), { isTerminal: (s) => Boolean(s.done) });
 
   // Early subscriber latches before producer starts
   const earlySeen: Array<{ count: number; delta?: string }> = [];
@@ -160,6 +160,27 @@ test("generic createHandleRegistry supports idempotent early/late subscribers, s
   unsubLate();
   assert.equal(hProd.hasSubscribers(), false);
   assert.equal(reg.delete("job-1"), true);
+  assert.equal(reg.size(), 0);
+
+  // Scoped watch auto-evicts terminal handles (both async and synchronous replay) and cleans up queued ones on close()
+  const scope = reg.scope();
+  const seenAsync: boolean[] = [];
+  scope.watch("job-async", (snap) => seenAsync.push(Boolean(snap.done)));
+  reg.of("job-async").update({ count: 1, log: "done", done: true });
+  assert.deepEqual(seenAsync, [false, true]);
+  assert.equal(reg.peek("job-async"), undefined);
+
+  // Synchronous terminal replay on already-finished handle does not throw or leak
+  reg.of("job-sync").update({ count: 1, log: "already-done", done: true });
+  const seenSync: string[] = [];
+  scope.watch("job-sync", (snap) => seenSync.push(snap.log));
+  assert.deepEqual(seenSync, ["already-done"]);
+  assert.equal(reg.peek("job-sync"), undefined);
+
+  // Queued handle never finished -> scope.close() evicts it cleanly
+  scope.watch("job-queued", () => {});
+  assert.equal(reg.size(), 1);
+  scope.close();
   assert.equal(reg.size(), 0);
 });
 
@@ -409,15 +430,14 @@ test("combinator stack handles empty retries without turn-counter drift, handle-
     };
 
     const processes = createCallProcesses();
-    const notices = createNoticeChannel();
     const meter = createMeter({ input: 10, cached: 0, caching: 0, output: 0 });
     const policy = createBashPolicy(false);
     const noticeLog: HarnessNotice[] = [];
-    notices.subscribe((n) => noticeLog.push(n));
+    const onNotice: NoticeSink = (n) => noticeLog.push(n);
 
     const session = freehandSession(file, {
       footer: meter.line,
-      notices,
+      onNotice,
     });
     const tools = [
       bashWith(async (cmd) => {
@@ -436,7 +456,7 @@ test("combinator stack handles empty retries without turn-counter drift, handle-
       }, processes),
     ];
 
-    const model = resilient(rawModel, session, meter, notices);
+    const model = resilient(rawModel, session, meter, onNotice);
     const agent = pipe(
       agentWith(model, tools, session, withApproval(policy, processes)),
       capped(meter),
@@ -551,8 +571,6 @@ test("combinator stack handles empty retries without turn-counter drift, handle-
     // Transient 429 error retries with backoff, and maxDollars caps runaway spend
     let flakyCalls = 0;
     const transientNotices: HarnessNotice[] = [];
-    const flakyNotices = createNoticeChannel();
-    flakyNotices.subscribe((n) => transientNotices.push(n));
     const flakyModel: Provider<AnyMessage, Part> = async function* () {
       flakyCalls++;
       if (flakyCalls === 1) {
@@ -575,7 +593,7 @@ test("combinator stack handles empty retries without turn-counter drift, handle-
     const flakyProcs = createCallProcesses();
     const flakyAgent = pipe(
       agentWith(
-        resilient(flakyModel, flakySession, flakyMeter, flakyNotices, {
+        resilient(flakyModel, flakySession, flakyMeter, (n) => transientNotices.push(n), {
           transientBaseDelayMs: 5,
         }),
         [bashWith(async () => dir, flakyProcs)],
@@ -703,7 +721,8 @@ test("handle-backed approval aborts cleanly on AbortSignal, unknown tools return
     withPromptGuard(batchSession),
   );
   const batchAc = new AbortController();
-  const unsubs = new Set<() => void>();
+  const scope = batchProcs.scope();
+  let b1Cancelled = false;
   try {
     await assert.rejects(async () => {
       for await (const chunk of batchAgent({
@@ -711,22 +730,20 @@ test("handle-backed approval aborts cleanly on AbortSignal, unknown tools return
         signal: batchAc.signal,
       })) {
         if (isToolCall(chunk)) {
-          const unsub = batchProcs.of(chunk.id).subscribe((snap) => {
+          scope.watch(chunk.id, (snap) => {
             if (chunk.id === "b1" && snap.status === "running") {
               setTimeout(() => batchAc.abort(), 40);
+            } else if (chunk.id === "b1" && snap.status === "cancelled") {
+              b1Cancelled = true;
             }
           });
-          unsubs.add(unsub);
         }
       }
     }, /AbortError|aborted/i);
   } finally {
-    for (const u of unsubs) u();
-    unsubs.clear();
+    scope.close();
   }
-  assert.equal(batchProcs.of("b1").snapshot().status, "cancelled");
-  assert.equal(batchProcs.of("b2").snapshot().status, "queued");
-  batchProcs.clear();
+  assert.equal(b1Cancelled, true);
   assert.equal(batchProcs.size(), 0);
   assert.equal(pendingToolCalls(await batchSession.messages()).length, 0);
 });
@@ -806,11 +823,11 @@ test("issue #238: retryEmpty streams reasoning live before text/tool_call while 
 
   const session = memorySession();
   const meter = createMeter();
-  const notices = createNoticeChannel();
   const noticeLog: HarnessNotice[] = [];
-  notices.subscribe((n) => noticeLog.push(n));
 
-  const wrapped = resilient(thinkingModel, session, meter, notices);
+  const wrapped = resilient(thinkingModel, session, meter, (n) =>
+    noticeLog.push(n),
+  );
   const seenReasoning: string[] = [];
   const seenNative: NativePart[] = [];
   let seenText = "";
