@@ -4,7 +4,7 @@ Cross-vendor streaming adapters, portable plain-JSON conversation histories, and
 
 - **Battle-tested streaming adapters (`provider-*`):** Normalize Anthropic Messages, OpenAI Responses, OpenAI-compatible Chat Completions, and Gemini Interactions streaming deltas, reasoning/signature blocks, tool calls, citations, and usage into one stateless `Provider` function (`Request -> AsyncIterable<Part | End>`).
 - **Portable plain-JSON histories (`AnyMessage[]`, `cleaned()`, `parseMessages()`):** Store transcripts in SQLite or JSON files with plain `JSON.stringify` / `JSON.parse`, validate them at boundaries with `parseMessages()`, and swap models mid-conversation across Anthropic, OpenAI, and Gemini via `cleaned()` without HTTP `400` errors.
-- **Imperative-first agent loops:** Write a plain `for` / `for await` loop directly over `collect()` and `pendingToolCalls()`, or use small, readable helpers in [`@ai-patterns/agent-loop`](packages/agent-loop/README.md) (`loop`, `tool`, `answerWith`, `agentLoop`, `agentWith`) that you can wrap or outgrow cleanly.
+- **Open agent loops (`agent-loop` or plain `for` loops):** Write a plain `for` / `for await` loop directly over `collect()` and `pendingToolCalls()`, or compose small, readable helpers in [`@ai-patterns/agent-loop`](packages/agent-loop/README.md) (`loop`, `tool`, `answerWith`, `agentLoop`, `agentWith`) with `pipe()` so the whole agent stays a standard `Provider`.
 - **Stateless HTTP endpoints (`endpoint-*`):** Expose any `Provider` or agent as an Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, or Vercel AI SDK `useChat` Web Fetch handler.
 
 **Documentation:** [shovon.github.io/ai-patterns](https://shovon.github.io/ai-patterns/)
@@ -94,7 +94,7 @@ npm run build    # production build + dead-link check
 - Add a changeset (`npx changeset`) for any pull request affecting a published package (see [.changeset/README.md](.changeset/README.md)).
 - [`demos/`](demos) contains unpublished reference apps:
   - [`demos/desktop-app`](demos/desktop-app) — Electron chat app with SQLite branching history and an imperative thread runner over `@ai-patterns/conversation`, `@ai-patterns/provider-anthropic`, and `@ai-patterns/agent-loop`.
-  - [`demos/freehand-tui`](demos/freehand-tui) — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server with mid-session model switching (`cleaned()`), editable disk `transcript.json`, bash approvals, and a shared imperative turn runner.
+  - [`demos/freehand-tui`](demos/freehand-tui) — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server composing `agentWith()` via `pipe()` (preserving `Provider` closure), scoped call-process handles, mid-session model switching (`cleaned()`), editable disk `transcript.json`, and bash approvals.
 
 ## License
 

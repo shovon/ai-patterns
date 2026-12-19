@@ -1,6 +1,6 @@
 # Composition Roots & Anti-Patterns
 
-`ai-patterns` keeps its library primitives open—plain `Provider` functions, plain JSON `AnyMessage[]` values, and small loop helpers—so you never get stuck waiting for an SDK to add a new option flag. Keeping library boundaries open, however, does not mean banning normal application structure: inside your own app, plain imperative loops, shared local runners, and typed UI event streams are often clearer than stacking half a dozen higher-order wrappers.
+`ai-patterns` keeps its library primitives open—plain `Provider` functions, plain JSON `AnyMessage[]` values, and small loop helpers—so you never get stuck waiting for an SDK to add a new option flag. Keeping library boundaries open gives applications two clean, first-class ways to structure real harnesses: **piped `Provider` combinators with scoped call handles** (when you want the whole agent to stay a composable `Provider`), or a **plain imperative `for` / `for await` runner** (when you want all control flow in one linear function).
 
 > [!IMPORTANT]
 > **Library Invariants vs. Application Choices**
@@ -8,27 +8,28 @@
 > **Enforce at library and `Provider` boundaries:**
 > - Emit only canonical `Part | End` chunks from `Provider` functions—never yield custom UI/progress chunks onto a `Provider` stream and never write to `process.stdout` inside tool runners.
 > - Export reusable library or cross-package agent definitions as plain `{ system, tools }` data or small single-purpose functions—do not hide `agentLoop()` or `agentWith()` behind a closed general-purpose options bag.
+> - Keep `Execute` decorators to at most one wrapper—never stack contravariant wrappers like `withLifecycle(withApproval(sequential))`.
 >
 > **Choose pragmatically inside your application:**
-> - Use flat `agentWith()` composition when 1–3 concerns fit cleanly; switch to a plain imperative `for` / `for await` loop once control flow combines retries, rollbacks, approvals, turn caps, and lifecycle hooks.
-> - Share an app-local runner helper or a typed UI event stream across your own entrypoints (`cli.ts`, `tui.ts`, server handlers) whenever they enforce the same invariants.
+> - **Keep the outer agent a `Provider` (`demos/freehand-tui`):** Factor cohesive `Provider -> Provider` pipelines with `pipe()` (e.g. `resilient`, `capped`, `withPromptGuard`), compose `agentWith()` in ~10 flat lines per entrypoint, route live tool output & approvals through a **scoped call-handle registry** keyed by `call.id`, and pass one typed `NoticeSink` callback for non-tool telemetry.
+> - **Use a plain imperative runner (`demos/desktop-app`):** When you don't need outer `Provider` closure and prefer reading every retry, cap, approval, and lifecycle step top-to-bottom in one function, drive `model` and `answerWith(tools)` inside a plain `for` / `for await` loop emitting one app-level `HarnessEvent` union.
 
 ## Library Boundaries vs. Application Code
 
-Closed options bags (`createAgent({ maxSteps, onError, beforeTool, approve, ... })`) hurt most at **reusable library boundaries**, where callers cannot edit the wrapper and must wait on upstream flags. Inside a single application that you own, repeating 50 lines of nested combinators across `cli.ts`, `tui.ts`, and a server handler causes the opposite failure: silent drift between entrypoints and fragmented UI state.
+Closed options bags (`createAgent({ maxSteps, onError, beforeTool, approve, ... })`) hurt most at **reusable library boundaries**, where callers cannot edit the wrapper and must wait on upstream flags. Inside an application you own, the main failure modes are the opposite: copy-pasting raw 6-deep nested wrapper calls across `cli.ts`, `tui.ts`, and a server handler until limits drift, or scattering UI mutations across half a dozen lexical closures.
 
 | Layer | Goal | Recommended Shape | Anti-Pattern |
 |---|---|---|---|
 | **Reusable library or shared package** | Stay open to callers without upstream flags. | Plain `{ system, tools }` data, small `Provider -> Provider` or `Tool` helpers, canonical `Part | End` streams. | Closed `createAgent(opts)` options bag hiding `agentLoop()` / `agentWith()`. |
-| **Provider wire contract** | Compose with `append()`, `Session`, `cleaned()`, `traced()`, and `endpoint-*`. | Strictly `AsyncIterable<Part | End>` with out-of-band tool callbacks (`context.call?.id`). | Synthetic progress chunks yielded on a `Provider` stream, or `process.stdout.write` inside tools. |
-| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Flat `agentWith()` root for simple stacks, or a shared app-local imperative runner once concerns multiply. | Copy-pasting a 5–6 layer decorator stack across entrypoints until limits and counters diverge. |
-| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | Typed app-level event union (`HarnessEvent`) or state reducer calling a pure `Provider` underneath. | Scattering UI mutations across 6–8 uncoordinated lexical closure sidebands. |
+| **Provider wire contract** | Compose with `append()`, `Session`, `cleaned()`, `traced()`, and `endpoint-*`. | Strictly `AsyncIterable<Part | End>` with out-of-band tool handles (`context.call?.id`) or callbacks. | Synthetic progress chunks yielded on a `Provider` stream, or `process.stdout.write` inside tools. |
+| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Either named `Provider -> Provider` combinators composed with `pipe()` + `agentWith()` (`demos/freehand-tui`), **or** a shared imperative runner (`demos/desktop-app`). | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls and ad-hoc cap lambdas across entrypoints until limits diverge. |
+| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | Scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`, **or** one app-level `HarnessEvent` union from an imperative runner. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
 
-## Flat Composition vs. Imperative Loops
+## Choosing Between Piped Combinators and Imperative Loops
 
-Because `Provider`, `Session`, `answerWith()`, `append()`, and `pendingToolCalls()` are plain functions over plain data, you can move smoothly between flat combinator composition and imperative control flow without changing any underlying adapter or persistence layer.
+Because `Provider`, `Session`, `answerWith()`, `append()`, and `pendingToolCalls()` are plain functions over plain data, both styles share the exact same provider adapters, `cleaned()` switching, and plain-JSON transcripts—and you can move between them without changing any storage or vendor code.
 
-### Flat Composition for Simple Stacks
+### 1. Flat Composition for Simple Stacks
 
 When a call site attaches 1–3 independent concerns—such as one retry wrapper, a `Session`, and a single tool-dispatch guard—composing `agentWith()` flat at the entrypoint stays concise and keeps the result a standard `Provider<AnyMessage, Part>`:
 
@@ -36,19 +37,31 @@ When a call site attaches 1–3 independent concerns—such as one retry wrapper
 
 Because `agent` remains a standard `Provider<AnyMessage, Part>`, the same root can wrap `agent` with `traced()`, pass `agent` to `text()`, or expose `agent` over an HTTP endpoint (`@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`) without modifying any helper.
 
-### Imperative Loops for Multi-Concern Harnesses
+### 2. Multi-Concern Piped Combinators + Scoped Call Handles (`demos/freehand-tui`)
 
-Stacking 5–6 higher-order wrappers—such as `capped(agentWith(withTurnNotice(withRollback(retryEmpty(retryTransient(meter.counting(model)))))))`—recreates the readability problem of an options bag in functional form:
+If you want a multi-concern harness (retries, rollback, metering, caps, approvals, live stdout) to **preserve `Provider<AnyMessage, Part>` closure**—so the exact same composed agent plugs into an agent-agnostic `createThread()`, `traced()`, `fallback()`, or `endpoint-*`—avoid the two traps that make raw decorator stacks unreadable:
 
-- **Hidden control flow:** Understanding whether a retry increments a turn counter, triggers a budget check, or resets UI state requires tracing execution across five files.
-- **Divergent state:** A turn counter wrapped outside `retryEmpty` drifts from a usage meter wrapped inside it whenever a retry fires.
-- **Duplication across entrypoints:** Repeating the stack in `cli.ts`, `tui.ts`, and an RPC server invites silent drift (such as enforcing `maxTurns` in one entrypoint and forgetting it in another).
+1. **Factor cohesive `Provider -> Provider` pipelines with `pipe()`:** Rather than nesting `capped(agentWith(withTurnNotice(withRollback(retryEmpty(retryTransient(meter.counting(model)))))))` inline at every entrypoint, group the model-level resilience layers into one named `Provider -> Provider` combinator (like `resilient()` in `demos/freehand-tui/src/decorators.ts`) and compose left-to-right with `pipe()`. Always place `meter` *outside* `retryEmpty` (passing an `onDiscard` hook to bill discarded tokens) so turn counters never drift across retries.
+2. **Treat each `ToolCall` as a handle (`call.id`) to a concurrent process:** Instead of stuffing `withToolLifecycle` and UI-mutating closures into decorators, tools and a single `withApproval` gate publish state transitions into a keyed handle registry by `call.id`. Clients read the canonical `Provider` stream, attach via `scope.watch(call.id, fn)` when `ToolCall` arrives, and let `scope.close()` clean up on completion or abort:
 
-Once a harness combines retries, rollback, turn/cost caps, approvals, and tool lifecycle hooks, drop down to a plain imperative `for` / `for await` loop. `model` remains a canonical `Provider<AnyMessage, Part>`, `answerWith(tools)` still handles schema validation and tool failures, and every interaction reads top-to-bottom in one place:
+<<< ./composition-roots-and-anti-patterns.test.ts#piped-handles
+
+With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint (`cli.ts`, `tui.ts`, `acp.ts`) stays ~10 flat lines with zero options-bag factory and full `Provider` closure.
+
+### 3. Plain Imperative Runners (`demos/desktop-app`)
+
+When you do **not** need the outer application harness itself to be a `Provider`—and prefer seeing every retry, rollback, approval, and turn cap inline in one top-to-bottom control flow—write a plain imperative `for` / `for await` runner. `model` remains a canonical `Provider<AnyMessage, Part>`, `answerWith(tools)` still handles schema validation and tool failures, and the runner emits one app-level discriminated event union:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#imperative-turn-loop
 
 This is the same boundary used by `packages/agent-loop/loop.ts` (designed to be read, copied, and modified) and `demos/desktop-app/src/main/features/threads/threads.ts`.
+
+| Criterion | Piped `Provider` Combinators + Scoped Handles (`demos/freehand-tui`) | Plain Imperative Runner (`demos/desktop-app`) |
+|---|---|---|
+| **Outer agent is a `Provider`** | Yes — plugs directly into `createThread()`, `traced()`, `fallback()`, `endpoint-*`. | No — returns `Promise` / emits app-specific `HarnessEvent`. |
+| **Entrypoint customization (`--yolo`, dynamic model, custom caps)** | Swap `dispatch`, `model`, or `capped()` inline in ~10 lines with zero factory flags. | Pass options/callbacks to your app-local runner function. |
+| **Control-flow locality** | Split into small, independently testable `Provider -> Provider` layers composed via `pipe()`. | Everything reads sequentially inside one `for` / `for await` body. |
+| **Tool progress & approvals** | Published by `call.id` into `createHandleRegistry()`; clients call `scope.watch(call.id, fn)`. | Emitted directly onto the runner's `HarnessEvent` union. |
 
 ## Contravariant Wrapper Order (`Execute` & `Answer`)
 
@@ -58,11 +71,11 @@ Higher-order wrappers over `Execute` (`(answer: Answer) => Execute`) wrap the in
 
 In the snippet above, `withLifecycle` is written on the outside of `withApproval`, yet `withApproval` runs first. Reversing the runtime order (for example, to emit a `pending` tool card *before* prompting for permission) requires flipping the syntactic nesting to `withApproval(withLifecycle(sequential, ...))`—a subtle trap for both humans and coding agents.
 
-Keep `Execute` decorators to at most one wrapper. When tool execution involves two or more ordered steps (policy check, approval prompt, lifecycle start/end events, timing, live output flushing), write the sequence imperatively inside your `Execute` function or turn loop so top-to-bottom code order matches runtime order.
+Keep `Execute` decorators to **at most one wrapper**. Either let a single `withApproval` gate update a keyed call handle (eliminating `withToolLifecycle` altogether, as in `demos/freehand-tui/src/approval.ts`), or write multi-step tool execution imperatively inside your `Execute` function or turn loop so top-to-bottom code order matches runtime order.
 
 ## Pure `Provider` Streams vs. App Event Streams
 
-A long-running tool (such as a shell command) has two separate audiences: the **UI or caller** wants incremental output while the command runs, while the **model** wants the final combined output returned as a normal `ToolResult`. Inject both the command runner (`exec`) and an optional sideband callback (`onOutput`) tagged with `context.call?.id` from `ToolContext`:
+A long-running tool (such as a shell command) has two separate audiences: the **UI or caller** wants incremental output while the command runs, while the **model** wants the final combined output returned as a normal `ToolResult`. Inject both the command runner (`exec`) and an out-of-band output sink (`onOutput` or a keyed handle registry) tagged with `context.call?.id` from `ToolContext`:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#sideband-output
 
@@ -73,20 +86,21 @@ Preserve two hard boundaries on `Provider` and `Tool`:
 - **Never yield synthetic chunks onto a `Provider` stream** (such as custom `bash_stdout_delta` objects): downstream consumers—`append()`, `text()`, `Session`, `@ai-patterns/observer`, and `@ai-patterns/endpoint-*`—expect canonical `Part | End` values. Custom chunk types break type-checking or leak into persisted history.
 - **Never write directly to `process.stdout` inside tool runners:** direct writes couple tools to a single terminal and corrupt TUI raw-mode screens, stdio RPC servers, and parallel sub-agent runs.
 
-### Bridging into an App-Level Event Stream
+### Connecting Pure `Provider` Streams to Rich UIs
 
-Keeping `Provider` streams strictly `Part | End` does **not** require avoiding a typed event stream in your application UI:
+Keeping `Provider` streams strictly `Part | End` gives you three clean ways to drive a UI without scattering closures:
 
-- **Scripts and simple CLIs:** Passing 1–2 closure callbacks (`onOutput`, `onRetry`) directly at the call site is lightweight and avoids ceremony.
-- **Rich TUIs, desktop apps, and protocol servers:** Translating `Provider` chunks plus tool/approval/retry callbacks into one application-level discriminated union (such as `HarnessEvent` in [Imperative Loops for Multi-Concern Harnesses](#imperative-loops-for-multi-concern-harnesses)) keeps UI rendering inside a single predictable subscriber instead of mutating shared view state from half a dozen lexical closures.
+- **Scripts and simple CLIs:** Passing 1–2 callbacks (`onOutput`, `onNotice`) directly at the call site is lightweight and avoids ceremony.
+- **Composable agents with rich TUIs / RPC servers (`demos/freehand-tui`):** Keep `agent` a pure `Provider`, publish live tool stdout and approval requests into a scoped handle registry keyed by `call.id` (`scope.watch(call.id, fn)`), and pass one typed `NoticeSink` for non-tool notices.
+- **Imperative app harnesses (`demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated union (`HarnessEvent`) consumed by a single UI subscriber.
 
 ### Agent-Agnostic Thread Runners (When They Fit)
 
-When an application runs heterogeneous agents side-by-side—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards—an agent-agnostic runner over `(Provider, Session)` keeps `send()`, `cancel()`, and orphan-`tool_call` cleanup reusable across every card:
+When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards, or a TUI using scoped call handles (`demos/freehand-tui/src/thread.ts`)—an agent-agnostic runner over `(Provider, Session)` keeps `send()`, `cancel()`, prompt queueing, and history access reusable across every agent:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#thread-boundary
 
-Use this split when the UI genuinely consumes arbitrary `(Provider, Session)` pairs. If a UI needs rich, domain-specific events (tool cards, live stdout, approval widgets, retry banners, cost meters) for one application harness, let the runner own those events explicitly rather than pushing 6–8 sideband closures outside an "agnostic" thread wrapper.
+Notice why this works cleanly with scoped call handles: `thread.ts` emits canonical `tool_call` events without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly inside its single `thread.subscribe()` handler. If instead you use an imperative runner without `Provider` closure, let the runner own its domain `HarnessEvent` union directly rather than pushing 6–8 sideband closures around an "agnostic" wrapper.
 
 ### Multi-Session Single-Flight Registry
 
@@ -105,9 +119,9 @@ Match the concurrency structure to the transport rather than forcing every front
 
 Keep `createRunRegistry()` as a ~25-line inline idiom in your server or desktop module rather than extracting a general-purpose library package: each transport immediately customizes overlap error types (such as JSON-RPC `-32602`), external `AbortSignal` linking, lock scope (such as locking `goTo`), and abort persistence rules.
 
-## Shared App Runners vs. Point-of-Creation Spawning
+## Shared Wiring vs. Point-of-Creation Spawning
 
-Decide whether to share wiring or compose inline based on whether call sites share invariants or diverge in behavior:
+Decide how to share wiring based on whether call sites share invariants or diverge in behavior:
 
 ### Point-of-Creation Spawning for Asymmetric Sub-Agents
 
@@ -115,9 +129,12 @@ When a tool or background job spawns a child agent with a different model, tight
 
 <<< ./composition-roots-and-anti-patterns.test.ts#dynamic-spawn
 
-### Shared App-Local Runners for Convergent Entrypoints
+### Sharing Invariants Across Convergent Entrypoints
 
-When multiple entrypoints in the **same application**—such as a headless CLI (`-p`), interactive TUI, and ACP/HTTP server—must enforce the same retries, rollback logic, turn/cost budgets, and approval policy, extract a shared app-local runner (like `runHarnessTurn()` above). Sharing app-local code prevents silent drift without introducing a closed library abstraction: you own the runner and can split or inline it whenever requirements diverge.
+When multiple entrypoints in the **same application**—such as a headless CLI (`-p`), interactive TUI, and ACP/HTTP server—must enforce the same retries, rollback logic, turn/cost budgets, and approval policy, avoid copy-pasting raw nested stacks. Share the invariants in one of two ways:
+
+- **As named `Provider -> Provider` combinators (`demos/freehand-tui`):** Factor `resilient()`, `capped(meter)` (with shared defaults), and `withPromptGuard(session)` so each entrypoint composes `agentWith()` in ~10 flat lines while keeping `--yolo`, model switching, and transport-specific caps open.
+- **As a shared app-local imperative runner (`demos/desktop-app`):** Extract one `runHarnessTurn()` function if you don't need outer `Provider` closure.
 
 ## Boundary Check Table
 
@@ -126,21 +143,21 @@ Before adding a wrapper, helper, or module boundary around an agent, run four pr
 | Question | Warning Sign | Preferred Fix |
 |---|---|---|
 | **1. Is this a reusable library or cross-package module?** | Hiding `agentLoop()` / `agentWith()` behind a general-purpose `createAgent(opts)` options bag. | Export plain `{ system, tools }` data or single-purpose helpers so callers control wiring. |
-| **2. Does the `Provider` stream stay canonical `Part \| End`?** | Yielding custom UI progress objects on a `Provider` stream, or writing to `process.stdout` in tools. | Keep `Provider` pure `Part \| End`; route live output via `context.call?.id` callbacks or bridge into a separate app-level event union. |
-| **3. Are you stacking 4+ wrappers or order-sensitive `Execute` decorators?** | Nested `withA(withB(withC(withD(model))))` or `withLifecycle(withApproval(sequential))` where execution order is non-obvious. | Write a flat imperative `for` / `for await` loop (or imperative `Execute` body) so execution order reads top-to-bottom. |
-| **4. Are multiple app entrypoints duplicating the same 30–50 line stack?** | Copy-pasting identical retry/rollback/meter/cap wiring across `cli.ts`, `tui.ts`, and a server handler. | Extract one app-local runner function and typed app event union; keep asymmetric sub-agents composed inline at their spawn sites. |
+| **2. Does the `Provider` stream stay canonical `Part \| End`?** | Yielding custom UI progress objects on a `Provider` stream, or writing to `process.stdout` in tools. | Keep `Provider` pure `Part \| End`; attach live UI state via scoped `call.id` handles (`scope.watch`), or bridge into a separate app-level event union. |
+| **3. Are you stacking raw nested wrappers or contravariant `Execute` decorators?** | Inline `a(b(c(d(e(model)))))` or `withLifecycle(withApproval(sequential))` where execution order is obscured. | Either compose named `Provider -> Provider` layers left-to-right with `pipe()` + at most one `Execute` wrapper + scoped call handles, or write a flat imperative `for` / `for await` loop. |
+| **4. Are multiple app entrypoints duplicating 30–50 lines of wiring?** | Copy-pasting identical retry/rollback/meter/cap lambdas and UI closures across `cli.ts`, `tui.ts`, and a server handler. | Factor shared `Provider -> Provider` combinators with shared defaults (plus `scope.watch` + one `NoticeSink`), or extract one app-local imperative runner. |
 
 ## Project Rules Snippet (`AGENTS.md` / `CLAUDE.md`)
 
-When using coding agents in a repository built on `ai-patterns`, paste these rules into your project's `AGENTS.md` or `CLAUDE.md`. They enforce the library invariants while leaving room for pragmatic imperative app code:
+When using coding agents in a repository built on `ai-patterns`, paste these rules into your project's `AGENTS.md` or `CLAUDE.md`:
 
 ```markdown
 ## ai-patterns Architecture Rules
 
-- **Keep `Provider` streams strictly canonical `Part | End`:** Never yield synthetic UI/progress chunks onto a `Provider` stream and never call `process.stdout.write` inside tool runners. Pass live tool output out-of-band via callbacks tagged with `context.call?.id`, or bridge into a separate app-level event union above `Provider`.
+- **Keep `Provider` streams strictly canonical `Part | End`:** Never yield synthetic UI/progress chunks onto a `Provider` stream and never call `process.stdout.write` inside tool runners. Publish live tool output and approvals out-of-band via scoped `call.id` handles (`scope.watch`), or bridge into a separate app-level event union above `Provider`.
 - **Keep reusable library modules open:** Export shared agent definitions as plain `{ system, tools }` data or small single-purpose functions—do not hide `agentLoop()` or `agentWith()` behind a closed general-purpose options bag.
-- **Prefer plain imperative loops over deep decorator stacks:** Use flat `agentWith()` composition when 1–3 wrappers stay clear. Once a flow combines multiple order-sensitive concerns (retries, rollback, approvals, tool lifecycle, turn/cost caps), write a flat imperative `for` / `for await` loop instead of nesting 4+ higher-order decorators or stacking contravariant `Execute` wrappers.
-- **Share app-local runners when entrypoints share invariants:** Inside an application, extract shared harness logic (caps, retries, metering, approvals) and typed UI events into an app-local runner rather than copy-pasting combinator stacks across `cli.ts`, `tui.ts`, and server handlers. Compose asymmetric sub-agents (such as `spawn_worker`) inline at their spawn site.
+- **Avoid unreadable wrapper onions and contravariant `Execute` stacks:** Keep `Execute` to at most one wrapper (never nest `withLifecycle(withApproval(...))`). For multi-concern apps, either compose named `Provider -> Provider` combinators left-to-right with `pipe()` + `agentWith()` + scoped call handles (preserving `Provider` closure), or write a plain imperative `for` / `for await` runner.
+- **Share invariants without duplicating raw stacks:** Across convergent app entrypoints (`cli.ts`, `tui.ts`, servers), share named `Provider -> Provider` combinators with default limits (plus one typed `NoticeSink`) or a single app-local imperative runner. Compose asymmetric sub-agents (such as `spawn_worker`) inline at their spawn site.
 ```
 
 ## Related Pages
