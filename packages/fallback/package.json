@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/fallback",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Automatic provider failover on errors (`fallback`) for @ai-patterns/conversation.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@ai-patterns/provider-anthropic": "*",
