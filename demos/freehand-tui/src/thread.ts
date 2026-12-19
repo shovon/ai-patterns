@@ -100,6 +100,7 @@ export function createThread(initialTarget: ThreadTarget): Thread {
   const runEntry = async (entry: QueuedEntry) => {
     active = entry;
     let progressed = false;
+    const beforeLen = (await target.session.messages()).length;
     const { signal, unlink } = combineSignals(
       entry.ac.signal,
       entry.externalSignal,
@@ -133,13 +134,18 @@ export function createThread(initialTarget: ThreadTarget): Thread {
         }
       }
     } catch (err) {
+      const rolledBack = (await target.session.messages()).length <= beforeLen;
       if (signal.aborted) {
         emit({ type: "aborted" });
-        if (!progressed) emit({ type: "restore_prompt", text: entry.prompt });
+        if (!progressed || rolledBack) {
+          emit({ type: "restore_prompt", text: entry.prompt });
+        }
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         emit({ type: "error", message: msg });
-        if (!progressed) emit({ type: "restore_prompt", text: entry.prompt });
+        if (!progressed || rolledBack) {
+          emit({ type: "restore_prompt", text: entry.prompt });
+        }
       }
     } finally {
       unlink();

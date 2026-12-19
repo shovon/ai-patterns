@@ -277,6 +277,7 @@ export async function startTui(
           break;
         }
         case "retry_empty":
+          currentThinking = undefined;
           appendNotice(
             chalk.yellow(
               `[harness] empty reply, retrying (${n.attempt}/${n.max})…`,
@@ -487,8 +488,24 @@ export async function startTui(
             scheduleRender();
           }
           if (snap.status === "done") {
-            if (card) {
-              card.finish(snap.ok && !snap.denied, snap.elapsedMs);
+            if (snap.denied) {
+              if (!card) {
+                const cmd = commandOf(snap.call) || snap.call.name;
+                card = new BashCard(ev.call.id, cmd);
+                lastExpandable = card;
+                liveTurnContainer.addChild(card);
+              }
+              card.deny(snap.output);
+              scheduleRender(true);
+            } else {
+              if (!card) {
+                const cmd = commandOf(snap.call) || snap.call.name;
+                card = new BashCard(ev.call.id, cmd);
+                if (snap.output) card.append(snap.output);
+                lastExpandable = card;
+                liveTurnContainer.addChild(card);
+              }
+              card.finish(snap.ok, snap.elapsedMs);
               scheduleRender(true);
             }
             detach();

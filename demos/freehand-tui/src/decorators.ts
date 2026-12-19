@@ -4,6 +4,7 @@
 
 import {
   isEnd,
+  isReasoning,
   isText,
   isToolCall,
   pendingToolCalls,
@@ -142,8 +143,10 @@ export const retryTransient =
   };
 
 /**
- * Retries silent empty replies (zero non-whitespace text and zero tool calls),
- * buffering chunks until real content arrives so discarded reasoning never leaks.
+ * Retries silent empty replies (zero non-whitespace text and zero tool calls).
+ * Display-only `reasoning` chunks stream live to the UI while `native` blocks,
+ * leading whitespace, and `End` stay buffered until real content arrives so
+ * discarded attempts never leak into wire history or close the turn early.
  * Calls `onDiscard` with any billed `End` before retrying so usage is metered
  * without advancing the logical turn counter.
  */
@@ -184,6 +187,8 @@ export const retryEmpty =
             yield* buffered;
             buffered.length = 0;
           }
+          yield chunk;
+        } else if (isReasoning(chunk)) {
           yield chunk;
         } else {
           buffered.push(chunk);
@@ -335,8 +340,9 @@ export const capped =
 
 /**
  * Safety invariant around an agent `Provider`: snapshots `session.messages()` on
- * entry, and if an error or abort occurs before any progress is made — or would
- * leave an orphaned `tool_call` in `session` — rolls `session` back cleanly.
+ * entry, and if an error or abort occurs before any model turn is persisted — or
+ * would leave an orphaned `tool_call` or trailing unanswered `user` message in
+ * `session` — rolls `session` back cleanly to `beforePrompt`.
  */
 export const withPromptGuard =
   (session: Session) =>
@@ -353,7 +359,14 @@ export const withPromptGuard =
       }
     } catch (err) {
       const current = await session.messages();
-      if (!progressed || pendingToolCalls(current).length > 0) {
+      const hasTrailingUnansweredUser =
+        current.length > beforePrompt.length &&
+        current.at(-1)?.from === "user";
+      if (
+        !progressed ||
+        pendingToolCalls(current).length > 0 ||
+        hasTrailingUnansweredUser
+      ) {
         await session.set(beforePrompt);
       }
       throw err;

@@ -43,6 +43,21 @@ test("BashCard streams bounded tail, collapses on finish, and expands on toggle"
   assert.ok(expanded.some((l) => l.includes("test line 15")));
 });
 
+test("issue #238: BashCard.deny renders visible denied badge, command, and reason", () => {
+  const card = new BashCard("c_deny", "rm -rf /tmp/demo");
+  card.deny("user denied command: no file deletes");
+  const lines = card.render(80).map(stripTerminalSequences);
+  assert.ok(lines[0]!.includes("⊘"));
+  assert.ok(lines[0]!.includes("$ rm -rf /tmp/demo"));
+  assert.ok(lines[0]!.includes("(denied)"));
+  assert.ok(
+    lines.some((l) => l.includes("user denied command: no file deletes")),
+  );
+  for (const rawLine of card.render(40)) {
+    assert.ok(visibleWidth(rawLine) <= 40);
+  }
+});
+
 test("ThinkingBlock renders collapsed preview and expands cleanly", () => {
   const tb = new ThinkingBlock();
   assert.deepEqual(tb.render(80), []);
