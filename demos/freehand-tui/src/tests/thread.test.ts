@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  isNative,
+  isReasoning,
   isText,
   isToolCall,
   isToolResult,
@@ -769,4 +771,144 @@ test("createThread supports await using disposal and rejects sends after disposa
   }
 
   await assert.rejects(() => disposedThread!.send("after-dispose"), /disposed/i);
+});
+
+test("issue #238: retryEmpty streams reasoning live before text/tool_call while discarding native blocks on empty retry", async () => {
+  let releaseThinking!: () => void;
+  const thinkingGate = new Promise<void>((resolve) => {
+    releaseThinking = resolve;
+  });
+
+  let attempt = 0;
+  const thinkingModel: Provider<AnyMessage, Part> = async function* () {
+    attempt++;
+    if (attempt === 1) {
+      yield { type: "reasoning", text: "pondering-1..." };
+      await thinkingGate;
+      // Attempt 1 ends empty with only a native thinking block + End -> must retry & drop native
+      yield {
+        type: "native",
+        provider: "anthropic",
+        value: { type: "thinking", signature: "discard-me" },
+      } satisfies NativePart;
+      yield { type: "end", reason: "unknown", usage: { input: 40, output: 10 } };
+      return;
+    }
+    yield { type: "reasoning", text: "pondering-2..." };
+    yield {
+      type: "native",
+      provider: "anthropic",
+      value: { type: "thinking", signature: "keep-me" },
+    } satisfies NativePart;
+    yield textPart("final answer");
+    yield stopEnd(100, 25);
+  };
+
+  const session = memorySession();
+  const meter = createMeter();
+  const notices = createNoticeChannel();
+  const noticeLog: HarnessNotice[] = [];
+  notices.subscribe((n) => noticeLog.push(n));
+
+  const wrapped = resilient(thinkingModel, session, meter, notices);
+  const seenReasoning: string[] = [];
+  const seenNative: NativePart[] = [];
+  let seenText = "";
+  let releasedBeforeFirstText = false;
+
+  for await (const chunk of wrapped({
+    messages: [user(textPart("think hard"))],
+  })) {
+    if (isReasoning(chunk)) {
+      seenReasoning.push(chunk.text);
+      if (chunk.text === "pondering-1...") {
+        // Proves reasoning arrived LIVE while thinkingGate was still blocked!
+        releasedBeforeFirstText = seenText === "";
+        releaseThinking();
+      }
+    } else if (isNative(chunk)) {
+      seenNative.push(chunk);
+    } else if (isText(chunk)) {
+      seenText += chunk.text;
+    }
+  }
+
+  assert.equal(releasedBeforeFirstText, true);
+  assert.deepEqual(seenReasoning, ["pondering-1...", "pondering-2..."]);
+  assert.equal(seenText, "final answer");
+  // Discarded attempt 1 native block never leaked downstream; only attempt 2's survived
+  assert.equal(seenNative.length, 1);
+  assert.deepEqual(seenNative[0]!.value, {
+    type: "thinking",
+    signature: "keep-me",
+  });
+  assert.equal(noticeLog.filter((n) => n.type === "retry_empty").length, 1);
+  assert.equal(meter.stats().turn, 1);
+  assert.equal(meter.stats().in, 140);
+});
+
+test("issue #238: aborting mid-tool after turn-1 text + tool_call rolls back dangling user message and restores prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-dangling-user-"));
+  try {
+    const file = join(dir, "transcript.json");
+    let turn = 0;
+    const model: Provider<AnyMessage, Part> = async function* () {
+      turn++;
+      if (turn === 1) {
+        // Emit text (marking stream progress) AND a slow tool call on turn 1
+        yield textPart("Let me check that for you…");
+        yield call("slow_1", "sleep 10");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("Clean follow-up reply.");
+      yield stopEnd();
+    };
+
+    const session = freehandSession(file);
+    const target = makeTarget(() => model, session, dir);
+    const thread = createThread(target);
+    const events: ThreadEvent[] = [];
+
+    thread.subscribe((ev) => {
+      events.push(ev);
+      if (ev.type === "tool_call" && ev.call.id === "slow_1") {
+        let unsub: (() => void) | undefined;
+        unsub = target.processes.of("slow_1").subscribe((snap) => {
+          if (snap.status === "running") {
+            setTimeout(() => thread.cancel(), 40);
+          } else if (snap.status === "cancelled" || snap.status === "done") {
+            unsub?.();
+          }
+        });
+      }
+    });
+
+    await thread.send("check system status");
+
+    assert.ok(events.some((e) => e.type === "aborted"));
+    assert.ok(
+      events.some(
+        (e) => e.type === "restore_prompt" && e.text === "check system status",
+      ),
+    );
+    // Zero dangling unanswered user message left in memory or on disk!
+    assert.deepEqual(await session.messages(), []);
+    const onDisk = parseMessages(JSON.parse(readFileSync(file, "utf8")));
+    assert.deepEqual(onDisk, []);
+
+    // Next prompt starts cleanly without consecutive user messages
+    let reply = "";
+    thread.subscribe((ev) => {
+      if (ev.type === "text_delta") reply += ev.text;
+    });
+    await thread.send("try again");
+    assert.equal(reply, "Clean follow-up reply.");
+    assert.deepEqual(
+      (await session.messages()).map((m) => m.from),
+      ["user", "model"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

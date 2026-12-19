@@ -80,7 +80,7 @@ export class BashCard implements Component {
   private lines: string[] = [];
   private partial = "";
   private totalLines = 0;
-  private status: "running" | "ok" | "error" = "running";
+  private status: "running" | "ok" | "error" | "denied" = "running";
   private elapsedMs = 0;
   private startedAt = Date.now();
   private expanded = false;
@@ -114,6 +114,22 @@ export class BashCard implements Component {
     this.elapsedMs = elapsedMs;
   }
 
+  deny(reason?: string): void {
+    if (this.partial) {
+      this.pushLine(this.partial);
+      this.partial = "";
+    }
+    if (reason && this.lines.length === 0) {
+      this.append(reason);
+      if (this.partial) {
+        this.pushLine(this.partial);
+        this.partial = "";
+      }
+    }
+    this.status = "denied";
+    this.elapsedMs = 0;
+  }
+
   toggleExpanded(): boolean {
     this.expanded = !this.expanded;
     return this.expanded;
@@ -138,10 +154,16 @@ export class BashCard implements Component {
         ? chalk.yellow("●")
         : this.status === "ok"
           ? chalk.green("✓")
-          : chalk.red("✗");
+          : this.status === "denied"
+            ? chalk.yellow("⊘")
+            : chalk.red("✗");
+    const suffix =
+      this.status === "denied"
+        ? chalk.yellow("(denied)")
+        : chalk.dim(`(${sec}s)`);
     out.push(
       truncateToWidth(
-        `${badge} ${chalk.bold("$")} ${chalk.white(firstCmd + multiLineNote)} ${chalk.dim(`(${sec}s)`)}`,
+        `${badge} ${chalk.bold("$")} ${chalk.white(firstCmd + multiLineNote)} ${suffix}`,
         w,
       ),
     );
@@ -149,7 +171,14 @@ export class BashCard implements Component {
     const allVisible = this.partial ? [...this.lines, this.partial] : this.lines;
     if (allVisible.length === 0) {
       if (this.status !== "running") {
-        out.push(truncateToWidth(chalk.dim("  │ (no output)"), w));
+        out.push(
+          truncateToWidth(
+            chalk.dim(
+              this.status === "denied" ? "  │ (denied)" : "  │ (no output)",
+            ),
+            w,
+          ),
+        );
       }
       return out;
     }

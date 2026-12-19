@@ -314,10 +314,16 @@ if (import.meta.main) {
           }
           if (snap.status === "done" || snap.status === "cancelled") {
             finished = true;
-            if (snap.status === "done" && !snap.denied) {
-              process.stderr.write(
-                `[bash ${snap.ok ? "ok" : "error"} · ${(snap.elapsedMs / 1000).toFixed(1)}s]\n`,
-              );
+            if (snap.status === "done") {
+              if (snap.denied) {
+                process.stderr.write(
+                  `\n$ ${commandOf(snap.call) || snap.call.name}\n[bash denied] ${snap.output}\n`,
+                );
+              } else {
+                process.stderr.write(
+                  `[bash ${snap.ok ? "ok" : "error"} · ${(snap.elapsedMs / 1000).toFixed(1)}s]\n`,
+                );
+              }
             }
             if (unsub) {
               unsub();
