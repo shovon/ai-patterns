@@ -24,7 +24,8 @@ Key implementation mechanics:
 | Mechanism | Purpose |
 |---|---|
 | **Wrapping `iter.next()` and `iter.return()`** | JavaScript `async function*` generators run lazily on each `.next()` pull; wrapping iterator creation, `.next()`, and `.return()` inside `als.run()` keeps `AsyncLocalStorage` bound across every `yield` and early consumer `break` (the same technique used in [OpenTelemetry & Production Observability](/patterns/opentelemetry)). |
-| **Flat `Map` with `parentId`** | Provides O(1) lookup by `call.id` or `spanId` while encoding the full multi-way call tree (a rose tree). UIs group by `parentId` to render nested cards; CLIs format breadcrumbs; databases persist flat rows with a `parent_id` column. |
+| **Flat `Map` with unique `spanId` + `parentId`** | Mints a globally unique `spanId` per node and stores `toolCallId` and `input` as metadata—preventing overwrites or `parentId` cycles when nested providers reuse per-request IDs such as `call_0`. UIs group by `parentId` to render nested cards; CLIs format breadcrumbs; databases persist flat rows with a `parent_id` column. |
+| **`scope()` vs. leaf `provider()`** | Wrap composite agents (`lead`, `worker`) with `tree.scope()` (lifecycle and grouping only) and leaf model calls (`chat`) with `tree.provider()` (records chunks and usage). That prevents composite wrappers from duplicating child chunks upward. |
 | **Unowned tool cleanup** | When `inner(call, signal)` returns `undefined` (a deferred tool call left pending for the caller), `tree.answer()` deletes the tentative tool node instead of leaving an orphaned span. |
 | **Abort and span-end eviction** | Every parked `ask()` registers a one-shot `AbortSignal` listener and a `cancelAsk` hook; cancelling the root `AbortController` or ending the span clears `node.pendingAsk` and rejects immediately with zero leaked Promises. |
 
@@ -65,9 +66,12 @@ Under `parallel` dispatch, two nested tools can call `await span.ask(...)` at th
 
 Caller-side decorators (`capped()`, `sequential`) protect one agent loop. In multi-level trees, enforce global safety invariants on the **shared leaf capabilities** handed down from the composition root so child agents inherit them automatically.
 
-### Global Budget Circuit Breaker & Fatal Error Rethrow
+### Global Budget Circuit Breaker, Fatal Error Rethrow & Fail-Fast Cancellation
 
-Wrap the shared leaf `model` `Provider` with `withGlobalBudget(budget)` so every model turn across every depth shares one call/token/dollar counter. Pair it with `answerFatalAware()` so fatal harness errors (`BudgetExceededError`, `AbortError`) rethrow straight out of the tree instead of being caught by `answerWith()` and handed back to the parent model as a recoverable `toolFailure`:
+Wrap the shared leaf `model` `Provider` with `withGlobalBudget(budget)` so every model turn across every depth shares one call/token/dollar counter. Pair it with two companion guards:
+
+- **`answerFatalAware()`:** Rethrows fatal harness errors (`BudgetExceededError`, `AbortError`) straight out of the tree instead of converting them into model-readable `toolFailure` results.
+- **`failFastParallel()`:** Plain `Promise.all()` rejects immediately on one branch while leaving sibling branches running as uncancelled zombies. `failFastParallel()` links a per-batch `AbortController` (`AbortSignal.any([signal, batchAc.signal])`), aborts all siblings on first fatal error, and awaits `Promise.allSettled()` before rethrowing so zero running spans or parked `ask()` prompts leak.
 
 <<< ./nested-agents.test.ts#leaf-invariants
 
