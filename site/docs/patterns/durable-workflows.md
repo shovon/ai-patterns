@@ -227,6 +227,19 @@ Use `answerForWorkflow()` to rethrow transient infrastructure errors for engine-
 
 <<< ./durable-workflows.test.ts#transient-errors
 
+### Nested Parallel Sub-Agents
+
+`durableModel()` keys each model turn by `model:${request.messages.length}`. That key is unique within a single linear agent loop, but two parallel sub-agents sharing one workflow `Step` journal both start with `messages.length === 1` and collide on `model:1`.
+
+Scope each child sub-agent's `Step` adapter by its deterministic parent `ToolCall.id` (`ctx.call.id` from `ToolContext`) so parallel and multi-level sub-agents receive disjoint, replay-stable step keys (`call_1:model:1`, `call_2:model:1`):
+
+```ts
+const childStep: Step = (key, fn) => step(`${ctx.call!.id}:${key}`, fn);
+const childModel = durableModel(claudeModel, childStep);
+```
+
+See [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) for global budget circuit breakers, fatal-error rethrow, and resource locks across nested sub-agents.
+
 ### Cancellation, Idempotency & Binary Payloads
 
 | Concern | Recommended Practice |
@@ -240,4 +253,5 @@ Use `answerForWorkflow()` to rethrow transient infrastructure errors for engine-
 - [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) — Tier 2 browser-reconnect streaming using `encodeChunks()` and an indexed `ChunkBuffer`.
 - [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) — Inspecting and resuming unanswered tool calls across pauses.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Keeping sideband UI output, approvals, and persistence cleanly separated from `Provider`.
+- [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Multi-level sub-agent span trees, typed `ask()` prompts, global leaf budgets, and cousin concurrency locks.
 - [Custom Agent Loop](/patterns/agent-loop) — Full source code of `loop()` and how to adapt it to custom execution rules.

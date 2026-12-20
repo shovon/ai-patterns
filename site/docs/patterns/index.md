@@ -12,6 +12,7 @@ Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts
 | [Middleware Around an Agent](/patterns/middleware) | Wraps an agent's inner model, individual tools, or outer stream for request transforms, error logging, approval checks, and token budgets. |
 | [Sub-Agents](/patterns/sub-agents) | Delegates tasks from one agent to another `Provider` inside a tool runner. |
 | [Observing Sub-Agents](/patterns/observing-sub-agents) | Streams nested sub-agent activity inline with the parent stream without modifying agent code. |
+| [Nested Agents & Span Trees](/patterns/nested-agents) | Coordinates multi-level `Provider -> Tool -> Provider` trees with `AsyncLocalStorage` span trees, typed `ask()` prompts, global leaf budgets, and cousin resource locks. |
 | [Pipelines & Routers](/patterns/pipelines-and-routers) | Chains providers sequentially (pipelines) or selects a target provider per request (routers). |
 | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) | Falls back to a secondary `Provider` on pre-stream errors or `refusal` endings, including across vendors. |
 | [Tracing Providers](/patterns/tracing) | Observes every request, chunk, and stream termination (`finished`, `failed`, or `left`) without altering output. |

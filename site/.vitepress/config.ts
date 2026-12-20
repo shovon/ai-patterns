@@ -132,6 +132,7 @@ export default defineConfig({
           { text: "Middleware Around an Agent", link: "/patterns/middleware" },
           { text: "Sub-Agents", link: "/patterns/sub-agents" },
           { text: "Observing Sub-Agents", link: "/patterns/observing-sub-agents" },
+          { text: "Nested Agents & Span Trees", link: "/patterns/nested-agents" },
           { text: "Pipelines & Routers", link: "/patterns/pipelines-and-routers" },
           { text: "Fallbacks & Multi-Vendor Routing", link: "/patterns/fallbacks" },
           { text: "Tracing Providers", link: "/patterns/tracing" },

@@ -58,3 +58,5 @@ The examples above bind a single sink when constructing `lead`. When one long-li
 | Duplicate run labels | Two concurrent sub-agent runs with identical requests produce the same `label(messages)` string unless you disambiguate them (for example, with an incrementing run counter). |
 | Plain tool internals | `traced()` observes `Provider` invocations, not arbitrary tool code. Wrap tool `run` functions directly for latency or raw exceptions (see [Middleware Around an Agent](/patterns/middleware)). |
 | Wire-level traffic | `traced()` observes normalized chunks only, not HTTP requests or response headers (see [Transport and Wire Limitations](/patterns/tracing#transport-and-wire-limitations)). |
+
+For multi-level `Provider -> Tool -> Provider` trees that need automatic parent→child topology without manual `watched()` wiring at every layer—plus bi-directional per-tool `ask()` prompts, global leaf budgets, and cousin resource locks—see [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents).

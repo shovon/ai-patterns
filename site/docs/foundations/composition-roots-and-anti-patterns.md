@@ -48,6 +48,9 @@ If you want a multi-concern harness (retries, rollback, metering, caps, approval
 
 With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint (`cli.ts`, `tui.ts`, `acp.ts`) stays ~10 flat lines with zero options-bag factory and full `Provider` closure.
 
+> [!TIP]
+> **Graduating from flat `call.id` handles to a parented `SpanTree`:** Flat `createHandleRegistry()` handles work cleanly for single-level harnesses (one root agent with direct tools). Once tools spawn nested child `Provider`s with their own tools and interactive approvals (depth ≥ 2), upgrade to an `AsyncLocalStorage`-parented `SpanTree` with leaf-level global budgets and resource locks—see [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents).
+
 ### 3. Plain Imperative Runners (`demos/desktop-app`)
 
 When you do **not** need the outer application harness itself to be a `Provider`—and prefer seeing every retry, rollback, approval, and turn cap inline in one top-to-bottom control flow—write a plain imperative `for` / `for await` runner. `model` remains a canonical `Provider<AnyMessage, Part>`, `answerWith(tools)` still handles schema validation and tool failures, and the runner emits one app-level discriminated event union:
@@ -167,5 +170,6 @@ When using coding agents in a repository built on `ai-patterns`, paste these rul
 - [Decorators & Middleware](/foundations/decorators-and-middleware) — Higher-order wrappers (`Provider -> Provider`, `Tool -> Tool`) for small, composable cross-cutting concerns.
 - [Sharing Agents as Plain Data](/patterns/sharing-an-agent) — Recipe for packaging reusable agent definitions across modules.
 - [Observing Sub-Agents](/patterns/observing-sub-agents) — Out-of-band tracing and usage aggregation across nested agents with `traced()`.
+- [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Parented `AsyncLocalStorage` span trees, typed `ask()` prompts, global leaf budgets, and cousin resource locks for depth ≥ 2 sub-agent harnesses.
 - [OpenTelemetry & Observability](/patterns/opentelemetry) — Attaching OTel spans and GenAI attributes at the composition root without modifying agent code.
 - [Freehand Agent Harness: Complete Code & Deployment](/patterns/freehand/complete-and-deploy) — End-to-end Freehand harness wiring `agentWith()`, `freehandSession()`, `withRollback()`, and `meter.ts`.
