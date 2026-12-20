@@ -104,7 +104,7 @@ export async function startTui(
   initialPrompt?: string,
   startupNotices: readonly string[] = [],
   terminal: Terminal = new ProcessTerminal(),
-): Promise<void> {
+): Promise<NodeJS.Signals | undefined> {
   const tui = new TuiMainScreen(terminal);
 
   const historyContainer = new Container();
@@ -648,7 +648,11 @@ export async function startTui(
       clearTimeout(renderTimer);
       renderTimer = undefined;
     }
-    tui.stop();
+    try {
+      tui.stop();
+    } catch {
+      // Terminal may already be closed (e.g. SIGHUP / broken PTY).
+    }
     void thread[Symbol.asyncDispose]();
     activeScope.close();
     activeProcesses.clear();
@@ -832,8 +836,17 @@ export async function startTui(
     process.stderr.write(`\n[freehand-tui] fatal error:\n${msg}\n`);
     process.exit(1);
   };
+  let exitSignal: NodeJS.Signals | undefined;
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (!shuttingDown) exitSignal ??= sig;
+    shutdown();
+  };
+  const onSigterm = () => onSignal("SIGTERM");
+  const onSighup = () => onSignal("SIGHUP");
   process.once("uncaughtException", onFatal);
   process.once("unhandledRejection", onFatal);
+  process.on("SIGTERM", onSigterm);
+  process.on("SIGHUP", onSighup);
 
   try {
     tui.setFocus(editor);
@@ -844,6 +857,7 @@ export async function startTui(
     }
 
     await exitPromise;
+    return exitSignal;
   } finally {
     shutdown();
     await thread[Symbol.asyncDispose]();
@@ -851,5 +865,7 @@ export async function startTui(
     activeProcesses.clear();
     process.removeListener("uncaughtException", onFatal);
     process.removeListener("unhandledRejection", onFatal);
+    process.removeListener("SIGTERM", onSigterm);
+    process.removeListener("SIGHUP", onSighup);
   }
 }

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
   parseMessages,
@@ -15,7 +17,7 @@ import {
   type Terminal,
 } from "@earendil-works/pi-tui";
 import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
-import { parseCliArgs } from "../cli.ts";
+import { parseCliArgs, signalExitCode } from "../cli.ts";
 import { newSessionFile, resolveXdgPaths } from "../store.ts";
 import { startTui } from "../tui.ts";
 import {
@@ -422,4 +424,290 @@ test("issue #221: startTui exits cleanly on double Ctrl+C and ignores extra shut
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("issue #222: signalExitCode maps SIGHUP/SIGINT/SIGTERM and startTui cleans up signal listeners on normal exit", async () => {
+  assert.equal(signalExitCode("SIGHUP"), 129);
+  assert.equal(signalExitCode("SIGINT"), 130);
+  assert.equal(signalExitCode("SIGTERM"), 143);
+
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-sig-cleanup-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart("ok");
+        yield { type: "end", reason: "stop", usage: { input: 1, output: 1 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: {
+          test: { api: "anthropic", models: [{ id: "m1" }] },
+        },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const fake = createFakeTerminal();
+    const sigtermBefore = process.listenerCount("SIGTERM");
+    const sighupBefore = process.listenerCount("SIGHUP");
+
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      "test/m1",
+      false,
+      undefined,
+      [],
+      fake.terminal,
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(process.listenerCount("SIGTERM"), sigtermBefore + 1);
+    assert.equal(process.listenerCount("SIGHUP"), sighupBefore + 1);
+
+    fake.sendInput("\x04");
+    const exitSignal = await tuiPromise;
+
+    assert.equal(exitSignal, undefined);
+    assert.equal(fake.stopCount, 1);
+    assert.equal(process.listenerCount("SIGTERM"), sigtermBefore);
+    assert.equal(process.listenerCount("SIGHUP"), sighupBefore);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const SRC_DIR = resolve(import.meta.dirname, "..");
+
+const runSignalSubprocessTest = async (
+  mode: "tui" | "print",
+  sig: "SIGTERM" | "SIGHUP" | "SIGINT",
+) => {
+  const dir = mkdtempSync(join(tmpdir(), `freehand-${mode}-${sig}-`));
+  let bashPid: number | undefined;
+  let sleepPid: number | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    const pidsFile = join(dir, "pids.txt");
+    const sessionFile = join(dir, "transcript.json");
+    const cmd = `trap '' TERM; sleep 60 & printf '%s %s\\n' "$$" "$!" > ${JSON.stringify(pidsFile)}.tmp && mv ${JSON.stringify(pidsFile)}.tmp ${JSON.stringify(pidsFile)}; wait`;
+
+    const catalogUrl = pathToFileURL(join(SRC_DIR, "catalog.ts")).href;
+    const cliUrl = pathToFileURL(join(SRC_DIR, "cli.ts")).href;
+    const storeUrl = pathToFileURL(join(SRC_DIR, "store.ts")).href;
+    const tuiUrl = pathToFileURL(join(SRC_DIR, "tui.ts")).href;
+
+    const script =
+      mode === "tui"
+        ? `
+import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { signalExitCode } from ${JSON.stringify(cliUrl)};
+import { resolveXdgPaths } from ${JSON.stringify(storeUrl)};
+import { startTui } from ${JSON.stringify(tuiUrl)};
+
+const dir = ${JSON.stringify(dir)};
+const sessionFile = ${JSON.stringify(sessionFile)};
+const cmd = ${JSON.stringify(cmd)};
+
+const factory = () => ({
+  cleaned: (messages) => messages,
+  provider: async function* () {
+    yield { type: "tool_call", id: "sig_tui", name: "bash", input: { command: cmd } };
+    yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+  },
+});
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  { anthropic: factory },
+  {},
+);
+const xdgPaths = resolveXdgPaths({ XDG_CONFIG_HOME: dir + "/config", XDG_DATA_HOME: dir + "/data" }, dir);
+let stopCount = 0;
+const terminal = {
+  start() {},
+  stop() { stopCount++; },
+  drainInput: async () => {},
+  write: () => {},
+  get columns() { return 100; },
+  get rows() { return 30; },
+  get kittyProtocolActive() { return false; },
+  moveBy: () => {},
+  hideCursor: () => {},
+  showCursor: () => {},
+  clearLine: () => {},
+  clearFromCursor: () => {},
+  clearScreen: () => {},
+  setTitle: () => {},
+  setProgress: () => {},
+  setProgramStatus: () => {},
+};
+
+const beforeTerm = process.listenerCount("SIGTERM");
+const beforeHup = process.listenerCount("SIGHUP");
+const exitSig = await startTui(dir, catalog, xdgPaths, sessionFile, "test/m1", true, "run stubborn", [], terminal);
+process.stdout.write(JSON.stringify({
+  exitSig,
+  stopCount,
+  termCleaned: process.listenerCount("SIGTERM") === beforeTerm,
+  hupCleaned: process.listenerCount("SIGHUP") === beforeHup,
+}) + "\\n");
+process.exit(exitSig ? signalExitCode(exitSig) : 0);
+`
+        : `
+import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { runPrint } from ${JSON.stringify(cliUrl)};
+
+const dir = ${JSON.stringify(dir)};
+const sessionFile = ${JSON.stringify(sessionFile)};
+const cmd = ${JSON.stringify(cmd)};
+
+const factory = () => ({
+  cleaned: (messages) => messages,
+  provider: async function* () {
+    yield { type: "tool_call", id: "sig_print", name: "bash", input: { command: cmd } };
+    yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+  },
+});
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  { anthropic: factory },
+  {},
+);
+
+const beforeInt = process.listenerCount("SIGINT");
+const beforeTerm = process.listenerCount("SIGTERM");
+const beforeHup = process.listenerCount("SIGHUP");
+const code = await runPrint(dir, catalog, sessionFile, "run stubborn", "test/m1", true);
+process.stdout.write(JSON.stringify({
+  code,
+  intCleaned: process.listenerCount("SIGINT") === beforeInt,
+  termCleaned: process.listenerCount("SIGTERM") === beforeTerm,
+  hupCleaned: process.listenerCount("SIGHUP") === beforeHup,
+}) + "\\n");
+process.exit(code);
+`;
+
+    child = spawn(
+      process.execPath,
+      ["-C", "@ai-patterns/source", "--input-type=module", "-e", script],
+      {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    child.stdout?.on("data", (buf: Buffer) =>
+      stdoutChunks.push(buf.toString("utf8")),
+    );
+    child.stderr?.on("data", (buf: Buffer) =>
+      stderrChunks.push(buf.toString("utf8")),
+    );
+
+    ({ bashPid, sleepPid } = await waitForPidsFile(pidsFile));
+    assert.equal(isPidAlive(bashPid), true, `${mode}/${sig}: bash should be alive`);
+    assert.equal(isPidAlive(sleepPid), true, `${mode}/${sig}: grandchild sleep should be alive`);
+
+    const signaledAt = Date.now();
+    child.kill(sig);
+    // Send a duplicate signal mid-teardown to verify it does not cut off SIGKILL escalation.
+    const dupTimer = setTimeout(() => {
+      if (child?.exitCode === null) child.kill(sig);
+    }, 50);
+
+    const { code, signal } = await new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>((resolveExit) => {
+      child!.once("close", (c, s) => resolveExit({ code: c, signal: s }));
+    });
+    clearTimeout(dupTimer);
+
+    const elapsed = Date.now() - signaledAt;
+    const stdout = stdoutChunks.join("").trim();
+    const stderr = stderrChunks.join("");
+
+    assert.equal(signal, null, `${mode}/${sig}: expected clean handled exit, stderr=${stderr}`);
+    assert.equal(
+      code,
+      signalExitCode(sig),
+      `${mode}/${sig}: expected exit code ${signalExitCode(sig)}, got ${code}, stderr=${stderr}`,
+    );
+    assert.ok(
+      elapsed >= 850,
+      `${mode}/${sig}: expected teardown to await 1s SIGKILL escalation, elapsed=${elapsed}ms`,
+    );
+
+    const report = JSON.parse(stdout) as Record<string, unknown>;
+    if (mode === "tui") {
+      assert.equal(report.exitSig, sig);
+      assert.equal(report.stopCount, 1);
+      assert.equal(report.termCleaned, true);
+      assert.equal(report.hupCleaned, true);
+    } else {
+      assert.equal(report.code, signalExitCode(sig));
+      assert.equal(report.intCleaned, true);
+      assert.equal(report.termCleaned, true);
+      assert.equal(report.hupCleaned, true);
+    }
+
+    assert.equal(isPidAlive(bashPid), false, `${mode}/${sig}: bash child must be dead`);
+    assert.equal(
+      await waitForPidGone(sleepPid),
+      true,
+      `${mode}/${sig}: grandchild sleep must be dead with no orphan`,
+    );
+
+    if (existsSync(sessionFile)) {
+      const onDisk = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
+      assert.equal(pendingToolCalls(onDisk).length, 0);
+      assert.deepEqual(onDisk, []);
+    }
+  } finally {
+    if (child && child.exitCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already dead
+      }
+    }
+    for (const pid of [bashPid ? -bashPid : undefined, bashPid, sleepPid]) {
+      if (!pid) continue;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already dead
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("issue #222: startTui handles SIGTERM and SIGHUP, stops terminal, tears down detached bash process group, and exits with signal status", async () => {
+  await Promise.all([
+    runSignalSubprocessTest("tui", "SIGTERM"),
+    runSignalSubprocessTest("tui", "SIGHUP"),
+  ]);
+});
+
+test("issue #222: headless -p / --print mode aborts on SIGTERM, SIGHUP, and SIGINT and tears down detached bash process group cleanly", async () => {
+  await Promise.all([
+    runSignalSubprocessTest("print", "SIGTERM"),
+    runSignalSubprocessTest("print", "SIGHUP"),
+    runSignalSubprocessTest("print", "SIGINT"),
+  ]);
 });

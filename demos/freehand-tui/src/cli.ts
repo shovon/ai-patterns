@@ -4,6 +4,7 @@
 // - `-p` / `--print` (or piped stdin) composes `agentWith()` directly as a canonical `Provider`
 
 import { existsSync, readFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { resolve } from "node:path";
 import {
   isEnd,
@@ -24,6 +25,7 @@ import {
   buildCatalog,
   defaultProtocols,
   loadCatalogConfig,
+  type ResolvedCatalog,
 } from "./catalog.ts";
 import {
   capped,
@@ -139,80 +141,22 @@ const readPipedStdin = (): string => {
   }
 };
 
-if (import.meta.main) {
-  loadDotEnvIfPresent();
-  const args = parseCliArgs(process.argv.slice(2));
-  if (args.help) {
-    process.stdout.write(USAGE);
-    process.exit(0);
-  }
+const SIGNAL_NUMBERS: Partial<Record<NodeJS.Signals, number>> =
+  osConstants.signals;
 
-  const cwd = process.cwd();
-  const xdgPaths = resolveXdgPaths();
-  const modelsFile = args.modelsFile
-    ? resolve(args.modelsFile)
-    : xdgPaths.modelsFile;
-  const { config, overlayError } = loadCatalogConfig(modelsFile);
-  const catalog = buildCatalog(config, defaultProtocols(), process.env);
+export const signalExitCode = (sig: NodeJS.Signals): number => {
+  const num = SIGNAL_NUMBERS[sig];
+  return num !== undefined ? 128 + num : 1;
+};
 
-  const initialModel = args.model ?? process.env.FREEHAND_MODEL;
-
-  // Branch into ACP mode BEFORE touching `stdin` — ACP clients always spawn with a piped non-TTY stdin.
-  if (args.acp) {
-    if (overlayError) {
-      process.stderr.write(
-        `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
-      );
-    }
-    const { startAcp } = await import("./acp.ts");
-    await startAcp(catalog, xdgPaths, {
-      defaultCwd: cwd,
-      ...(initialModel !== undefined && { defaultModel: initialModel }),
-      defaultYolo: args.yolo,
-    });
-    process.exit(0);
-  }
-
-  const sessionFile = args.resumeFile
-    ? resolve(args.resumeFile)
-    : args.continueLast
-      ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-      : newSessionFile(cwd, xdgPaths);
-
-  const piped = readPipedStdin();
-  const fullPrompt = [piped, args.prompt].filter(Boolean).join("\n\n");
-  const headless = args.print || !process.stdin.isTTY;
-
-  if (!headless) {
-    const notices = overlayError
-      ? [`Warning: failed loading ${modelsFile}: ${overlayError}`]
-      : [];
-    const { startTui } = await import("./tui.ts");
-    await startTui(
-      cwd,
-      catalog,
-      xdgPaths,
-      sessionFile,
-      initialModel,
-      args.yolo,
-      fullPrompt || undefined,
-      notices,
-    );
-    process.exit(0);
-  }
-
-  if (!fullPrompt) {
-    process.stderr.write(
-      "Error: print mode requires a prompt argument or piped stdin.\n\n" + USAGE,
-    );
-    process.exit(1);
-  }
-  if (overlayError) {
-    process.stderr.write(
-      `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
-    );
-  }
-
+export async function runPrint(
+  cwd: string,
+  catalog: ResolvedCatalog,
+  sessionFile: string,
+  fullPrompt: string,
+  initialModel?: string,
+  yolo = false,
+): Promise<number> {
   // ── Flat headless composition root (~10 lines, zero options-bag factory) ──
   const onNotice: NoticeSink = (n) => {
     switch (n.type) {
@@ -247,7 +191,7 @@ if (import.meta.main) {
   const meter = createMeter(entry.price);
   const system = freehandSystem(sessionFile, cwd);
   const tools = [bashIn(cwd, processes)];
-  const policy = createBashPolicy(args.yolo);
+  const policy = createBashPolicy(yolo);
   const session = freehandSession(sessionFile, {
     check: () => entry.makeCheck?.(system, [BASH_TOOL_SPEC]),
     footer: meter.line,
@@ -255,7 +199,7 @@ if (import.meta.main) {
   });
 
   const model = resilient(entry.model, session, meter, onNotice);
-  const dispatch = args.yolo
+  const dispatch = yolo
     ? (answer: Answer) => strictSequential(answer, processes)
     : withApproval(policy, processes);
   const agent = pipe(
@@ -265,10 +209,23 @@ if (import.meta.main) {
   );
 
   const ac = new AbortController();
-  process.once("SIGINT", () => {
-    process.stderr.write("\n[harness] interrupting…\n");
-    ac.abort();
-  });
+  let exitSignal: NodeJS.Signals | undefined;
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (exitSignal) return;
+    exitSignal = sig;
+    process.stderr.write(
+      sig === "SIGINT"
+        ? "\n[harness] interrupting…\n"
+        : `\n[harness] received ${sig}, shutting down…\n`,
+    );
+    ac.abort(new DOMException(`Received ${sig}`, "AbortError"));
+  };
+  const onSigint = () => onSignal("SIGINT");
+  const onSigterm = () => onSignal("SIGTERM");
+  const onSighup = () => onSignal("SIGHUP");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  process.on("SIGHUP", onSighup);
 
   process.stderr.write(`[harness] model: ${entry.id}\n`);
   const scope = processes.scope();
@@ -331,17 +288,111 @@ if (import.meta.main) {
         process.stderr.write(`${meter.line()}\n`);
       }
     }
+    if (ac.signal.aborted) {
+      process.stderr.write("[harness] aborted.\n");
+      return exitSignal ? signalExitCode(exitSignal) : 130;
+    }
     process.stderr.write(`[harness] transcript: ${sessionFile}\n`);
+    return 0;
   } catch (err) {
     if (ac.signal.aborted) {
       process.stderr.write("[harness] aborted.\n");
-      process.exit(130);
+      return exitSignal ? signalExitCode(exitSignal) : 130;
     }
     process.stderr.write(
       `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
     );
-    process.exit(1);
+    return 1;
   } finally {
     scope.close();
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+    process.removeListener("SIGHUP", onSighup);
   }
+}
+
+if (import.meta.main) {
+  loadDotEnvIfPresent();
+  const args = parseCliArgs(process.argv.slice(2));
+  if (args.help) {
+    process.stdout.write(USAGE);
+    process.exit(0);
+  }
+
+  const cwd = process.cwd();
+  const xdgPaths = resolveXdgPaths();
+  const modelsFile = args.modelsFile
+    ? resolve(args.modelsFile)
+    : xdgPaths.modelsFile;
+  const { config, overlayError } = loadCatalogConfig(modelsFile);
+  const catalog = buildCatalog(config, defaultProtocols(), process.env);
+
+  const initialModel = args.model ?? process.env.FREEHAND_MODEL;
+
+  // Branch into ACP mode BEFORE touching `stdin` — ACP clients always spawn with a piped non-TTY stdin.
+  if (args.acp) {
+    if (overlayError) {
+      process.stderr.write(
+        `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
+      );
+    }
+    const { startAcp } = await import("./acp.ts");
+    await startAcp(catalog, xdgPaths, {
+      defaultCwd: cwd,
+      ...(initialModel !== undefined && { defaultModel: initialModel }),
+      defaultYolo: args.yolo,
+    });
+    process.exit(0);
+  }
+
+  const sessionFile = args.resumeFile
+    ? resolve(args.resumeFile)
+    : args.continueLast
+      ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+      : newSessionFile(cwd, xdgPaths);
+
+  const piped = readPipedStdin();
+  const fullPrompt = [piped, args.prompt].filter(Boolean).join("\n\n");
+  const headless = args.print || !process.stdin.isTTY;
+
+  if (!headless) {
+    const notices = overlayError
+      ? [`Warning: failed loading ${modelsFile}: ${overlayError}`]
+      : [];
+    const { startTui } = await import("./tui.ts");
+    const exitSignal = await startTui(
+      cwd,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      initialModel,
+      args.yolo,
+      fullPrompt || undefined,
+      notices,
+    );
+    process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
+  }
+
+  if (!fullPrompt) {
+    process.stderr.write(
+      "Error: print mode requires a prompt argument or piped stdin.\n\n" + USAGE,
+    );
+    process.exit(1);
+  }
+  if (overlayError) {
+    process.stderr.write(
+      `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
+    );
+  }
+
+  process.exit(
+    await runPrint(
+      cwd,
+      catalog,
+      sessionFile,
+      fullPrompt,
+      initialModel,
+      args.yolo,
+    ),
+  );
 }
