@@ -15,14 +15,15 @@ Instead of waiting for an SDK to ship a new flag or lifecycle hook for budgets, 
 | Template Method inheritance (`class CustomAgent extends BaseAgent`) and hook bags | Single-function contracts (`Provider`, `Answer`, `Say`, `pick`, `see`) | [Inversion of Control with Functions](/foundations/inversion-of-control) |
 | Scattered `try/catch` blocks, defensive type checks, and opaque error strings | Tagged values for expected outcomes (`toolFailure()`, `End.reason`, `Seen`) and boundary schema parsing | [Errors as Values & Boundary Parsing](/foundations/errors-as-values) |
 | Closed library options-bag factories (`createAgent(opts)`) and monolithic `SuperAgent` classes | Open library primitives (`Provider`, `Session`, `{ system, tools }`) paired with flat composition roots or imperative app runners | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
+| Ad-hoc runtime frameworks mixing data, telemetry, approvals, and locks | Two-plane model: Kleisli endomorphisms on the data plane; Rose Trees, Interaction Trees, and resource invariants on the effect plane | [Mathematical Model & Architecture](/foundations/mathematical-model) |
 
 ## Design Biases in This Section
 
-Four pragmatic biases run through all seven pages:
+Four pragmatic biases run through this section:
 
 - **Open library seams, no options bags on core primitives:** `agentLoop(model, tools)` and `provider(client)` take no monolithic options object, so callers are never blocked on upstream flags.
 - **Plain data and plain functions at boundaries:** Keeping `Provider` (`Request -> AsyncIterable<Part | End>`), `AnyMessage[]`, and `{ spec, run }` free of classes or `this`-binding traps lets `append()`, `cleaned()`, `parseMessages()`, `traced()`, and `endpoint-*` compose across vendors and storage layers.
-- **Pragmatic JavaScript over category theory:** These pages stick to closures, pure functions, discriminated unions, and `async function*` generators—no monad tutorials or abstract algebra jargon.
+- **Pragmatic JavaScript over category theory:** The core pages stick to closures, pure functions, discriminated unions, and `async function*` generators—with an optional formal companion in [Mathematical Model & Architecture](/foundations/mathematical-model) for readers who want the unified theory behind the laws.
 - **Pick the right harness shape for your app:** Keep library boundaries open; inside an application, either compose named `Provider -> Provider` combinators left-to-right with `pipe()`, `agentWith()`, and scoped call handles (`demos/freehand-tui`) when you want outer `Provider` closure, or write a plain imperative `for` / `for await` runner (`demos/desktop-app`) when you prefer one linear control-flow function (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) and [Custom Agent Loop](/patterns/agent-loop)).
 
 ## Relationship to Patterns & Idioms

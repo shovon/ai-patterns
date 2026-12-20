@@ -1,4 +1,5 @@
 import { defineConfig } from "vitepress";
+import { katex } from "@mdit/plugin-katex";
 
 export default defineConfig({
   title: "ai-patterns",
@@ -8,6 +9,7 @@ export default defineConfig({
   srcDir: "docs",
   markdown: {
     config(md) {
+      katex(md as unknown as Parameters<typeof katex>[0], { output: "html" });
       const fence = md.renderer.rules.fence!;
       md.renderer.rules.fence = (tokens, idx, options, env, self) => {
         const token = tokens[idx]!;
@@ -119,6 +121,7 @@ export default defineConfig({
           { text: "Inversion of Control with Functions", link: "/foundations/inversion-of-control" },
           { text: "Errors as Values & Boundary Parsing", link: "/foundations/errors-as-values" },
           { text: "Composition Roots & Anti-Patterns", link: "/foundations/composition-roots-and-anti-patterns" },
+          { text: "Mathematical Model & Architecture", link: "/foundations/mathematical-model" },
         ],
       },
       {

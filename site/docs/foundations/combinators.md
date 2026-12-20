@@ -87,3 +87,4 @@ Because `ai-patterns` primitives share a small set of algebraic properties, you 
 - [Pipelines & Routers](/patterns/pipelines-and-routers) — `pipeline()`, `reduce()`, rule-based routing, and model-based routing.
 - [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) — `fallback()`, call-site refusal handling, and cross-vendor history cleanup.
 - [Custom Agent Loop](/patterns/agent-loop) — `loop()` as a unary combinator from `Provider` to `Provider`.
+- [Mathematical Model & Architecture](/foundations/mathematical-model) — Formal map of Kleisli endomorphisms, Rose Trees, Interaction Trees, and algebraic laws across `ai-patterns`.

@@ -126,4 +126,5 @@ Keeping `SpanTree` separate from `Provider` allows each transport to act as its 
 - [Observing Sub-Agents](/patterns/observing-sub-agents) — Lightweight out-of-band sub-agent tracing with `traced()` for single-level or read-only observation.
 - [OpenTelemetry & Production Observability](/patterns/opentelemetry) — Exporting the same `AsyncLocalStorage` provider/tool span tree as OTLP `gen_ai.*` traces.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Choosing between flat `call.id` handles, parented span trees, and plain imperative loops.
+- [Mathematical Model & Architecture](/foundations/mathematical-model) — Formal two-plane model mapping Kleisli endomorphisms, Rose Trees, Interaction Trees, polynomial functors, and fractional permissions across `ai-patterns`.
 - [Durable Workflows](/patterns/durable-workflows) — Crash-safe replay and cross-restart human approvals across Temporal, Cloudflare Workflows, Restate, Inngest, and DBOS.
