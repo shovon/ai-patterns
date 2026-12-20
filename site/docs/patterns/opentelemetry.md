@@ -89,7 +89,7 @@ Switching observability backends requires **zero code changes**—only standard 
 
 - **PII & secret safety by default:** `withOtelSpan()` intentionally records only structural metrics (`tokens`, `ttft_ms`, `model`, `finish_reasons`, `tool.name`)—never dumping raw user prompts or tool stdout onto third-party spans unless you explicitly opt in with redaction.
 - **Cross-process / container / HTTP boundaries:** `AsyncLocalStorage` stays inside a single Node process. When a tool spawns a remote HTTP worker or isolated container, pass W3C `traceparent` across the boundary with `propagation.inject(context.active(), carrier)` on the caller and `propagation.extract(context.active(), carrier)` on the worker—`withOtelSpan()` itself needs no changes.
-- **Closing the observability → evals loop:** Because every message in `@ai-patterns/conversation` is plain JSON (`AnyMessage`), failing production runs serialize cleanly into deterministic offline regression tests using [`standIn()`](/patterns/#test-stand-ins-standin).
+- **Closing the observability → evals loop:** Because every message in `@ai-patterns/conversation` is plain JSON (`AnyMessage`), failing production runs serialize cleanly into deterministic offline regression tests and mid-conversation replays—see [Evaluation & Regression Testing](/patterns/evaluation).
 
 ## Related Pages
 
