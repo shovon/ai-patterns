@@ -46,13 +46,14 @@ Switch providers mid-conversation by passing `cleaned(messages)` to another adap
 
 ## Packages
 
-All twelve packages ship as ES modules with TypeScript types included.
+All thirteen packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Docs | Published |
 | --- | --- | --- | --- |
 | [`@ai-patterns/conversation`](packages/conversation/README.md) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, `parseMessages()`, and tool-loop utilities. Zero dependencies. | [Guide](https://shovon.github.io/ai-patterns/guide/) | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
 | [`@ai-patterns/agent-loop`](packages/agent-loop/README.md) | Reusable tool loops (`loop`, `loopWith`), typed `tool()` / `answerWith()` helpers, and `agentLoop()` / `agentWith()` (`Session`) wrappers returning a `Provider`. | [Reference](https://shovon.github.io/ai-patterns/packages/agent-loop) | Not yet |
 | [`@ai-patterns/observer`](packages/observer/README.md) | Non-invasive provider tracing (`traced`). | [Reference](https://shovon.github.io/ai-patterns/packages/observer) | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
+| [`@ai-patterns/spans`](packages/spans/README.md) | Rose Tree execution spans (`createSpans`, `foldSpan`, `toRoseTree`) and bi-directional `AskChannel` (`createAskChannel`, `askSchema`). | [Reference](https://shovon.github.io/ai-patterns/packages/spans) | Not yet |
 | [`@ai-patterns/fallback`](packages/fallback/README.md) | Automatic failover on errors (`fallback`). | [Reference](https://shovon.github.io/ai-patterns/packages/fallback) | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
 | [`@ai-patterns/provider-anthropic`](packages/provider-anthropic/README.md) | Anthropic Messages API provider. Bring your own `@anthropic-ai/sdk`. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/anthropic/) | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |
 | [`@ai-patterns/provider-openai`](packages/provider-openai/README.md) | OpenAI Responses API provider. Bring your own `openai` SDK. | [Provider Docs](https://shovon.github.io/ai-patterns/providers/openai/) | Not yet |

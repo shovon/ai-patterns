@@ -204,8 +204,8 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 | `provider-*` ↔ `endpoint-*` | Bidirectional codec / approximate isomorphism | [Endpoints](/endpoints/anthropic/) |
 | `Execute` wrapper (`(Answer => Execute)`) | Contravariant higher-order decorator | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
 | `traced()` | Observational identity / push sideband | [Tracing Providers](/patterns/tracing) |
-| `createSpanTree()` / `withOtelSpan()` | Rose Tree + tail-resumptive Reader/Writer effect (`AsyncLocalStorage`) | [Nested Agents & Span Trees](/patterns/nested-agents) |
-| `span.ask()` / `askSchema()` | Interaction Tree ($\text{Vis}(q, k)$) over a polynomial functor ($\sum_{q \in Q} X^{A(q)}$) | [Nested Agents & Span Trees](/patterns/nested-agents) |
+| `createSpans()` / `toRoseTree()` / `withOtelSpan()` | Rose Tree + tail-resumptive Reader/Writer effect (`AsyncLocalStorage`) | [`@ai-patterns/spans`](/packages/spans), [Nested Agents & Span Trees](/patterns/nested-agents) |
+| `createAskChannel()` / `askSchema()` | Interaction Tree ($\text{Vis}(q, k)$) over a polynomial functor ($\sum_{q \in Q} X^{A(q)}$) | [`@ai-patterns/spans`](/packages/spans), [Nested Agents & Span Trees](/patterns/nested-agents) |
 | `toolFailure()` vs. `answerFatalAware()` | `Either` value vs. non-resumptive `ExceptT` effect | [Errors as Values](/foundations/errors-as-values) |
 | `withGlobalBudget()` | Generator-level invariant (structural induction) | [Nested Agents & Span Trees](/patterns/nested-agents) |
 | `createRWLock()` | Fractional permissions (Concurrent Separation Logic) | [Nested Agents & Span Trees](/patterns/nested-agents) |
@@ -215,5 +215,6 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 
 - [Combinators](/foundations/combinators) — Pragmatic combinator rules, custom combinators (`fastest`, `fanOut`), and nesting behavior.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Choosing between piped `Provider` combinators, parented span trees, and plain imperative loops.
+- [`@ai-patterns/spans`](/packages/spans) — Standalone Rose Tree execution spans (`createSpans()`, `foldSpan()`, `toRoseTree()`) and bi-directional `AskChannel` (`createAskChannel()`, `askSchema()`).
 - [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Complete runnable TypeScript implementation of `createSpanTree()`, `askSchema()`, `withGlobalBudget()`, `answerFatalAware()`, and `createRWLock()`.
 - [Durable Workflows](/patterns/durable-workflows) — Deterministic replay and cross-restart waits across Temporal, Cloudflare Workflows, Restate, Inngest, and DBOS.

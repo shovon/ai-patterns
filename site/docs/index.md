@@ -44,13 +44,14 @@ Switch providers mid-conversation by passing `cleaned(messages)` to another adap
 
 ## Packages
 
-All twelve packages ship as ES modules with TypeScript types included.
+All thirteen packages ship as ES modules with TypeScript types included.
 
 | Package | Description | Published |
 | --- | --- | --- |
 | [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, `parseMessages()`, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
 | [`@ai-patterns/agent-loop`](/packages/agent-loop) | Reusable tool loops (`loop`, `loopWith`), typed `tool()` / `answerWith()` helpers, and `agentLoop()` / `agentWith()` (`Session`) wrappers returning a `Provider`. Depends only on `@ai-patterns/conversation`. | Not yet |
 | [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
+| [`@ai-patterns/spans`](/packages/spans) | Rose Tree execution spans (`createSpans`, `foldSpan`, `toRoseTree`) and bi-directional `AskChannel` (`createAskChannel`, `askSchema`). Depends only on `@ai-patterns/conversation`. | Not yet |
 | [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
 | [`@ai-patterns/provider-anthropic`](/providers/anthropic/) | Provider for the Anthropic Messages API. Bring your own `@anthropic-ai/sdk`. | [npm](https://www.npmjs.com/package/@ai-patterns/provider-anthropic) |
 | [`@ai-patterns/provider-openai`](/providers/openai/) | Provider for the OpenAI Responses API. Bring your own `openai` SDK. | Not yet |
@@ -64,7 +65,7 @@ All twelve packages ship as ES modules with TypeScript types included.
 ## Where to go next
 
 - **[Guide](/guide/):** Core data model, streaming, tool loops, structured outputs, files, sources, and history cleanup.
-- **[Packages](/packages/agent-loop):** API reference, rules, and invariants for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, and `@ai-patterns/fallback`.
+- **[Packages](/packages/agent-loop):** API reference, rules, and invariants for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, `@ai-patterns/spans`, and `@ai-patterns/fallback`.
 - **[Providers](/providers/anthropic/):** Setup, capabilities, and vendor-specific helpers for Anthropic, OpenAI, Chat Completions, and Gemini.
 - **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, and Vercel AI SDK `useChat`).
 - **[Functional Foundations](/foundations/):** Practical JavaScript/TypeScript patterns—open library seams, plain data, decorators, combinators, deferred wiring, and when to prefer plain imperative loops—for extending agentic flows without closed SDK options bags.

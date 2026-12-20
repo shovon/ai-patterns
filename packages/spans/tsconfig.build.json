@@ -1,0 +1,14 @@
+{
+  // Builds what is published: `dist/spans.js`, `dist/node.js`, the files they
+  // import, and their declarations. Tests are excluded.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "rootDir": ".",
+    "outDir": "dist",
+    "target": "es2022",
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["spans.ts", "node.ts"]
+}

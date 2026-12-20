@@ -11,7 +11,7 @@ Solve both without changing `@ai-patterns/conversation`, `@ai-patterns/agent-loo
 - **Move execution visibility and interactive `ask()` into an ambient `SpanTree`:** One flat `Map<string, SpanNode>` linked via `parentId` and propagated through Node's `AsyncLocalStorage`.
 - **Enforce global invariants on shared leaf capabilities:** Put global budgets on the leaf `model` `Provider`, rethrow fatal errors past tool-error conversion, and put concurrency locks on the shared resource rather than on individual agent loops.
 
-All runnable examples on this page are verified by `site/docs/patterns/nested-agents.test.ts`.
+The core Rose Tree span instrumentor and bi-directional prompt channel ship as a standalone package in [`@ai-patterns/spans`](/packages/spans) (`createSpans`, `foldSpan`, `toRoseTree`, `createAskChannel`, `askSchema`, and `@ai-patterns/spans/node`). Install `@ai-patterns/spans`, or copy and modify the self-contained inline recipes and leaf-invariant helpers below (`withGlobalBudget`, `answerFatalAware`, `failFastParallel`, `createRWLock`, `createPromptQueue`). All runnable examples on this page are verified by `site/docs/patterns/nested-agents.test.ts`.
 
 ## Span Tree (`createSpanTree`)
 
@@ -127,6 +127,7 @@ Keeping `SpanTree` separate from `Provider` allows each transport to act as its 
 ## Related Pages
 
 - [Sub-Agents](/patterns/sub-agents) — Minimal delegation pattern (`leadWith`) before adding span trees or shared locks.
+- [`@ai-patterns/spans`](/packages/spans) — Standalone package shipping `createSpans()`, `foldSpan()`, `toRoseTree()`, `createAskChannel()`, `askSchema()`, and `@ai-patterns/spans/node`.
 - [Observing Sub-Agents](/patterns/observing-sub-agents) — Lightweight out-of-band sub-agent tracing with `traced()` for single-level or read-only observation.
 - [OpenTelemetry & Production Observability](/patterns/opentelemetry) — Exporting the same `AsyncLocalStorage` provider/tool span tree as OTLP `gen_ai.*` traces.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Choosing between flat `call.id` handles, parented span trees, and plain imperative loops.
