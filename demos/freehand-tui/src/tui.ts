@@ -20,6 +20,7 @@ import {
   type Component,
   type SelectItem,
   type SlashCommand,
+  type Terminal,
 } from "@earendil-works/pi-tui";
 import {
   isReasoning,
@@ -102,8 +103,8 @@ export async function startTui(
   initialYolo = false,
   initialPrompt?: string,
   startupNotices: readonly string[] = [],
+  terminal: Terminal = new ProcessTerminal(),
 ): Promise<void> {
-  const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal);
 
   const historyContainer = new Container();
@@ -120,9 +121,11 @@ export async function startTui(
 
   let activeModal: { cancel: () => void } | undefined;
   let lastCtrlCAt = 0;
+  let shuttingDown = false;
 
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleRender = (immediate = false) => {
+    if (shuttingDown) return;
     if (immediate) {
       if (renderTimer) {
         clearTimeout(renderTimer);
@@ -139,6 +142,7 @@ export async function startTui(
   };
 
   const restoreEditor = () => {
+    if (shuttingDown) return;
     activeModal = undefined;
     inputSlot.clear();
     inputSlot.addChild(editor);
@@ -163,6 +167,7 @@ export async function startTui(
   let loaderClock: ReturnType<typeof setInterval> | undefined;
 
   const showLoader = (label: string) => {
+    if (shuttingDown) return;
     loaderBaseLabel = label;
     if (!loader) {
       loaderStartedAt = Date.now();
@@ -246,10 +251,11 @@ export async function startTui(
   };
 
   // ── Flat per-session combinator composition root (~10 lines, zero UI closures) ──
-  let activeProcesses: CallProcessRegistry;
-  let activeScope: CallProcessScope;
+  let activeProcesses!: CallProcessRegistry;
+  let activeScope!: CallProcessScope;
 
   const onNotice: NoticeSink = (n) => {
+    if (shuttingDown) return;
     refreshStatus();
     switch (n.type) {
       case "turn_start":
@@ -318,7 +324,7 @@ export async function startTui(
     return { agent, session, system };
   };
 
-  const thread = createThread(composeForFile(activeFile));
+  await using thread = createThread(composeForFile(activeFile));
 
   const snapshot = (): StatusSnapshot => ({
     modelId: activeEntry.id,
@@ -402,7 +408,7 @@ export async function startTui(
   renderSavedTranscript(await thread.messages());
 
   // ── Canonical thread subscription (latches onto process handles by call.id) ──
-  thread.subscribe((ev: ThreadEvent) => {
+  const unsubscribeThread = thread.subscribe((ev: ThreadEvent) => {
     refreshStatus();
     switch (ev.type) {
       case "busy":
@@ -634,12 +640,18 @@ export async function startTui(
   });
 
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    unsubscribeThread();
+    hideLoader();
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      renderTimer = undefined;
+    }
+    tui.stop();
+    void thread[Symbol.asyncDispose]();
     activeScope.close();
     activeProcesses.clear();
-    hideLoader();
-    if (renderTimer) clearTimeout(renderTimer);
-    thread.cancel();
-    tui.stop();
     exitResolve?.();
   };
 
@@ -726,7 +738,7 @@ export async function startTui(
     editor.addToHistory(trimmed);
     editor.setText("");
     if (handleSlashCommand(trimmed)) return;
-    void thread.send(trimmed);
+    void thread.send(trimmed).catch(() => {});
   };
 
   tui.addInputListener((data) => {
@@ -823,14 +835,21 @@ export async function startTui(
   process.once("uncaughtException", onFatal);
   process.once("unhandledRejection", onFatal);
 
-  tui.setFocus(editor);
-  tui.start();
+  try {
+    tui.setFocus(editor);
+    tui.start();
 
-  if (initialPrompt?.trim()) {
-    void thread.send(initialPrompt.trim());
+    if (initialPrompt?.trim()) {
+      void thread.send(initialPrompt.trim()).catch(() => {});
+    }
+
+    await exitPromise;
+  } finally {
+    shutdown();
+    await thread[Symbol.asyncDispose]();
+    activeScope.close();
+    activeProcesses.clear();
+    process.removeListener("uncaughtException", onFatal);
+    process.removeListener("unhandledRejection", onFatal);
   }
-
-  await exitPromise;
-  process.removeListener("uncaughtException", onFatal);
-  process.removeListener("unhandledRejection", onFatal);
 }
