@@ -1,7 +1,23 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  parseMessages,
+  pendingToolCalls,
+  textPart,
+  type ToolCall,
+} from "@ai-patterns/conversation";
+import {
+  stripTerminalSequences,
+  visibleWidth,
+  type Terminal,
+} from "@earendil-works/pi-tui";
+import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
 import { parseCliArgs } from "../cli.ts";
+import { newSessionFile, resolveXdgPaths } from "../store.ts";
+import { startTui } from "../tui.ts";
 import {
   BashCard,
   StatusBar,
@@ -151,4 +167,259 @@ test("parseCliArgs handles acp, -p, -m, -c, --resume, --yolo, --models-file, and
   assert.equal(parseCliArgs(["-p", "acp"]).prompt, "acp");
   assert.equal(parseCliArgs(["explain", "acp"]).acp, false);
   assert.equal(parseCliArgs(["explain", "acp"]).prompt, "explain acp");
+});
+
+const createFakeTerminal = () => {
+  let onInput: ((data: string) => void) | undefined;
+  let stopCount = 0;
+  let stoppedAt: number | undefined;
+  const terminal: Terminal = {
+    start(inputHandler) {
+      onInput = inputHandler;
+    },
+    stop() {
+      stopCount++;
+      stoppedAt ??= Date.now();
+    },
+    drainInput: async () => {},
+    write: () => {},
+    get columns() {
+      return 100;
+    },
+    get rows() {
+      return 30;
+    },
+    get kittyProtocolActive() {
+      return false;
+    },
+    moveBy: () => {},
+    hideCursor: () => {},
+    showCursor: () => {},
+    clearLine: () => {},
+    clearFromCursor: () => {},
+    clearScreen: () => {},
+    setTitle: () => {},
+    setProgress: () => {},
+    setProgramStatus: () => {},
+  };
+  return {
+    terminal,
+    sendInput: (data: string) => {
+      onInput?.(data);
+    },
+    get stopCount() {
+      return stopCount;
+    },
+    get stoppedAt() {
+      return stoppedAt;
+    },
+  };
+};
+
+const isPidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const waitForPidGone = async (pid: number, timeoutMs = 500): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  return !isPidAlive(pid);
+};
+
+const waitForPidsFile = async (
+  pidsFile: string,
+  timeoutMs = 5000,
+): Promise<{ bashPid: number; sleepPid: number }> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(pidsFile)) {
+      const content = readFileSync(pidsFile, "utf8").trim();
+      const match = /^(\d+)\s+(\d+)$/.exec(content);
+      if (match) {
+        return { bashPid: Number(match[1]), sleepPid: Number(match[2]) };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out waiting for ${pidsFile}`);
+};
+
+const makeStubbornCatalog = (pidsFile: string) => {
+  const cmd = `trap '' TERM; sleep 60 & printf '%s %s\\n' "$$" "$!" > ${JSON.stringify(pidsFile)}.tmp && mv ${JSON.stringify(pidsFile)}.tmp ${JSON.stringify(pidsFile)}; wait`;
+  const factory: ProtocolFactory = () => ({
+    cleaned: (messages) => messages,
+    provider: async function* () {
+      const call: ToolCall = {
+        type: "tool_call",
+        id: "stubborn_tui",
+        name: "bash",
+        input: { command: cmd },
+      };
+      yield call;
+      yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+    },
+  });
+  return buildCatalog(
+    {
+      default: "test/m1",
+      providers: {
+        test: { api: "anthropic", models: [{ id: "m1" }] },
+      },
+    },
+    { anthropic: factory },
+    {},
+  );
+};
+
+test("issue #221: startTui awaits thread disposal on /quit and Ctrl+D with SIGTERM-trapping bash, and shutdown is idempotent", async () => {
+  for (const mode of ["quit", "ctrl-d"] as const) {
+    const dir = mkdtempSync(join(tmpdir(), `freehand-tui-shutdown-${mode}-`));
+    let bashPid: number | undefined;
+    let sleepPid: number | undefined;
+    try {
+      const xdgPaths = resolveXdgPaths(
+        {
+          XDG_CONFIG_HOME: join(dir, "config"),
+          XDG_DATA_HOME: join(dir, "data"),
+        },
+        dir,
+      );
+      const sessionFile = newSessionFile(dir, xdgPaths);
+      const pidsFile = join(dir, "pids.txt");
+      const catalog = makeStubbornCatalog(pidsFile);
+      const fake = createFakeTerminal();
+
+      const tuiPromise = startTui(
+        dir,
+        catalog,
+        xdgPaths,
+        sessionFile,
+        "test/m1",
+        true,
+        "run stubborn command",
+        [],
+        fake.terminal,
+      );
+
+      ({ bashPid, sleepPid } = await waitForPidsFile(pidsFile));
+      assert.equal(isPidAlive(bashPid), true);
+      assert.equal(isPidAlive(sleepPid), true);
+
+      const shutdownAt = Date.now();
+      if (mode === "quit") {
+        for (const ch of "/quit") fake.sendInput(ch);
+        // Submit /quit (twice in case slash autocomplete consumes the first Enter)
+        fake.sendInput("\r");
+        fake.sendInput("\r");
+        // Trigger a duplicate shutdown via Ctrl+D while disposal is in flight
+        fake.sendInput("\x04");
+      } else {
+        // Queue a second prompt before Ctrl+D to verify disposal rejects queued sends without unhandledRejection
+        for (const ch of "queued while busy") fake.sendInput(ch);
+        fake.sendInput("\r");
+        // Trigger Ctrl+D twice rapidly to verify shutdown idempotency
+        fake.sendInput("\x04");
+        fake.sendInput("\x04");
+      }
+
+      // Terminal restored immediately (once) before the 1s SIGKILL escalation completes
+      assert.equal(fake.stopCount, 1);
+      assert.ok(
+        fake.stoppedAt !== undefined && fake.stoppedAt - shutdownAt < 500,
+      );
+
+      await tuiPromise;
+      const elapsed = Date.now() - shutdownAt;
+
+      assert.equal(fake.stopCount, 1, "shutdown() must be idempotent");
+      assert.ok(
+        elapsed >= 850,
+        `startTui(${mode}) must await 1s SIGKILL escalation, elapsed=${elapsed}ms`,
+      );
+      assert.equal(isPidAlive(bashPid), false);
+      assert.equal(await waitForPidGone(sleepPid), true);
+
+      if (existsSync(sessionFile)) {
+        const onDisk = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
+        assert.equal(pendingToolCalls(onDisk).length, 0);
+        assert.deepEqual(onDisk, []);
+      }
+    } finally {
+      for (const pid of [bashPid ? -bashPid : undefined, bashPid, sleepPid]) {
+        if (!pid) continue;
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already dead
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("issue #221: startTui exits cleanly on double Ctrl+C and ignores extra shutdown triggers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-ctrlc-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart("ok");
+        yield { type: "end", reason: "stop", usage: { input: 1, output: 1 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: {
+          test: { api: "anthropic", models: [{ id: "m1" }] },
+        },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const fake = createFakeTerminal();
+
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      "test/m1",
+      false,
+      undefined,
+      [],
+      fake.terminal,
+    );
+
+    // Let startTui finish initial async setup (`await thread.messages()` -> `tui.start()`)
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Double Ctrl+C exits; a third Ctrl+C and Ctrl+D must be idempotent no-ops
+    fake.sendInput("\x03");
+    fake.sendInput("\x03");
+    fake.sendInput("\x03");
+    fake.sendInput("\x04");
+
+    await tuiPromise;
+    assert.equal(fake.stopCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

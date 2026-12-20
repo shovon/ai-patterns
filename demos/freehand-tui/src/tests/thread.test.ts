@@ -929,3 +929,100 @@ test("issue #238: aborting mid-tool after turn-1 text + tool_call rolls back dan
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const isPidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const waitForPidGone = async (pid: number, timeoutMs = 500): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  return !isPidAlive(pid);
+};
+
+test("issue #221: disposing a thread running a SIGTERM-trapping bash command awaits SIGKILL escalation and leaves no orphaned child process", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-sigkill-"));
+  let bashPid: number | undefined;
+  let sleepPid: number | undefined;
+  try {
+    const file = join(dir, "transcript.json");
+    const cmd = `trap '' TERM; sleep 60 & echo "READY $$ $!"; wait`;
+    const model: Provider<AnyMessage, Part> = async function* () {
+      yield call("stubborn_1", cmd);
+      yield stopEnd();
+    };
+
+    const session = freehandSession(file);
+    const target = makeTarget(() => model, session, dir);
+    const thread = createThread(target);
+
+    let readyResolve!: (pids: { bashPid: number; sleepPid: number }) => void;
+    const ready = new Promise<{ bashPid: number; sleepPid: number }>((r) => {
+      readyResolve = r;
+    });
+
+    thread.subscribe((ev) => {
+      if (ev.type === "tool_call" && ev.call.id === "stubborn_1") {
+        let unsub: (() => void) | undefined;
+        unsub = target.processes.of("stubborn_1").subscribe((snap) => {
+          const match = /READY (\d+) (\d+)/.exec(snap.output);
+          if (match) {
+            unsub?.();
+            readyResolve({
+              bashPid: Number(match[1]),
+              sleepPid: Number(match[2]),
+            });
+          }
+        });
+      }
+    });
+
+    const sendPromise = thread.send("run stubborn bash");
+    ({ bashPid, sleepPid } = await ready);
+
+    assert.equal(isPidAlive(bashPid), true, "bash child should be alive before dispose");
+    assert.equal(isPidAlive(sleepPid), true, "grandchild sleep should be alive before dispose");
+
+    const disposeStarted = Date.now();
+    await thread[Symbol.asyncDispose]();
+    const disposeElapsed = Date.now() - disposeStarted;
+    await sendPromise;
+
+    // Must await the ~1s SIGTERM -> SIGKILL escalation rather than returning early.
+    assert.ok(
+      disposeElapsed >= 850,
+      `expected dispose to await 1s SIGKILL escalation, elapsed=${disposeElapsed}ms`,
+    );
+    assert.equal(isPidAlive(bashPid), false, "bash child should be dead after dispose");
+    assert.equal(
+      await waitForPidGone(sleepPid),
+      true,
+      "grandchild sleep should be dead with no orphan left behind",
+    );
+
+    // Abort-time session rollback completed before dispose resolved.
+    assert.deepEqual(await session.messages(), []);
+    const onDisk = parseMessages(JSON.parse(readFileSync(file, "utf8")));
+    assert.equal(pendingToolCalls(onDisk).length, 0);
+    assert.deepEqual(onDisk, []);
+    await assert.rejects(() => thread.send("after-dispose"), /disposed/i);
+  } finally {
+    for (const pid of [bashPid ? -bashPid : undefined, bashPid, sleepPid]) {
+      if (!pid) continue;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already dead
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
