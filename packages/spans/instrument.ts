@@ -45,6 +45,23 @@ export type SpanScope<Detail = unknown> = {
 const errorMessage = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
+/** Optional customization hooks for `createSpans()`. */
+export type CreateSpansOptions = {
+  /**
+   * Custom span ID generator (defaults to `span-1`, `span-2`, ...).
+   * Useful for deterministic path-derived IDs or sharing one counter across
+   * multiple branch-scoped `createSpans()` instances in workflow sandboxes.
+   */
+  readonly makeId?: (info: {
+    readonly kind: SpanKind;
+    readonly name: string;
+    readonly parentId?: string;
+    readonly toolCallId?: string;
+  }) => string;
+  /** Custom clock returning epoch milliseconds (defaults to `Date.now`). */
+  readonly now?: () => number;
+};
+
 /**
  * Creates a span instrumentor backed by `ambient`. Emits plain-JSON `SpanEvent`s
  * to `onEvent` and optionally notifies `onSpanClose` when any span terminates
@@ -54,16 +71,24 @@ export function createSpans<Detail = unknown>(
   ambient: Ambient<string>,
   onEvent: (event: SpanEvent<Detail>) => void,
   onSpanClose?: (spanId: string, status: Exclude<SpanStatus, "running">) => void,
+  options?: CreateSpansOptions,
 ): SpanScope<Detail> {
   let seq = 0;
+  const now = options?.now ?? Date.now;
+  const makeId = options?.makeId ?? (() => `span-${++seq}`);
 
   const open = (
     kind: SpanKind,
     name: string,
     meta?: { toolCallId?: string; input?: unknown },
   ) => {
-    const id = `span-${++seq}`;
     const parentId = ambient.current();
+    const id = makeId({
+      kind,
+      name,
+      ...(parentId !== undefined && { parentId }),
+      ...(meta?.toolCallId !== undefined && { toolCallId: meta.toolCallId }),
+    });
     let closed = false;
 
     onEvent({
@@ -74,7 +99,7 @@ export function createSpans<Detail = unknown>(
       name,
       ...(meta?.toolCallId !== undefined && { toolCallId: meta.toolCallId }),
       ...(meta?.input !== undefined && { input: meta.input }),
-      startedAt: Date.now(),
+      startedAt: now(),
     });
 
     const close = (
@@ -87,7 +112,7 @@ export function createSpans<Detail = unknown>(
         type: "span_close",
         id,
         status,
-        endedAt: Date.now(),
+        endedAt: now(),
         ...(error !== undefined && { error: errorMessage(error) }),
       });
       onSpanClose?.(id, status);

@@ -177,6 +177,7 @@ export async function askModelWithSideband<
 // #region human-approval-session
 import {
   append,
+  isText,
   pendingToolCalls,
   textPart,
   user,
@@ -522,4 +523,487 @@ test("durableAnswer does not permanently lock out deferred unowned approval call
   assert.deepEqual(last?.content, [
     textPart("Approved result: approved by @bob"),
   ]);
+});
+
+// #region durable-spans
+import {
+  askSchema,
+  breadcrumb,
+  createAskChannel,
+  createSpans,
+  foldSpan,
+  spanResult,
+  toRoseTree,
+  type Ambient,
+  type FormInteraction,
+  type OpenAsk,
+  type RoseNode,
+  type SpanEvent,
+  type SpanForest,
+} from "@ai-patterns/spans";
+
+/**
+ * Deterministic, zero-`node:async_hooks` Ambient for workflow sandboxes
+ * (such as Temporal's V8 isolate). `fallback` pins an agent branch to its
+ * scope span, while `stack` lets each tool capture its exact `spanId`
+ * synchronously on entry before its first `await`.
+ */
+export const syncAmbient = (fallback?: string): Ambient<string> => {
+  const stack: string[] = [];
+  return {
+    current: () => stack[stack.length - 1] ?? fallback,
+    run: (value, fn) => {
+      stack.push(value);
+      try {
+        return fn();
+      } finally {
+        stack.pop();
+      }
+    },
+  };
+};
+
+/**
+ * Path-derived span ID generator that stays invariant to `Promise.all`
+ * interleaving order across replays and code deployments.
+ */
+export const makePathSpanId = () => {
+  const counts = new Map<string, number>();
+  return (info: {
+    readonly kind: string;
+    readonly name: string;
+    readonly parentId?: string;
+    readonly toolCallId?: string;
+  }) => {
+    const base = `${info.parentId ?? "root"}/${info.kind}:${info.toolCallId ?? info.name}`;
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    return n === 1 ? base : `${base}#${n}`;
+  };
+};
+
+/** Path-derived ask ID generator keyed by `(spanId, kind)` for replay-stable signals. */
+export const makePathAskId = () => {
+  const counts = new Map<string, number>();
+  return (info: { readonly spanId?: string; readonly kind: string }) => {
+    const base = `${info.spanId ?? "root"}:${info.kind}`;
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    return n === 1 ? base : `${base}#${n}`;
+  };
+};
+
+export type CodingInteractions = FormInteraction & {
+  approve_bash: {
+    req: { readonly command: string };
+    res: { readonly allow: boolean; readonly reason?: string };
+  };
+};
+
+export type DurableCodingActivities = {
+  readonly model: Model;
+  readonly readFile: (path: string) => Promise<string>;
+  readonly runBash: (command: string) => Promise<{ readonly output: string; readonly exitCode: number }>;
+  readonly planDeploy: (env: string) => Promise<string>;
+  readonly applyDeploy: (env: string, releaseTag: string) => Promise<string>;
+};
+
+const readFileSpec = {
+  name: "read_file",
+  description: "Read a workspace file.",
+  schema: {
+    type: "object",
+    properties: { path: { type: "string" } },
+    required: ["path"],
+  },
+} as const;
+
+const bashSpec = {
+  name: "bash",
+  description: "Execute a shell command after human approval.",
+  schema: {
+    type: "object",
+    properties: { command: { type: "string" } },
+    required: ["command"],
+  },
+} as const;
+
+const deployEnvSpec = {
+  name: "deploy",
+  description: "Preview a deployment, ask the human for a release tag, and apply.",
+  schema: {
+    type: "object",
+    properties: { env: { type: "string" } },
+    required: ["env"],
+  },
+} as const;
+
+const delegateSpec = {
+  name: "delegate",
+  description: "Delegate a sub-task to a nested sub-agent.",
+  schema: {
+    type: "object",
+    properties: {
+      name: { type: "string" },
+      task: { type: "string" },
+    },
+    required: ["name", "task"],
+  },
+} as const;
+
+const deployConfirmSchema = {
+  type: "object",
+  properties: {
+    confirm: { type: "boolean" },
+    releaseTag: { type: "string" },
+  },
+  required: ["confirm", "releaseTag"],
+} as const;
+
+/**
+ * Deterministic workflow body combining `@ai-patterns/spans` with a durable `Step`
+ * journal and durable signal delivery (the exact structure that runs inside
+ * Temporal's `workflows.ts` with `defineQuery` + `defineSignal`).
+ */
+export function startDurableCodingWorkflow(opts: {
+  readonly prompt: string;
+  readonly step: Step;
+  readonly activities: DurableCodingActivities;
+  /** Recorded signal replies keyed by `askId` (simulating Temporal's signal event history). */
+  readonly signalHistory: ReadonlyMap<string, unknown>;
+  /** True while replaying prior history; suppresses duplicate live sideband emits. */
+  readonly isReplaying: () => boolean;
+  readonly onLiveEvent?: (event: SpanEvent<string>) => void;
+  readonly now?: () => number;
+}) {
+  let forest: SpanForest<string> = new Map();
+  const nextSpanId = makePathSpanId();
+  const nextAskId = makePathAskId();
+  const now = opts.now ?? Date.now;
+
+  const onSpanEvent = (ev: SpanEvent<string>) => {
+    forest = foldSpan(forest, ev);
+    if (!opts.isReplaying()) opts.onLiveEvent?.(ev);
+  };
+
+  const asks = createAskChannel<CodingInteractions>(
+    () => undefined,
+    (ev) => {
+      // On replay, immediately satisfy any ask whose signal is already in history.
+      if (ev.type === "ask_open" && opts.signalHistory.has(ev.askId)) {
+        queueMicrotask(() => {
+          asks.respond(ev.askId, opts.signalHistory.get(ev.askId) as never);
+        });
+      }
+    },
+    { makeId: nextAskId },
+  );
+
+  const branchSpans = (parentSpanId?: string) =>
+    createSpans<string>(
+      syncAmbient(parentSpanId),
+      onSpanEvent,
+      (spanId) => asks.cancelBySpan(spanId),
+      { makeId: nextSpanId, now },
+    );
+
+  const buildAgent = (
+    name: string,
+    branchKey: string,
+    parentSpanId: string | undefined,
+    allowDelegate: boolean,
+  ): Model => {
+    const outer = branchSpans(parentSpanId);
+    return outer.scope(name, async function* (request) {
+      const scopeId = outer.currentId();
+      const inner = branchSpans(scopeId);
+      const scopedStep: Step = (key, fn) => opts.step(`${branchKey}:${key}`, fn);
+
+      // 1. Plain read-only activity (zero HITL).
+      const readFileTool = tool(readFileSpec, async ({ path }, { call }) => {
+        const content = await scopedStep(`read:${call!.id}`, () =>
+          opts.activities.readFile(path),
+        );
+        return [textPart(content)];
+      });
+
+      // 2. Pre-gated bash: durable approval in workflow code -> memoized bash activity.
+      const bashTool = tool(bashSpec, async ({ command }, { call, signal }) => {
+        const spanId = inner.currentId();
+        inner.emit(`awaiting approval: ${command}`, spanId);
+        const decision = await asks.ask("approve_bash", { command }, signal, spanId);
+        if (!decision.allow) {
+          throw new Error(`Denied by user: ${decision.reason ?? "no reason"}`);
+        }
+        inner.emit(`running: ${command}`, spanId);
+        const res = await scopedStep(`bash:${call!.id}`, () =>
+          opts.activities.runBash(command),
+        );
+        if (res.exitCode !== 0) {
+          throw new Error(`exit ${res.exitCode}: ${res.output}`);
+        }
+        return [textPart(res.output)];
+      });
+
+      // 3. Mid-tool HITL wizard: preview activity -> durable schema form -> apply activity.
+      const deployTool = tool(deployEnvSpec, async ({ env }, { call, signal }) => {
+        const spanId = inner.currentId();
+        const preview = await scopedStep(`plan:${call!.id}`, () =>
+          opts.activities.planDeploy(env),
+        );
+        inner.emit("preview ready; waiting for release tag", spanId);
+        const form = await askSchema(
+          asks,
+          deployConfirmSchema,
+          preview,
+          signal,
+          spanId,
+        );
+        if (!form.confirm) return [textPart(`Cancelled deploy to ${env}.`)];
+        const summary = await scopedStep(`apply:${call!.id}`, () =>
+          opts.activities.applyDeploy(env, form.releaseTag),
+        );
+        return [textPart(summary)];
+      });
+
+      // 4. Nested parallel sub-agent attached under this tool span.
+      const delegateTool = tool(delegateSpec, async ({ name: subName, task }, { call, signal }) => {
+        const spanId = inner.currentId();
+        const child = buildAgent(`sub:${subName}`, `${branchKey}:${call!.id}`, spanId, false);
+        let childHistory: readonly AnyMessage[] = [user(textPart(task))];
+        for await (const chunk of child({ messages: childHistory, signal })) {
+          childHistory = append(childHistory, chunk);
+        }
+        const reply = childHistory.at(-1);
+        const replyText =
+          reply?.from === "model"
+            ? reply.content.filter(isText).map((p) => p.text).join("")
+            : "";
+        return [textPart(replyText)];
+      });
+
+      const tools = allowDelegate
+        ? [readFileTool, bashTool, deployTool, delegateTool]
+        : [readFileTool, bashTool];
+
+      const specs = tools.map((t) => t.spec);
+      const agent = loop(
+        inner.provider("chat", durableModel(opts.activities.model, scopedStep)),
+        inner.answer(answerForWorkflow(tools)),
+      );
+
+      yield* agent({ ...request, tools: specs });
+    });
+  };
+
+  const lead = buildAgent("lead", "lead", undefined, true);
+  const controller = new AbortController();
+  const done = (async () => {
+    let history: readonly AnyMessage[] = [user(textPart(opts.prompt))];
+    for await (const chunk of lead({ messages: history, signal: controller.signal })) {
+      history = append(history, chunk);
+    }
+    return history;
+  })();
+
+  return {
+    done,
+    /** Temporal Query shape: live Rose Tree + every parked HITL prompt. */
+    getTree: (): {
+      readonly forest: SpanForest<string>;
+      readonly tree: readonly RoseNode<string>[];
+      readonly pendingAsks: readonly OpenAsk<CodingInteractions>[];
+    } => ({
+      forest,
+      tree: toRoseTree(forest, {
+        onCycle: (ids) => {
+          throw new Error(`Unexpected cycle in workflow span tree: ${ids.join(" -> ")}`);
+        },
+      }),
+      pendingAsks: asks.pending(),
+    }),
+    /** Temporal Signal handler shape: resolves a parked prompt by `askId`. */
+    respond: (askId: string, res: unknown) => asks.respond(askId, res as never),
+    /** Simulates worker eviction / cancellation by aborting the workflow scope. */
+    evict: (reason?: unknown) => {
+      controller.abort(reason ?? new DOMException("worker evicted", "AbortError"));
+      asks.cancelAll(controller.signal.reason);
+    },
+  };
+}
+// #endregion durable-spans
+
+test("durable spans + AskChannel survive worker eviction, out-of-order signals, and deterministic replay across nested sub-agents", async () => {
+  const { step } = memoryJournal();
+  const signalHistory = new Map<string, unknown>();
+
+  const counts = { model: 0, readFile: 0, bash: 0, planDeploy: 0, applyDeploy: 0 };
+  const bashCommands: string[] = [];
+
+  const model: Model = standIn((messages) => {
+    counts.model++;
+    const firstPart = messages[0]?.from === "user" ? messages[0].content[0] : undefined;
+    const prompt = firstPart && isText(firstPart) ? firstPart.text : "";
+    const results = toldSince(messages);
+
+    if (prompt === "Ship staging") {
+      if (results.length === 0) {
+        return [
+          calls("del-tests", "delegate", { name: "tests", task: "run-tests" }),
+          calls("del-mig", "delegate", { name: "migration", task: "run-mig" }),
+          calls("dep-1", "deploy", { env: "staging" }),
+        ];
+      }
+      return [textPart(`Lead done: ${results.join(" | ")}`)];
+    }
+
+    if (prompt === "run-tests") {
+      if (results.length === 0) {
+        // Deliberately reuse `call_0` in both parallel sub-agents to prove path-derived ID isolation.
+        return [calls("call_0", "bash", { command: "npm test" })];
+      }
+      return [textPart(`tests=${results[0]}`)];
+    }
+
+    if (prompt === "run-mig") {
+      if (results.length === 0) {
+        return [calls("read-1", "read_file", { path: "migrations/001.sql" })];
+      }
+      if (results.length === 1) {
+        return [calls("call_0", "bash", { command: "npm run migrate:dry" })];
+      }
+      return [textPart(`mig=${results[1]}`)];
+    }
+
+    return [textPart("ok")];
+  });
+
+  const activities: DurableCodingActivities = {
+    model,
+    readFile: async (path) => {
+      counts.readFile++;
+      return `-- sql from ${path}`;
+    },
+    runBash: async (command) => {
+      counts.bash++;
+      bashCommands.push(command);
+      return { output: `ok:${command}`, exitCode: 0 };
+    },
+    planDeploy: async (env) => {
+      counts.planDeploy++;
+      return `Preview for ${env}: 2 services`;
+    },
+    applyDeploy: async (env, releaseTag) => {
+      counts.applyDeploy++;
+      return `deployed ${env}@${releaseTag}`;
+    },
+  };
+
+  const fixedNow = () => 1_700_000_000_000;
+
+  // ── Run 1 (Friday): runs until all 3 parallel HITL prompts are parked ──────
+  const liveEventsRun1: SpanEvent<string>[] = [];
+  const run1 = startDurableCodingWorkflow({
+    prompt: "Ship staging",
+    step,
+    activities,
+    signalHistory,
+    isReplaying: () => false,
+    onLiveEvent: (ev) => liveEventsRun1.push(ev),
+    now: fixedNow,
+  });
+
+  // Wait until all 3 parallel branches have parked their durable asks.
+  for (let i = 0; i < 50 && run1.getTree().pendingAsks.length < 3; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+
+  const parked = run1.getTree();
+  assert.equal(parked.pendingAsks.length, 3);
+  assert.equal(counts.readFile, 1);
+  assert.equal(counts.planDeploy, 1);
+  assert.equal(counts.bash, 0);
+  assert.equal(counts.applyDeploy, 0);
+  assert.ok(liveEventsRun1.length > 0);
+
+  const byKindAndPath = new Map(
+    parked.pendingAsks.map((a) => [
+      `${a.kind}:${breadcrumb(parked.forest, a.spanId).join(">")}`,
+      a,
+    ]),
+  );
+  const testsAsk = byKindAndPath.get("approve_bash:lead>delegate>sub:tests>bash")!;
+  const migAsk = byKindAndPath.get("approve_bash:lead>delegate>sub:migration>bash")!;
+  const deployAsk = byKindAndPath.get("form:lead>deploy")!;
+  assert.ok(testsAsk && migAsk && deployAsk);
+  assert.notEqual(testsAsk.askId, migAsk.askId);
+
+  // Simulate worker crash / eviction overnight (abort scope & discard all in-memory promises).
+  run1.evict(new Error("worker evicted"));
+  await assert.rejects(run1.done, /worker evicted/);
+
+  // ── Run 2 (Monday): signals arrive out-of-order on a brand-new worker ──────
+  // User answers deploy form first, denies migration bash, and approves tests bash.
+  signalHistory.set(deployAsk.askId, { confirm: true, releaseTag: "v2.1.0" });
+  signalHistory.set(migAsk.askId, { allow: false, reason: "run manually" });
+  signalHistory.set(testsAsk.askId, { allow: true });
+
+  const replayedLiveEvents: SpanEvent<string>[] = [];
+  let replaying = true;
+  const run2 = startDurableCodingWorkflow({
+    prompt: "Ship staging",
+    step,
+    activities,
+    signalHistory,
+    isReplaying: () => replaying,
+    onLiveEvent: (ev) => replayedLiveEvents.push(ev),
+    now: fixedNow,
+  });
+
+  const finalHistory = await run2.done;
+  replaying = false;
+
+  // Previously completed activities were NOT re-executed on replay.
+  assert.equal(counts.readFile, 1);
+  assert.equal(counts.planDeploy, 1);
+  // Only the approved bash command executed; the denied one never hit runBash.
+  assert.equal(counts.bash, 1);
+  assert.deepEqual(bashCommands, ["npm test"]);
+  assert.equal(counts.applyDeploy, 1);
+  // Sideband suppressed duplicate live emits during replay.
+  assert.equal(replayedLiveEvents.length, 0);
+
+  const finalReply = finalHistory.at(-1);
+  assert.equal(finalReply?.from, "model");
+  const finalFirst = finalReply?.from === "model" ? finalReply.content[0] : undefined;
+  const finalText = finalFirst && isText(finalFirst) ? finalFirst.text : "";
+  assert.match(finalText, /tests=ok:npm test/);
+  assert.match(finalText, /Denied by user: run manually/);
+  assert.match(finalText, /deployed staging@v2\.1\.0/);
+
+  const finalSnapshot = run2.getTree();
+  assert.equal(finalSnapshot.pendingAsks.length, 0);
+  // Denied bash node closed with status "error" + soft ToolResult (`node.error` stays undefined).
+  const migBashNode = finalSnapshot.forest.get(migAsk.spanId!)!;
+  assert.equal(migBashNode.status, "error");
+  assert.equal(migBashNode.error, undefined);
+  assert.equal(spanResult(migBashNode)?.error, true);
+
+  // ── Run 3: pure replay from scratch reproduces the exact same Rose Tree ────
+  const modelCountBeforeRun3 = counts.model;
+  const run3 = startDurableCodingWorkflow({
+    prompt: "Ship staging",
+    step,
+    activities,
+    signalHistory,
+    isReplaying: () => true,
+    now: fixedNow,
+  });
+  await run3.done;
+  assert.equal(counts.model, modelCountBeforeRun3);
+  assert.equal(counts.readFile, 1);
+  assert.equal(counts.bash, 1);
+  assert.equal(counts.planDeploy, 1);
+  assert.equal(counts.applyDeploy, 1);
+  assert.deepEqual(run3.getTree().tree, finalSnapshot.tree);
 });
