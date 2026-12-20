@@ -21,6 +21,7 @@ export {
 export {
   createSpans,
   type Ambient,
+  type CreateSpansOptions,
   type SpanAnswer,
   type SpanScope,
 } from "./instrument.ts";
@@ -30,6 +31,7 @@ export {
   createAskChannel,
   type AskChannel,
   type AskEvent,
+  type CreateAskChannelOptions,
   type FormInteraction,
   type InteractionMap,
   type OpenAsk,

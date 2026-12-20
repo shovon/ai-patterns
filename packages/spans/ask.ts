@@ -60,6 +60,18 @@ type ParkedAsk<I extends InteractionMap> = {
 const abortedError = (signal?: AbortSignal): unknown =>
   signal?.reason ?? new DOMException("Aborted", "AbortError");
 
+/** Optional customization hooks for `createAskChannel()`. */
+export type CreateAskChannelOptions = {
+  /**
+   * Custom ask ID generator (defaults to `ask-1`, `ask-2`, ...).
+   * Useful for deterministic per-span ask IDs in replay-based workflow engines.
+   */
+  readonly makeId?: (info: {
+    readonly spanId?: string;
+    readonly kind: string;
+  }) => string;
+};
+
 /**
  * Creates a bi-directional prompt channel correlated with `getSpanId()`.
  * Supports multiple concurrent asks within the same span or across parallel sub-agents.
@@ -67,8 +79,10 @@ const abortedError = (signal?: AbortSignal): unknown =>
 export function createAskChannel<I extends InteractionMap>(
   getSpanId: () => string | undefined,
   onEvent?: (event: AskEvent<I>) => void,
+  options?: CreateAskChannelOptions,
 ): AskChannel<I> {
   let seq = 0;
+  const makeId = options?.makeId ?? (() => `ask-${++seq}`);
   const parked = new Map<string, ParkedAsk<I>>();
 
   const settle = (
@@ -102,8 +116,11 @@ export function createAskChannel<I extends InteractionMap>(
         reject(abortedError(signal));
         return;
       }
-      const askId = `ask-${++seq}`;
       const spanId = explicitSpanId ?? getSpanId();
+      const askId = makeId({
+        ...(spanId !== undefined && { spanId }),
+        kind: String(kind),
+      });
       const openInfo = {
         askId,
         ...(spanId !== undefined && { spanId }),

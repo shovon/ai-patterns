@@ -122,7 +122,7 @@ Keeping `SpanTree` separate from `Provider` allows each transport to act as its 
 | **TUI / Desktop / Web** | Render cards grouped by `parentId`; bubble pending-ask badges up collapsed parents. | Direct `node.pendingAsk.respond()` (or `createPromptQueue()` on `stdin`). |
 | **ACP (`subagents` + `elicitation` advertised)** | Child `"provider"` spans map to child ACP `sessionId`s via `subagent_update` + `{ type: "session", sessionId }` tool-call content. | `"approve"` → `session/request_permission`; schema forms → `elicitation/create` (`mode: "form"`) scoped to `{ sessionId, toolCallId }`. |
 | **Core ACP v1 (without `subagents` / `elicitation`)** | Collapse child spans into summarized `tool_call_update` text on the parent tool call. | `"approve"` → `session/request_permission`; unsupported text/form prompts fall back to a model-readable `ToolResult` asking the user in the next chat turn. |
-| **Durable Workflows (Temporal / Restate / Cloudflare)** | Prefix nested `durableModel` step keys by parent `call.id` (see [Durable Workflows](/patterns/durable-workflows#nested-parallel-sub-agents)). | Replace in-memory parked Promises with engine wait primitives (`ctx.awakeable()`, `step.waitForEvent()`) keyed by `span.id`, or park on unowned `pendingToolCalls()`. |
+| **Durable Workflows (Temporal / Restate / Cloudflare)** | Run `@ai-patterns/spans` inside the workflow sandbox with `syncAmbient`, path-derived `makeId` hooks, and `call.id`-scoped `Step` keys (see [Durable Span Trees & Mid-Tool HITL](/patterns/durable-workflows#durable-span-trees-mid-tool-hitl)). | Wire Temporal Signals (`respondAskSignal`) into `createAskChannel()` between activities, expose `toRoseTree()` + `asks.pending()` via Queries, or park on unowned `pendingToolCalls()`. |
 
 ## Related Pages
 
@@ -132,4 +132,4 @@ Keeping `SpanTree` separate from `Provider` allows each transport to act as its 
 - [OpenTelemetry & Production Observability](/patterns/opentelemetry) — Exporting the same `AsyncLocalStorage` provider/tool span tree as OTLP `gen_ai.*` traces.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Choosing between flat `call.id` handles, parented span trees, and plain imperative loops.
 - [Mathematical Model & Architecture](/foundations/mathematical-model) — Formal two-plane model mapping Kleisli endomorphisms, Rose Trees, Interaction Trees, polynomial functors, and fractional permissions across `ai-patterns`.
-- [Durable Workflows](/patterns/durable-workflows) — Crash-safe replay and cross-restart human approvals across Temporal, Cloudflare Workflows, Restate, Inngest, and DBOS.
+- [Durable Workflows](/patterns/durable-workflows#durable-span-trees-mid-tool-hitl) — Crash-safe replay, durable `@ai-patterns/spans` trees, and multi-day mid-tool HITL across Temporal, Cloudflare Workflows, Restate, Inngest, and DBOS.

@@ -148,10 +148,21 @@ export type Ambient<T> = {
   readonly run: <R>(value: T, fn: () => R) => R;
 };
 
+export type CreateSpansOptions = {
+  readonly makeId?: (info: {
+    readonly kind: SpanKind;
+    readonly name: string;
+    readonly parentId?: string;
+    readonly toolCallId?: string;
+  }) => string;
+  readonly now?: () => number;
+};
+
 export function createSpans<Detail = unknown>(
   ambient: Ambient<string>,
   onEvent: (event: SpanEvent<Detail>) => void,
   onSpanClose?: (spanId: string, status: Exclude<SpanStatus, "running">) => void,
+  options?: CreateSpansOptions,
 ): SpanScope<Detail>;
 
 // From "@ai-patterns/spans/node":
@@ -172,9 +183,17 @@ export type AskEvent<I extends InteractionMap> =
       readonly cancelled: boolean;
     };
 
+export type CreateAskChannelOptions = {
+  readonly makeId?: (info: {
+    readonly spanId?: string;
+    readonly kind: string;
+  }) => string;
+};
+
 export function createAskChannel<I extends InteractionMap>(
   getSpanId: () => string | undefined,
   onEvent?: (event: AskEvent<I>) => void,
+  options?: CreateAskChannelOptions,
 ): AskChannel<I>;
 
 export function askSchema<const S extends object>(
@@ -203,4 +222,5 @@ export function askSchema<const S extends object>(
 
 - [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Complete runnable harness combining span trees with leaf global budgets (`withGlobalBudget`), `answerFatalAware()`, `failFastParallel()`, and cousin resource locks (`createRWLock()`).
 - [Mathematical Model & Architecture](/foundations/mathematical-model) — Formal two-plane model (Kleisli endomorphisms, Rose Trees, Interaction Trees, and polynomial functors).
+- [Durable Workflows — Durable Span Trees & Mid-Tool HITL](/patterns/durable-workflows#durable-span-trees-mid-tool-hitl) — Running `@ai-patterns/spans` inside Temporal's deterministic workflow sandbox with `syncAmbient`, path-derived `makeId` hooks, Temporal Queries/Signals, and multi-day mid-tool `askSchema()` resumption.
 - [`@ai-patterns/observer`](/packages/observer) — Minimal flat one-way `traced()` wrapper when you do not need hierarchical spans or bi-directional prompts.

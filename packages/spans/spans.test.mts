@@ -489,3 +489,61 @@ test("toRoseTree preserves orphans, self-cycles, and disconnected multi-node cyc
     /Cycle detected: self/,
   );
 });
+
+test("createSpans and createAskChannel support deterministic makeId and now hooks", async () => {
+  type I = { approve: { req: string; res: boolean } };
+  let tick = 1000;
+  let forest: SpanForest<string> = new Map();
+  const seenAsks: string[] = [];
+
+  const spans = createSpans<string>(
+    nodeAmbient(),
+    (ev) => {
+      forest = foldSpan(forest, ev);
+    },
+    undefined,
+    {
+      makeId: ({ kind, name, parentId, toolCallId }) =>
+        `${parentId ?? "root"}/${kind}:${toolCallId ?? name}`,
+      now: () => (tick += 10),
+    },
+  );
+
+  const asks = createAskChannel<I>(
+    () => spans.currentId(),
+    (ev) => {
+      if (ev.type === "ask_open") {
+        seenAsks.push(ev.askId);
+        queueMicrotask(() => asks.respond(ev.askId, true));
+      }
+    },
+    {
+      makeId: ({ spanId, kind }) => `${spanId ?? "root"}:${kind}`,
+    },
+  );
+
+  const wrappedAnswer = spans.answer(async (call) => {
+    const ok = await asks.ask("approve", call.name);
+    return { type: "tool_result", id: call.id, content: [textPart(String(ok))] };
+  });
+
+  const wrappedScope = spans.scope("lead", async function* () {
+    const res = await wrappedAnswer(callPart("call_7", "bash", { cmd: "ls" }));
+    yield res!;
+    yield { type: "end", reason: "stop" };
+  });
+
+  for await (const _ of wrappedScope({ messages: [user(textPart("go"))] })) {
+    // consume
+  }
+
+  const roots = toRoseTree(forest);
+  assert.equal(roots.length, 1);
+  assert.equal(roots[0]!.node.id, "root/scope:lead");
+  assert.equal(roots[0]!.node.startedAt, 1010);
+  assert.equal(roots[0]!.node.endedAt, 1040);
+  assert.equal(roots[0]!.children[0]!.node.id, "root/scope:lead/tool:call_7");
+  assert.equal(roots[0]!.children[0]!.node.startedAt, 1020);
+  assert.equal(roots[0]!.children[0]!.node.endedAt, 1030);
+  assert.deepEqual(seenAsks, ["root/scope:lead/tool:call_7:approve"]);
+});

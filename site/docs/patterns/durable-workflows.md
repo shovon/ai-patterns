@@ -240,6 +240,76 @@ const childModel = durableModel(claudeModel, childStep);
 
 See [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) for global budget circuit breakers, fatal-error rethrow, and resource locks across nested sub-agents.
 
+## Durable Span Trees & Mid-Tool HITL
+
+Because [`@ai-patterns/spans`](/packages/spans)'s root entry has zero Node-specific imports and `foldSpan()` is pure, you can run `createSpans()`, `toRoseTree()`, `createAskChannel()`, and `askSchema()` directly inside a deterministic workflow sandbox (such as Temporal's V8 isolate). That gives durable agents live queryable Rose Trees and multi-day **mid-tool** human-in-the-loop prompts—not just pre-tool approval gates—across nested parallel sub-agents.
+
+To make span trees replay-safe without `AsyncLocalStorage`, use three small building blocks:
+
+1. **`syncAmbient(fallback)`:** Pins each agent branch to its `scope` span without `node:async_hooks`, while letting each tool runner capture its exact `spanId` synchronously before its first `await`.
+2. **Path-derived `makeId` hooks (`makePathSpanId`, `makePathAskId`):** Pass `options.makeId` into `createSpans()` and `createAskChannel()` so every `spanId` and `askId` is derived from `${parentId}/${kind}:${toolCallId ?? name}`—staying identical even if `Promise.all` branches interleave differently on replay or reuse `call_0`.
+3. **Workflow-level `ask()` between activities:** Keep read-only I/O (`read_file`), shell execution (`bash`), and deployment calls (`planDeploy`, `applyDeploy`) inside durable activities/steps, while executing `asks.ask()` and `askSchema()` in workflow code between them.
+
+<<< ./durable-workflows.test.ts#durable-spans
+
+### Wiring Queries and Signals in Temporal (`workflows.ts`)
+
+Inside Temporal's `workflows.ts`, map `getTree()` to a Temporal Query, `respond()` to a Temporal Signal, and live sideband publishing to `!workflowInfo().unsafe.isReplaying`:
+
+```ts
+import {
+  defineQuery,
+  defineSignal,
+  proxyActivities,
+  setHandler,
+  workflowInfo,
+} from "@temporalio/workflow";
+import type * as activities from "./activities.ts";
+
+const act = proxyActivities<typeof activities>({
+  startToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 3 },
+});
+
+export const respondAskSignal = defineSignal<[askId: string, res: unknown]>("respondAsk");
+export const getTreeQuery = defineQuery("getTree");
+
+export async function codingAgentWorkflow(prompt: string) {
+  const signalHistory = new Map<string, unknown>();
+  const run = startDurableCodingWorkflow({
+    prompt,
+    // Inside Temporal, proxyActivities() already persists each activity return value.
+    step: async (_key, fn) => fn(),
+    activities: {
+      model: temporalModel,
+      readFile: act.readFile,
+      runBash: act.runBash,
+      planDeploy: act.planDeploy,
+      applyDeploy: act.applyDeploy,
+    },
+    signalHistory,
+    isReplaying: () => workflowInfo().unsafe.isReplaying,
+  });
+
+  setHandler(respondAskSignal, (askId, res) => {
+    signalHistory.set(askId, res);
+    run.respond(askId, res);
+  });
+  setHandler(getTreeQuery, () => run.getTree());
+
+  return run.done;
+}
+```
+
+### Durable Span Boundaries & Caveats
+
+| Boundary | Behavior & Rule |
+| --- | --- |
+| **No `AsyncLocalStorage` in sandboxes** | Do not import `nodeAmbient()` from `@ai-patterns/spans/node` inside Temporal's `workflows.ts`. Use `syncAmbient(scopeId)` + `makePathSpanId()` / `makePathAskId()`, and pass `spanId` explicitly to `asks.ask(..., spanId)`, `askSchema(..., spanId)`, and `spans.emit(..., spanId)`. |
+| **Workflow vs. Activity waits** | Activities are non-replayable worker RPCs and cannot sleep for days on a workflow signal. Split mid-tool HITL into `prepareActivity -> workflow asks.ask() -> applyActivity` (as in `deployTool` above). If an opaque external process inside one activity must wait asynchronously across restarts, use Temporal's Async Activity Completion (`Context.current().info.taskToken`). |
+| **Live sideband deduplication** | Gate external SSE, WebSocket, or Redis publishing on `!workflowInfo().unsafe.isReplaying` so replay rebuilds `SpanForest` silently without re-broadcasting old events. For live token deltas during `askModel`, publish from inside the activity with `parentSpanId` passed in the activity payload. |
+| **Cancellation & eviction safety** | Pass a workflow-scoped `AbortSignal` into `lead({ messages, signal })` so `answerForWorkflow()` rethrows cancellation/eviction errors via `signal.throwIfAborted()` instead of converting them into model-readable `toolFailure` results. |
+
 ### Cancellation, Idempotency & Binary Payloads
 
 | Concern | Recommended Practice |
@@ -253,5 +323,6 @@ See [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) for g
 - [Resumable Streams (`WorkflowChatTransport` / `x-workflow-run-id`)](/endpoints/vercel-ui/#resumable-streams-workflowchattransport-x-workflow-run-id) — Tier 2 browser-reconnect streaming using `encodeChunks()` and an indexed `ChunkBuffer`.
 - [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) — Inspecting and resuming unanswered tool calls across pauses.
 - [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) — Keeping sideband UI output, approvals, and persistence cleanly separated from `Provider`.
+- [`@ai-patterns/spans`](/packages/spans) — Standalone Rose Tree execution spans (`createSpans()`, `foldSpan()`, `toRoseTree()`) and bi-directional `AskChannel` (`createAskChannel()`, `askSchema()`).
 - [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Multi-level sub-agent span trees, typed `ask()` prompts, global leaf budgets, and cousin concurrency locks.
 - [Custom Agent Loop](/patterns/agent-loop) — Full source code of `loop()` and how to adapt it to custom execution rules.
