@@ -1,0 +1,968 @@
+// Runnable examples embedded in `site/docs/patterns/nested-agents.md`.
+// Verified by `cd site && npm test` and `cd site && npm run typecheck`.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  append,
+  isEnd,
+  isSchemaError,
+  parse,
+  text,
+  textPart,
+  toolFailure,
+  toolResult,
+  user,
+  type AnyMessage,
+  type End,
+  type Infer,
+  type Output,
+  type Part,
+  type Takes,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+import {
+  agentWith,
+  attachTurn,
+  parallel,
+  tool,
+  type Answer,
+  type Execute,
+  type Session,
+  type ToolContext,
+} from "@ai-patterns/agent-loop";
+import { calls, lastAsked, standIn, textIn, toldSince, type Model } from "./stand-ins.ts";
+
+// #region span-tree
+import { AsyncLocalStorage } from "node:async_hooks";
+
+export type SpanStatus = "running" | "done" | "error" | "cancelled";
+
+export type SpanEvent =
+  | { readonly kind: "chunk"; readonly chunk: Part | End }
+  | { readonly kind: "log"; readonly text: string };
+
+export type InteractionMap = Record<string, { req: unknown; res: unknown }>;
+
+export type PendingAsk<I extends InteractionMap> = {
+  [K in keyof I]: {
+    readonly kind: K;
+    readonly req: I[K]["req"];
+    readonly respond: (res: I[K]["res"]) => void;
+  };
+}[keyof I];
+
+export type SpanNode<I extends InteractionMap> = {
+  readonly id: string;
+  readonly parentId: string | undefined;
+  readonly kind: "provider" | "tool";
+  readonly name: string;
+  status: SpanStatus;
+  readonly events: SpanEvent[];
+  pendingAsk?: PendingAsk<I>;
+  error?: unknown;
+};
+
+export type ActiveSpan<I extends InteractionMap> = {
+  readonly id: string;
+  readonly emit: (event: SpanEvent) => void;
+  readonly ask: <K extends keyof I>(
+    kind: K,
+    req: I[K]["req"],
+    signal?: AbortSignal,
+  ) => Promise<I[K]["res"]>;
+};
+
+const abortedError = (signal?: AbortSignal): unknown =>
+  signal?.reason ?? new DOMException("Aborted", "AbortError");
+
+/**
+ * Ambient execution tree backed by `AsyncLocalStorage` and a flat `Map`
+ * linked via `parentId`. Wraps `Provider` and `Answer`/`Execute` seams
+ * without modifying `Request` or `Part` types.
+ */
+export function createSpanTree<I extends InteractionMap>(
+  onChange?: (node: SpanNode<I>) => void,
+) {
+  const als = new AsyncLocalStorage<ActiveSpan<I>>();
+  const nodes = new Map<string, SpanNode<I>>();
+  let seq = 0;
+
+  const open = (
+    kind: "provider" | "tool",
+    name: string,
+    id = `span-${++seq}`,
+  ) => {
+    const node: SpanNode<I> = {
+      id,
+      parentId: als.getStore()?.id,
+      kind,
+      name,
+      status: "running",
+      events: [],
+    };
+    nodes.set(id, node);
+    onChange?.(node);
+
+    let cancelAsk: ((err: unknown) => void) | undefined;
+
+    const handle: ActiveSpan<I> = {
+      id,
+      emit(event) {
+        node.events.push(event);
+        onChange?.(node);
+      },
+      ask<K extends keyof I>(
+        askKind: K,
+        req: I[K]["req"],
+        signal?: AbortSignal,
+      ): Promise<I[K]["res"]> {
+        return new Promise<I[K]["res"]>((resolve, reject) => {
+          const cleanup = () => {
+            node.pendingAsk = undefined;
+            cancelAsk = undefined;
+            signal?.removeEventListener("abort", onAbort);
+            onChange?.(node);
+          };
+          const onAbort = () => {
+            cleanup();
+            reject(abortedError(signal));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+          cancelAsk = (err) => {
+            cleanup();
+            reject(err);
+          };
+          node.pendingAsk = {
+            kind: askKind,
+            req,
+            respond(res: I[K]["res"]) {
+              cleanup();
+              resolve(res);
+            },
+          } as PendingAsk<I>;
+          onChange?.(node);
+        });
+      },
+    };
+
+    const end = (status: Exclude<SpanStatus, "running">, error?: unknown) => {
+      if (node.status !== "running") return;
+      node.status = status;
+      if (error !== undefined) node.error = error;
+      cancelAsk?.(error ?? new DOMException("Span ended", "AbortError"));
+      onChange?.(node);
+    };
+
+    return { node, handle, end };
+  };
+
+  /** Wraps a `Provider` so every chunk and nested call runs under its span. */
+  const provider = <R, Out extends Part>(
+    name: string,
+    inner: Takes<R, Out>,
+  ): Takes<R, Out> =>
+    async function* (request) {
+      const { handle, end } = open("provider", name);
+      // Wrap iterator creation, `.next()`, and `.return()` so `AsyncLocalStorage`
+      // stays bound across every lazy `AsyncGenerator` yield.
+      const iter = als.run(handle, () => inner(request)[Symbol.asyncIterator]());
+      try {
+        for (;;) {
+          const step = await als.run(handle, () => iter.next());
+          if (step.done) break;
+          handle.emit({ kind: "chunk", chunk: step.value });
+          yield step.value;
+        }
+        end("done");
+      } catch (err) {
+        end("error", err);
+        throw err;
+      } finally {
+        try {
+          await als.run(handle, () => iter.return?.());
+        } finally {
+          end("cancelled");
+        }
+      }
+    };
+
+  /** Wraps an `Answer` callback so each owned `ToolCall` opens a child span. */
+  const answer =
+    (inner: Answer): Answer =>
+    async (call, signal) => {
+      const { handle, end } = open("tool", call.name, call.id);
+      try {
+        const res = await als.run(handle, () => inner(call, signal));
+        if (res === undefined) {
+          nodes.delete(call.id);
+          return undefined;
+        }
+        end(res.error ? "error" : "done");
+        return res;
+      } catch (err) {
+        end("error", err);
+        throw err;
+      }
+    };
+
+  /** Wraps a batch dispatcher (`parallel` / `sequential`) for `agentWith()`. */
+  const dispatch =
+    (base: (a: Answer) => Execute = parallel) =>
+    (inner: Answer): Execute =>
+      base(answer(inner));
+
+  /** Counts ancestor spans of the active branch (or a specific span ID). */
+  const depth = (spanId: string | undefined = als.getStore()?.id): number => {
+    let count = 0;
+    let cur = spanId ? nodes.get(spanId) : undefined;
+    while (cur?.parentId) {
+      count++;
+      cur = nodes.get(cur.parentId);
+    }
+    return count;
+  };
+
+  /** Counts ancestor provider spans (useful for bounding agent recursion depth). */
+  const agentDepth = (spanId: string | undefined = als.getStore()?.id): number => {
+    let count = 0;
+    let cur = spanId ? nodes.get(spanId) : undefined;
+    while (cur) {
+      if (cur.kind === "provider") count++;
+      cur = cur.parentId ? nodes.get(cur.parentId) : undefined;
+    }
+    return count;
+  };
+
+  return {
+    provider,
+    answer,
+    dispatch,
+    depth,
+    agentDepth,
+    current: () => als.getStore(),
+    nodes: () => nodes as ReadonlyMap<string, SpanNode<I>>,
+    clear: () => nodes.clear(),
+  };
+}
+// #endregion span-tree
+
+// #region schema-ask
+export type SchemaInteraction = {
+  form: {
+    req: { readonly message: string; readonly schema: object };
+    res: unknown;
+  };
+};
+
+/**
+ * Schema-driven `ask()` helper for plugin/MCP tools and ACP `elicitation`:
+ * infers the reply type with `Infer<S>` and validates the user response via `parse()`.
+ */
+export async function askSchema<const S extends object>(
+  span: ActiveSpan<SchemaInteraction>,
+  schema: S,
+  message: string,
+  signal?: AbortSignal,
+): Promise<Infer<S>> {
+  const raw = await span.ask("form", { message, schema }, signal);
+  return parse(schema, raw);
+}
+// #endregion schema-ask
+
+// #region leaf-invariants
+export class BudgetExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BudgetExceededError";
+  }
+}
+
+export type GlobalBudget = {
+  calls: number;
+  outputTokens: number;
+  readonly maxCalls: number;
+  readonly maxOutputTokens: number;
+};
+
+/**
+ * Enforces a global call/token cap on the shared leaf `model` `Provider`.
+ * Every nested sub-agent sharing this leaf inherits the circuit breaker
+ * automatically, even if the child agent has no outer `capped()` wrapper.
+ */
+export const withGlobalBudget =
+  (budget: GlobalBudget) =>
+  <R, Out extends Part>(model: Takes<R, Out>): Takes<R, Out> =>
+    async function* (request) {
+      if (budget.calls >= budget.maxCalls) {
+        throw new BudgetExceededError(`maxCalls (${budget.maxCalls}) reached`);
+      }
+      if (budget.outputTokens >= budget.maxOutputTokens) {
+        throw new BudgetExceededError(
+          `maxOutputTokens (${budget.maxOutputTokens}) reached`,
+        );
+      }
+      budget.calls++;
+      for await (const chunk of model(request)) {
+        if (isEnd(chunk) && chunk.usage) {
+          budget.outputTokens += chunk.usage.output;
+        }
+        yield chunk;
+      }
+    };
+
+type AnyTool = {
+  spec: ToolSpec;
+  run: (input: never, context?: ToolContext) => Promise<Output>;
+};
+
+/**
+ * Like `answerWith()`, but rethrows fatal harness errors (`BudgetExceededError`,
+ * cancelled `AbortSignal`, or custom `isFatal` matches) instead of converting
+ * them into model-readable `toolFailure` results.
+ */
+export const answerFatalAware =
+  (
+    tools: readonly AnyTool[],
+    isFatal: (err: unknown) => boolean = (err) =>
+      err instanceof BudgetExceededError,
+  ): Answer =>
+  async (call, signal) => {
+    const found = tools.find((known) => known.spec.name === call.name);
+    if (!found) return undefined;
+    try {
+      const context: ToolContext = signal ? { call, signal } : { call };
+      return toolResult(
+        call,
+        await found.run(parse(found.spec.schema, call.input) as never, context),
+      );
+    } catch (error) {
+      if (isSchemaError(error) || isFatal(error)) throw error;
+      signal?.throwIfAborted();
+      return toolFailure(call, error);
+    }
+  };
+// #endregion leaf-invariants
+
+// #region rw-lock
+type Waiter = {
+  readonly mode: "read" | "write";
+  readonly grant: () => void;
+  readonly cancel: (err: unknown) => void;
+};
+
+/**
+ * Resource-level read/write lock for cousin concurrency across parallel
+ * sub-agents: concurrent readers run in parallel, while writers acquire
+ * exclusive access across siblings and cousins alike.
+ */
+export function createRWLock() {
+  let activeReaders = 0;
+  let writerActive = false;
+  const queue: Waiter[] = [];
+
+  const pump = () => {
+    while (queue.length > 0) {
+      const next = queue[0]!;
+      if (next.mode === "read") {
+        if (writerActive) return;
+        queue.shift();
+        activeReaders++;
+        next.grant();
+      } else {
+        if (writerActive || activeReaders > 0) return;
+        queue.shift();
+        writerActive = true;
+        next.grant();
+        return;
+      }
+    }
+  };
+
+  const acquire = (mode: "read" | "write", signal?: AbortSignal) =>
+    new Promise<() => void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortedError(signal));
+        return;
+      }
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        if (mode === "read") activeReaders--;
+        else writerActive = false;
+        pump();
+      };
+      const onAbort = () => {
+        const idx = queue.indexOf(waiter);
+        if (idx >= 0) queue.splice(idx, 1);
+        waiter.cancel(abortedError(signal));
+        pump();
+      };
+      const waiter: Waiter = {
+        mode,
+        grant: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(release);
+        },
+        cancel: (err) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      queue.push(waiter);
+      pump();
+    });
+
+  const withLock = async <T>(
+    mode: "read" | "write",
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const release = await acquire(mode, signal);
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+
+  return {
+    withRead: <T>(signal: AbortSignal | undefined, fn: () => Promise<T>) =>
+      withLock("read", signal, fn),
+    withWrite: <T>(signal: AbortSignal | undefined, fn: () => Promise<T>) =>
+      withLock("write", signal, fn),
+  };
+}
+// #endregion rw-lock
+
+// #region prompt-queue
+/**
+ * Serializes interactive prompts on a single-cursor CLI/TUI (`stdin`) while
+ * allowing non-interactive tools to continue running in parallel.
+ */
+export function createPromptQueue() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(runPrompt: () => Promise<T>): Promise<T> => {
+    const next = tail.then(runPrompt, runPrompt);
+    tail = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  };
+}
+// #endregion prompt-queue
+
+// ── Shared test helpers ─────────────────────────────────────────────────────
+
+const memorySession = (): Session => {
+  let live: readonly AnyMessage[] = [];
+  return {
+    messages: () => live,
+    set: (next) => {
+      live = next;
+    },
+    commitTurn: (reply, results) => {
+      live = attachTurn(live, reply, results);
+    },
+  };
+};
+
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+// #region wiring
+async function runNestedAgents() {
+  type AppInteractions = {
+    approve: { req: { readonly note: string }; readonly res: boolean };
+  };
+
+  const pendingApprovals = new Map<string, PendingAsk<AppInteractions>>();
+  const tree = createSpanTree<AppInteractions>((node) => {
+    if (node.pendingAsk) pendingApprovals.set(node.id, node.pendingAsk);
+    else pendingApprovals.delete(node.id);
+  });
+
+  const workspaceLock = createRWLock();
+  const budget: GlobalBudget = {
+    calls: 0,
+    outputTokens: 0,
+    maxCalls: 20,
+    maxOutputTokens: 1000,
+  };
+
+  // Track write exclusivity across parallel cousin sub-agents.
+  let concurrentWrites = 0;
+  let maxConcurrentWrites = 0;
+  const notes: string[] = [];
+
+  const editNote = tool(
+    {
+      name: "edit_note",
+      description: "Append a line to the shared notebook (requires approval).",
+      schema: {
+        type: "object",
+        properties: { line: { type: "string" } },
+        required: ["line"],
+      },
+    },
+    async ({ line }, { signal }) => {
+      const span = tree.current();
+      // Rule: ask for approval BEFORE acquiring the write lock so waiting on a
+      // human never blocks sibling or cousin mutations.
+      const ok = span
+        ? await span.ask("approve", { note: line }, signal)
+        : true;
+      if (!ok) return [textPart(`denied: ${line}`)];
+
+      return workspaceLock.withWrite(signal, async () => {
+        concurrentWrites++;
+        maxConcurrentWrites = Math.max(maxConcurrentWrites, concurrentWrites);
+        span?.emit({ kind: "log", text: `writing ${line}` });
+        await delay(15);
+        notes.push(line);
+        concurrentWrites--;
+        return [textPart(`saved: ${line}`)];
+      });
+    },
+  );
+
+  // Child worker model calls `edit_note`, then confirms the result.
+  const workerBase: Model = standIn((messages) => {
+    const [result] = toldSince(messages);
+    const task = lastAsked(messages);
+    return result === undefined
+      ? [calls(`edit-${task}`, "edit_note", { line: task })]
+      : [textPart(`worker done: ${result}`)];
+  });
+
+  const workerModel = tree.provider(
+    "worker-chat",
+    withGlobalBudget(budget)(workerBase),
+  );
+
+  // Each concurrent sub-agent run gets its own fresh `Session` (`loopWith` rejects
+  // overlapping runs on a shared `Session` instance).
+  const spawnWorker = () =>
+    tree.provider(
+      "worker",
+      agentWith(
+        workerModel,
+        [editNote],
+        memorySession(),
+        tree.dispatch(parallel),
+      ),
+    );
+
+  const delegate = tool(
+    {
+      name: "delegate",
+      description: "Delegate a note edit to a sub-agent.",
+      schema: {
+        type: "object",
+        properties: { task: { type: "string" } },
+        required: ["task"],
+      },
+    },
+    async ({ task }, { signal }) => {
+      if (tree.agentDepth() >= 3) {
+        throw new Error("maxDepth reached");
+      }
+      const reply = await text(
+        spawnWorker()({ messages: [user(textPart(task))], signal }),
+      );
+      return [textPart(reply)];
+    },
+  );
+
+  // Lead spawns two parallel workers via `Promise.all`.
+  const leadBase: Model = standIn((messages) => {
+    const results = toldSince(messages);
+    return results.length === 0
+      ? [
+          calls("del-alpha", "delegate", { task: "alpha" }),
+          calls("del-beta", "delegate", { task: "beta" }),
+        ]
+      : [textPart(results.join(" | "))];
+  });
+
+  const leadModel = tree.provider(
+    "lead-chat",
+    withGlobalBudget(budget)(leadBase),
+  );
+
+  const lead = tree.provider(
+    "lead",
+    agentWith(
+      leadModel,
+      [delegate],
+      memorySession(),
+      tree.dispatch(parallel),
+    ),
+  );
+
+  // Run `lead` while answering the two parallel depth-2 approvals out of order.
+  const runPromise = (async () => {
+    let history: readonly AnyMessage[] = [user(textPart("Save alpha and beta"))];
+    for await (const chunk of lead({ messages: history })) {
+      history = append(history, chunk);
+    }
+    return history;
+  })();
+
+  // Wait until both parallel cousins park on `pendingAsk`.
+  while (pendingApprovals.size < 2) await delay(5);
+
+  // Answer beta first, then alpha (independent parallel branches).
+  pendingApprovals.get("edit-beta")!.respond(true);
+  pendingApprovals.get("edit-alpha")!.respond(true);
+
+  const history = await runPromise;
+  return { history, tree, budget, maxConcurrentWrites, notes };
+}
+// #endregion wiring
+
+test("nested parallel sub-agents preserve pure Provider stream, SpanTree topology, out-of-order ask(), and cousin write lock", async () => {
+  const { history, tree, budget, maxConcurrentWrites, notes } =
+    await runNestedAgents();
+
+  // 1. Lead's stream stays pure canonical `Part | End` (only lead's turns).
+  assert.deepEqual(
+    history.map((m) => m.from),
+    ["user", "model", "tool", "model"],
+  );
+  const last = history.at(-1)!;
+  assert.equal(last.from, "model");
+  assert.equal(
+    textIn(last.content),
+    "worker done: saved: alpha | worker done: saved: beta",
+  );
+
+  // 2. Write lock prevented cousin overlap across the two parallel workers.
+  assert.equal(maxConcurrentWrites, 1);
+  assert.deepEqual(notes.toSorted(), ["alpha", "beta"]);
+
+  // 3. Full parent -> child tree recorded without any observer params on tools.
+  const all = [...tree.nodes().values()];
+  const leadSpan = all.find((n) => n.name === "lead")!;
+  const delAlpha = tree.nodes().get("del-alpha")!;
+  const editAlpha = tree.nodes().get("edit-alpha")!;
+  const workerAlpha = tree.nodes().get(editAlpha.parentId!)!;
+
+  assert.equal(leadSpan.parentId, undefined);
+  assert.equal(delAlpha.parentId, leadSpan.id);
+  assert.equal(workerAlpha.name, "worker");
+  assert.equal(workerAlpha.parentId, delAlpha.id);
+  assert.equal(editAlpha.parentId, workerAlpha.id);
+  assert.equal(editAlpha.status, "done");
+  assert.equal(budget.calls, 6); // 2 lead turns + 2 turns per worker
+});
+
+test("aborting root AbortController unwinds parked nested ask() without leaks", async () => {
+  type Interactions = { approve: { req: string; res: boolean } };
+  let parkedNodeId: string | undefined;
+  const tree = createSpanTree<Interactions>((node) => {
+    if (node.pendingAsk) parkedNodeId = node.id;
+  });
+
+  const slowTool = tool(
+    {
+      name: "dangerous",
+      description: "Waits for approval.",
+      schema: { type: "object", properties: {} },
+    },
+    async (_input, { signal }) => {
+      const ok = await tree.current()!.ask("approve", "rm -rf /tmp/demo", signal);
+      return [textPart(ok ? "ok" : "denied")];
+    },
+  );
+
+  const childModel = standIn((messages) =>
+    toldSince(messages).length === 0
+      ? [calls("c-danger", "dangerous", {})]
+      : [textPart("done")],
+  );
+  const child = tree.provider(
+    "child",
+    agentWith(childModel, [slowTool], memorySession(), tree.dispatch(parallel)),
+  );
+  const delegate = tool(
+    {
+      name: "delegate",
+      description: "Run child.",
+      schema: { type: "object", properties: {} },
+    },
+    async (_input, { signal }) => [
+      textPart(await text(child({ messages: [user(textPart("go"))], signal }))),
+    ],
+  );
+  const parentModel = standIn((messages) =>
+    toldSince(messages).length === 0
+      ? [calls("c-del", "delegate", {})]
+      : [textPart("done")],
+  );
+  const parent = tree.provider(
+    "parent",
+    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(parallel)),
+  );
+
+  const ac = new AbortController();
+  const running = text(
+    parent({ messages: [user(textPart("start"))], signal: ac.signal }),
+  );
+
+  while (!parkedNodeId) await delay(5);
+  assert.equal(parkedNodeId, "c-danger");
+  assert.ok(tree.nodes().get("c-danger")?.pendingAsk);
+
+  ac.abort(new DOMException("User cancelled", "AbortError"));
+  await assert.rejects(running, /User cancelled|Aborted/);
+
+  // Parked ask cleared and spans marked error/cancelled.
+  assert.equal(tree.nodes().get("c-danger")?.pendingAsk, undefined);
+  assert.notEqual(tree.nodes().get("c-danger")?.status, "running");
+  assert.notEqual(tree.nodes().get("parent")?.status, "running");
+});
+
+test("global leaf budget + answerFatalAware halts entire tree instead of swallowing into toolFailure", async () => {
+  const budget: GlobalBudget = {
+    calls: 0,
+    outputTokens: 0,
+    maxCalls: 2, // lead turn 1 + child turn 1 = 2; child turn 2 blows budget
+    maxOutputTokens: 1000,
+  };
+
+  const leafModel = withGlobalBudget(budget)(
+    standIn((messages) => {
+      const [res] = toldSince(messages);
+      return res === undefined
+        ? [calls("noop-1", "noop", {})]
+        : [textPart(`child finished: ${res}`)];
+    }),
+  );
+
+  const noop = tool(
+    { name: "noop", description: "No-op.", schema: { type: "object", properties: {} } },
+    async () => [textPart("ok")],
+  );
+
+  // Child uses bare `agentWith` with no `capped()` wrapper, yet inherits `budget` via `leafModel`.
+  const child = agentWith(leafModel, [noop], memorySession(), () =>
+    parallel(answerFatalAware([noop])),
+  );
+
+  const delegate = tool(
+    {
+      name: "delegate",
+      description: "Run child.",
+      schema: { type: "object", properties: {} },
+    },
+    async (_input, { signal }) => [
+      textPart(await text(child({ messages: [user(textPart("go"))], signal }))),
+    ],
+  );
+
+  const leadModel = withGlobalBudget(budget)(
+    standIn((messages) =>
+      toldSince(messages).length === 0
+        ? [calls("del-1", "delegate", {})]
+        : [textPart("parent should never reach turn 2")],
+    ),
+  );
+
+  // Parent uses `answerFatalAware` directly via `loopWith`-style dispatch (`parallel(answerFatalAware(...))`).
+  const lead = agentWith(
+    leadModel,
+    [delegate],
+    memorySession(),
+    () => parallel(answerFatalAware([delegate])),
+  );
+
+  await assert.rejects(
+    text(lead({ messages: [user(textPart("start"))] })),
+    BudgetExceededError,
+  );
+  assert.equal(budget.calls, 2);
+});
+
+test("askSchema infers typed reply and validates user input with parse()", async () => {
+  const tree = createSpanTree<SchemaInteraction>((node) => {
+    if (node.pendingAsk?.kind === "form") {
+      queueMicrotask(() =>
+        node.pendingAsk?.respond({ env: "staging", dryRun: true }),
+      );
+    }
+  });
+
+  const deploy = tool(
+    {
+      name: "deploy",
+      description: "Deploy after confirming parameters.",
+      schema: { type: "object", properties: {} },
+    },
+    async (_input, { signal }) => {
+      const form = await askSchema(
+        tree.current()!,
+        {
+          type: "object",
+          properties: {
+            env: { enum: ["staging", "prod"] },
+            dryRun: { type: "boolean" },
+          },
+          required: ["env", "dryRun"],
+        },
+        "Confirm deployment parameters",
+        signal,
+      );
+      // Compile-time check: `form.env` is `"staging" | "prod"`, `form.dryRun` is `boolean`.
+      const env: "staging" | "prod" = form.env;
+      const dryRun: boolean = form.dryRun;
+      return [textPart(`deployed:${env}:${dryRun}`)];
+    },
+  );
+
+  const model = standIn((messages) => {
+    const [res] = toldSince(messages);
+    return res === undefined
+      ? [calls("dep-1", "deploy", {})]
+      : [textPart(res)];
+  });
+
+  const agent = tree.provider(
+    "deployer",
+    agentWith(model, [deploy], memorySession(), tree.dispatch(parallel)),
+  );
+
+  assert.equal(
+    await text(agent({ messages: [user(textPart("ship it"))] })),
+    "deployed:staging:true",
+  );
+});
+
+test("RWLock allows parallel readers, serializes writers, and aborts queued waiters cleanly", async () => {
+  const lock = createRWLock();
+  let activeReads = 0;
+  let maxReads = 0;
+
+  // Parallel readers run concurrently.
+  await Promise.all([
+    lock.withRead(undefined, async () => {
+      activeReads++;
+      maxReads = Math.max(maxReads, activeReads);
+      await delay(20);
+      activeReads--;
+    }),
+    lock.withRead(undefined, async () => {
+      activeReads++;
+      maxReads = Math.max(maxReads, activeReads);
+      await delay(20);
+      activeReads--;
+    }),
+  ]);
+  assert.equal(maxReads, 2);
+
+  // Aborting a queued writer cancels it without blocking subsequent writers.
+  const order: string[] = [];
+  const ac = new AbortController();
+  const first = lock.withWrite(undefined, async () => {
+    order.push("w1:start");
+    await delay(25);
+    order.push("w1:end");
+  });
+  const cancelled = lock.withWrite(ac.signal, async () => {
+    order.push("w2:should-not-run");
+  });
+  const third = lock.withWrite(undefined, async () => {
+    order.push("w3");
+  });
+
+  ac.abort(new DOMException("cancelled waiter", "AbortError"));
+  await assert.rejects(cancelled, /cancelled waiter/);
+  await Promise.all([first, third]);
+  assert.deepEqual(order, ["w1:start", "w1:end", "w3"]);
+});
+
+test("createPromptQueue serializes concurrent CLI/TUI prompts in FIFO order", async () => {
+  const enqueue = createPromptQueue();
+  const events: string[] = [];
+
+  const p1 = enqueue(async () => {
+    events.push("ask1:open");
+    await delay(20);
+    events.push("ask1:close");
+    return "first";
+  });
+  const p2 = enqueue(async () => {
+    events.push("ask2:open");
+    await delay(5);
+    events.push("ask2:close");
+    return "second";
+  });
+
+  assert.deepEqual(await Promise.all([p1, p2]), ["first", "second"]);
+  assert.deepEqual(events, [
+    "ask1:open",
+    "ask1:close",
+    "ask2:open",
+    "ask2:close",
+  ]);
+});
+
+test("agentDepth bounds recursive delegation and unowned tool calls clean up spans", async () => {
+  const tree = createSpanTree<Record<string, never>>();
+  let seenMaxDepth = 0;
+
+  // Recursive self-delegating agent bounded by `tree.agentDepth() >= 2`.
+  // Each recursive call gets a fresh `Session` so nested runs never collide.
+  let spawnRecursive!: () => Model;
+  const recurse = tool(
+    {
+      name: "recurse",
+      description: "Delegate to self.",
+      schema: { type: "object", properties: {} },
+    },
+    async (_input, { signal }) => {
+      seenMaxDepth = Math.max(seenMaxDepth, tree.agentDepth());
+      if (tree.agentDepth() >= 2) {
+        return [textPart("depth-limit-hit")];
+      }
+      return [
+        textPart(
+          await text(
+            spawnRecursive()({ messages: [user(textPart("deeper"))], signal }),
+          ),
+        ),
+      ];
+    },
+  );
+
+  const model = standIn((messages) => {
+    const [res] = toldSince(messages);
+    return res === undefined
+      ? [calls(`rec-${tree.agentDepth()}`, "recurse", {})]
+      : [textPart(`got:${res}`)];
+  });
+
+  spawnRecursive = () =>
+    tree.provider(
+      "recursive",
+      agentWith(model, [recurse], memorySession(), tree.dispatch(parallel)),
+    );
+
+  const out = await text(spawnRecursive()({ messages: [user(textPart("go"))] }));
+  assert.equal(out, "got:got:depth-limit-hit");
+  assert.equal(seenMaxDepth, 2);
+
+  // Unowned tool calls return `undefined` and do not leave dangling tool spans.
+  const unownedAnswer = tree.answer(async () => undefined);
+  const res = await unownedAnswer(calls("unowned-1", "external_tool", {}));
+  assert.equal(res, undefined);
+  assert.equal(tree.nodes().has("unowned-1"), false);
+});
