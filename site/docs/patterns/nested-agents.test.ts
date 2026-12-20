@@ -37,6 +37,7 @@ import { calls, lastAsked, standIn, textIn, toldSince, type Model } from "./stan
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export type SpanStatus = "running" | "done" | "error" | "cancelled";
+export type SpanKind = "scope" | "provider" | "tool";
 
 export type SpanEvent =
   | { readonly kind: "chunk"; readonly chunk: Part | End }
@@ -55,8 +56,10 @@ export type PendingAsk<I extends InteractionMap> = {
 export type SpanNode<I extends InteractionMap> = {
   readonly id: string;
   readonly parentId: string | undefined;
-  readonly kind: "provider" | "tool";
+  readonly kind: SpanKind;
   readonly name: string;
+  readonly toolCallId?: string;
+  readonly input?: unknown;
   status: SpanStatus;
   readonly events: SpanEvent[];
   pendingAsk?: PendingAsk<I>;
@@ -89,15 +92,18 @@ export function createSpanTree<I extends InteractionMap>(
   let seq = 0;
 
   const open = (
-    kind: "provider" | "tool",
+    kind: SpanKind,
     name: string,
-    id = `span-${++seq}`,
+    meta?: { toolCallId?: string; input?: unknown },
   ) => {
+    const id = `span-${++seq}`;
     const node: SpanNode<I> = {
       id,
       parentId: als.getStore()?.id,
       kind,
       name,
+      ...(meta?.toolCallId !== undefined && { toolCallId: meta.toolCallId }),
+      ...(meta?.input !== undefined && { input: meta.input }),
       status: "running",
       events: [],
     };
@@ -161,13 +167,14 @@ export function createSpanTree<I extends InteractionMap>(
     return { node, handle, end };
   };
 
-  /** Wraps a `Provider` so every chunk and nested call runs under its span. */
-  const provider = <R, Out extends Part>(
+  const wrapStream = <R, Out extends Part>(
+    kind: "scope" | "provider",
     name: string,
     inner: Takes<R, Out>,
+    recordChunks: boolean,
   ): Takes<R, Out> =>
     async function* (request) {
-      const { handle, end } = open("provider", name);
+      const { handle, end } = open(kind, name);
       // Wrap iterator creation, `.next()`, and `.return()` so `AsyncLocalStorage`
       // stays bound across every lazy `AsyncGenerator` yield.
       const iter = als.run(handle, () => inner(request)[Symbol.asyncIterator]());
@@ -175,7 +182,7 @@ export function createSpanTree<I extends InteractionMap>(
         for (;;) {
           const step = await als.run(handle, () => iter.next());
           if (step.done) break;
-          handle.emit({ kind: "chunk", chunk: step.value });
+          if (recordChunks) handle.emit({ kind: "chunk", chunk: step.value });
           yield step.value;
         }
         end("done");
@@ -191,26 +198,41 @@ export function createSpanTree<I extends InteractionMap>(
       }
     };
 
-  /** Wraps an `Answer` callback so each owned `ToolCall` opens a child span. */
+  /** Wraps a composite agent `Provider` for grouping/lifecycle without duplicating child chunks. */
+  const scope = <R, Out extends Part>(
+    name: string,
+    inner: Takes<R, Out>,
+  ): Takes<R, Out> => wrapStream("scope", name, inner, false);
+
+  /** Wraps a leaf model `Provider` so every streamed chunk and nested call runs under its span. */
+  const provider = <R, Out extends Part>(
+    name: string,
+    inner: Takes<R, Out>,
+  ): Takes<R, Out> => wrapStream("provider", name, inner, true);
+
+  /** Wraps an `Answer` callback so each owned `ToolCall` opens a uniquely keyed child span. */
   const answer =
     (inner: Answer): Answer =>
     async (call, signal) => {
-      const { handle, end } = open("tool", call.name, call.id);
+      const { node, handle, end } = open("tool", call.name, {
+        toolCallId: call.id,
+        input: call.input,
+      });
       try {
         const res = await als.run(handle, () => inner(call, signal));
         if (res === undefined) {
-          nodes.delete(call.id);
+          nodes.delete(node.id);
           return undefined;
         }
         end(res.error ? "error" : "done");
         return res;
       } catch (err) {
-        end("error", err);
+        end(signal?.aborted ? "cancelled" : "error", err);
         throw err;
       }
     };
 
-  /** Wraps a batch dispatcher (`parallel` / `sequential`) for `agentWith()`. */
+  /** Wraps a batch dispatcher (`parallel` / `sequential` / `failFastParallel`) for `agentWith()`. */
   const dispatch =
     (base: (a: Answer) => Execute = parallel) =>
     (inner: Answer): Execute =>
@@ -227,18 +249,21 @@ export function createSpanTree<I extends InteractionMap>(
     return count;
   };
 
-  /** Counts ancestor provider spans (useful for bounding agent recursion depth). */
+  /** Counts enclosing agent scopes (or providers when scopes are not used) for recursion bounds. */
   const agentDepth = (spanId: string | undefined = als.getStore()?.id): number => {
-    let count = 0;
+    let scopes = 0;
+    let providers = 0;
     let cur = spanId ? nodes.get(spanId) : undefined;
     while (cur) {
-      if (cur.kind === "provider") count++;
+      if (cur.kind === "scope") scopes++;
+      else if (cur.kind === "provider") providers++;
       cur = cur.parentId ? nodes.get(cur.parentId) : undefined;
     }
-    return count;
+    return scopes > 0 ? scopes : providers;
   };
 
   return {
+    scope,
     provider,
     answer,
     dispatch,
@@ -344,6 +369,33 @@ export const answerFatalAware =
       if (isSchemaError(error) || isFatal(error)) throw error;
       signal?.throwIfAborted();
       return toolFailure(call, error);
+    }
+  };
+
+/**
+ * Structured-concurrency parallel dispatcher: if any call in a batch throws a
+ * fatal error (such as `BudgetExceededError`), aborts all sibling calls via a
+ * per-batch `AbortController` and awaits their teardown before rethrowing.
+ */
+export const failFastParallel =
+  (answer: Answer): Execute =>
+  async function* (calls, signal) {
+    const batchAc = new AbortController();
+    const combined = signal
+      ? AbortSignal.any([signal, batchAc.signal])
+      : batchAc.signal;
+    const promises = calls.map((call) =>
+      Promise.resolve().then(() => answer(call, combined)),
+    );
+    try {
+      const results = await Promise.all(promises);
+      for (const res of results) {
+        if (res !== undefined) yield res;
+      }
+    } catch (err) {
+      batchAc.abort(err);
+      await Promise.allSettled(promises);
+      throw err;
     }
   };
 // #endregion leaf-invariants
@@ -486,8 +538,9 @@ async function runNestedAgents() {
 
   const pendingApprovals = new Map<string, PendingAsk<AppInteractions>>();
   const tree = createSpanTree<AppInteractions>((node) => {
-    if (node.pendingAsk) pendingApprovals.set(node.id, node.pendingAsk);
-    else pendingApprovals.delete(node.id);
+    const key = node.toolCallId ?? node.id;
+    if (node.pendingAsk) pendingApprovals.set(key, node.pendingAsk);
+    else pendingApprovals.delete(key);
   });
 
   const workspaceLock = createRWLock();
@@ -549,15 +602,16 @@ async function runNestedAgents() {
   );
 
   // Each concurrent sub-agent run gets its own fresh `Session` (`loopWith` rejects
-  // overlapping runs on a shared `Session` instance).
+  // overlapping runs on a shared `Session` instance). Composite agents use `scope()`
+  // so chunks are recorded once on leaf `provider()` spans without duplicating upward.
   const spawnWorker = () =>
-    tree.provider(
+    tree.scope(
       "worker",
       agentWith(
         workerModel,
         [editNote],
         memorySession(),
-        tree.dispatch(parallel),
+        tree.dispatch(failFastParallel),
       ),
     );
 
@@ -598,13 +652,13 @@ async function runNestedAgents() {
     withGlobalBudget(budget)(leadBase),
   );
 
-  const lead = tree.provider(
+  const lead = tree.scope(
     "lead",
     agentWith(
       leadModel,
       [delegate],
       memorySession(),
-      tree.dispatch(parallel),
+      tree.dispatch(failFastParallel),
     ),
   );
 
@@ -652,11 +706,13 @@ test("nested parallel sub-agents preserve pure Provider stream, SpanTree topolog
   // 3. Full parent -> child tree recorded without any observer params on tools.
   const all = [...tree.nodes().values()];
   const leadSpan = all.find((n) => n.name === "lead")!;
-  const delAlpha = tree.nodes().get("del-alpha")!;
-  const editAlpha = tree.nodes().get("edit-alpha")!;
+  const delAlpha = all.find((n) => n.toolCallId === "del-alpha")!;
+  const editAlpha = all.find((n) => n.toolCallId === "edit-alpha")!;
   const workerAlpha = tree.nodes().get(editAlpha.parentId!)!;
 
   assert.equal(leadSpan.parentId, undefined);
+  assert.equal(leadSpan.kind, "scope");
+  assert.equal(leadSpan.events.length, 0); // scope spans do not echo leaf chat chunks
   assert.equal(delAlpha.parentId, leadSpan.id);
   assert.equal(workerAlpha.name, "worker");
   assert.equal(workerAlpha.parentId, delAlpha.id);
@@ -689,9 +745,9 @@ test("aborting root AbortController unwinds parked nested ask() without leaks", 
       ? [calls("c-danger", "dangerous", {})]
       : [textPart("done")],
   );
-  const child = tree.provider(
+  const child = tree.scope(
     "child",
-    agentWith(childModel, [slowTool], memorySession(), tree.dispatch(parallel)),
+    agentWith(childModel, [slowTool], memorySession(), tree.dispatch(failFastParallel)),
   );
   const delegate = tool(
     {
@@ -708,9 +764,9 @@ test("aborting root AbortController unwinds parked nested ask() without leaks", 
       ? [calls("c-del", "delegate", {})]
       : [textPart("done")],
   );
-  const parent = tree.provider(
+  const parent = tree.scope(
     "parent",
-    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(parallel)),
+    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(failFastParallel)),
   );
 
   const ac = new AbortController();
@@ -719,16 +775,18 @@ test("aborting root AbortController unwinds parked nested ask() without leaks", 
   );
 
   while (!parkedNodeId) await delay(5);
-  assert.equal(parkedNodeId, "c-danger");
-  assert.ok(tree.nodes().get("c-danger")?.pendingAsk);
+  const dangerNode = tree.nodes().get(parkedNodeId)!;
+  assert.equal(dangerNode.toolCallId, "c-danger");
+  assert.ok(dangerNode.pendingAsk);
 
   ac.abort(new DOMException("User cancelled", "AbortError"));
   await assert.rejects(running, /User cancelled|Aborted/);
 
   // Parked ask cleared and spans marked error/cancelled.
-  assert.equal(tree.nodes().get("c-danger")?.pendingAsk, undefined);
-  assert.notEqual(tree.nodes().get("c-danger")?.status, "running");
-  assert.notEqual(tree.nodes().get("parent")?.status, "running");
+  assert.equal(dangerNode.pendingAsk, undefined);
+  assert.notEqual(dangerNode.status, "running");
+  const parentNode = [...tree.nodes().values()].find((n) => n.name === "parent")!;
+  assert.notEqual(parentNode.status, "running");
 });
 
 test("global leaf budget + answerFatalAware halts entire tree instead of swallowing into toolFailure", async () => {
@@ -964,5 +1022,131 @@ test("agentDepth bounds recursive delegation and unowned tool calls clean up spa
   const unownedAnswer = tree.answer(async () => undefined);
   const res = await unownedAnswer(calls("unowned-1", "external_tool", {}));
   assert.equal(res, undefined);
-  assert.equal(tree.nodes().has("unowned-1"), false);
+  assert.equal(
+    [...tree.nodes().values()].some((n) => n.toolCallId === "unowned-1"),
+    false,
+  );
+});
+
+test("duplicate call_0 toolCallIds across nested levels get distinct spanIds without cycles", async () => {
+  const tree = createSpanTree<Record<string, never>>();
+  const leafTool = tool(
+    { name: "leaf", description: "Leaf.", schema: { type: "object", properties: {} } },
+    async () => [textPart("leaf-ok")],
+  );
+  const childModel = standIn((messages) =>
+    toldSince(messages).length === 0
+      ? [calls("call_0", "leaf", {})]
+      : [textPart(toldSince(messages)[0]!)],
+  );
+  const spawnChild = () =>
+    tree.scope(
+      "child",
+      agentWith(childModel, [leafTool], memorySession(), tree.dispatch(failFastParallel)),
+    );
+  const delegate = tool(
+    { name: "delegate", description: "Delegate.", schema: { type: "object", properties: {} } },
+    async (_input, { signal }) => [
+      textPart(await text(spawnChild()({ messages: [user(textPart("go"))], signal }))),
+    ],
+  );
+  const parentModel = standIn((messages) =>
+    toldSince(messages).length === 0
+      ? [calls("call_0", "delegate", {})]
+      : [textPart(`done:${toldSince(messages)[0]}`)],
+  );
+  const parent = tree.scope(
+    "parent",
+    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(failFastParallel)),
+  );
+
+  assert.equal(await text(parent({ messages: [user(textPart("start"))] })), "done:leaf-ok");
+  const call0Nodes = [...tree.nodes().values()].filter((n) => n.toolCallId === "call_0");
+  assert.equal(call0Nodes.length, 2);
+  assert.notEqual(call0Nodes[0]!.id, call0Nodes[1]!.id);
+  const leafNode = call0Nodes.find((n) => n.name === "leaf")!;
+  assert.equal(tree.depth(leafNode.id), 3); // parent -> delegate -> child -> leaf
+});
+
+test("failFastParallel aborts sibling branches when one branch hits global BudgetExceededError", async () => {
+  const tree = createSpanTree<Record<string, never>>();
+  const budget: GlobalBudget = {
+    calls: 0,
+    outputTokens: 0,
+    maxCalls: 2, // lead turn 1 + branch A turn 1 = 2; branch B turn 1 blows budget
+    maxOutputTokens: 1000,
+  };
+
+  let siblingAborted = false;
+  const slowTool = tool(
+    { name: "slow", description: "Waits until aborted.", schema: { type: "object", properties: {} } },
+    async (_input, { signal }) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          siblingAborted = true;
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const timer = setTimeout(() => resolve([textPart("should-not-finish")]), 5000);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            siblingAborted = true;
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      }),
+  );
+
+  const workerModel = withGlobalBudget(budget)(
+    standIn((messages) =>
+      toldSince(messages).length === 0
+        ? [calls("c-slow", "slow", {})]
+        : [textPart("done")],
+    ),
+  );
+  const spawnWorker = () =>
+    tree.scope(
+      "worker",
+      agentWith(workerModel, [slowTool], memorySession(), () =>
+        failFastParallel(tree.answer(answerFatalAware([slowTool]))),
+      ),
+    );
+
+  const delegate = tool(
+    {
+      name: "delegate",
+      description: "Run worker.",
+      schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    },
+    async ({ id }, { signal }) => [
+      textPart(await text(spawnWorker()({ messages: [user(textPart(id))], signal }))),
+    ],
+  );
+
+  const leadModel = withGlobalBudget(budget)(
+    standIn(() => [
+      calls("d1", "delegate", { id: "a" }),
+      calls("d2", "delegate", { id: "b" }),
+    ]),
+  );
+
+  const lead = tree.scope(
+    "lead",
+    agentWith(leadModel, [delegate], memorySession(), () =>
+      failFastParallel(tree.answer(answerFatalAware([delegate]))),
+    ),
+  );
+
+  await assert.rejects(
+    text(lead({ messages: [user(textPart("go"))] })),
+    BudgetExceededError,
+  );
+  assert.equal(siblingAborted, true);
+  assert.deepEqual(
+    [...tree.nodes().values()].filter((n) => n.status === "running"),
+    [],
+  );
 });
