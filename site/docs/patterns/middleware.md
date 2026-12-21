@@ -68,6 +68,30 @@ Because an agent returns an async iterable stream, an outer wrapper can stop con
 - **Turn limits:** Enforce a maximum turn count with the same wrapper by incrementing a counter on each `isEnd(chunk)` instead of summing `chunk.usage?.output`.
 - For read-only stream observation, use [`traced()`](/patterns/tracing). To surface nested sub-agent activity inside a parent stream, see [Observing Sub-Agents](/patterns/observing-sub-agents).
 
+## Coordinating Two Seams: Resource Meter (`createMeter`)
+
+A factory can return paired wrappers for both the inner `Provider` seam and the `Tool<S>` seam so the two seams coordinate through closure state—requiring zero changes to `agentLoop()` or a manual `for` loop. A **Resource Meter** uses `counting(provider)` to fold each turn's `End.usage` into cumulative stats and `wrap(tool)` to append a factual status line onto every tool result (the in-band self-management feedback loop used in Freehand-style harnesses).
+
+Copy and adapt `createMeter()` directly in application code rather than expecting a library package: token pricing tables, cache multipliers, multi-model fallbacks, and budget formatting are application-specific.
+
+<<< ./around-an-agent.test.ts#meter
+
+### Normalized `Usage` Math & Prompt-Cache Stability
+
+- **Inclusive `Usage.input` math:** Every `@ai-patterns/provider-*` adapter normalizes `Usage.input` to *total* input tokens, already including `cacheRead` and `cacheWrite`. Compute uncached fresh input tokens as `Math.max(0, input - cacheRead - cacheWrite)` so cached tokens are never double-counted. (`Usage.output` is similarly inclusive of `reasoning` tokens—see [Files, Sources & Usage](/guide/files-sources-usage).)
+- **Why tool results instead of `system`:** Writing live turn, token, cost, or elapsed-time counters into `request.system` mutates the prompt prefix on every turn and invalidates prompt caching. Appending the `[harness]` line onto each new `tool_result` leaves all prior messages byte-for-byte cacheable and lets older meter lines be pruned naturally alongside old tool outputs during context compaction.
+- **Per-run scoping:** `createMeter()` holds mutable spend and start-time state for one run. Instantiate a fresh meter per run rather than sharing one closure across concurrent requests.
+
+### Error Handling, Wrapper Ordering & Outgrowing `wrap()`
+
+| Consideration | Behavior & Guidance |
+|---|---|
+| **Abort pass-through** | `meter.wrap()` calls `context?.signal?.throwIfAborted()` before invoking `known.run()` and again in `catch`, so cancelled tool calls rethrow their original abort reason cleanly instead of being wrapped into a metered `Error`. |
+| **Wrapper order with `reported()`** | Because `meter.wrap()` wraps thrown tool errors in ``new Error(`${msg}\n${line()}`, { cause: err })`` so `agentLoop()` surfaces the meter line inside `toolFailure()`, place `reported()` **inside** `meter.wrap()` (`meter.wrap(reported(tool, see))`) when telemetry needs raw error classes and stack traces. |
+| **Fatal harness errors** | When combining `meter.wrap()` with `answerFatalAware()` and `withGlobalBudget()` from [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents), rethrow fatal error classes (such as `BudgetExceededError`) untouched before wrapping so `instanceof` checks stay intact. |
+| **Parallel tool calls & clean UI streams** | `meter.wrap()` runs once per tool call, so a turn with three parallel tool calls appends `[harness]` to all three results, and live stream consumers (and [`@ai-patterns/spans`](/packages/spans) `spanResult()` nodes) see the footer inside each `ToolResult`. When you need one footer per turn and pure live/span `ToolResult`s, move footer attachment to `Session.commitTurn()` as shown in [Resource Meter & Budgets](/patterns/freehand/meter-and-budgets) and [In-Band Harness Feedback and UI Display](/patterns/freehand/complete-and-deploy#in-band-harness-feedback-and-ui-display). |
+| **Nested sub-agent trees** | Resource metering is **in-band** model feedback, separate from [`@ai-patterns/spans`](/packages/spans)'s out-of-band execution tree. In nested agent trees, place `meter.counting()` on the shared leaf `model` (the same generator-level invariant as `withGlobalBudget()`), or feed `addUsage()` directly from `span_chunk` `End` events in `createSpans()`'s `onEvent` callback for global or per-subtree spend tracking. |
+
 ## Seam Limitations
 
 Three requirements fall outside these three middleware seams:
