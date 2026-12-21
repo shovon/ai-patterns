@@ -7,7 +7,7 @@ Cross-vendor streaming adapters, portable plain-JSON conversation histories, and
 - **Open agent loops (`agent-loop` or plain `for` loops):** Write a plain `for` / `for await` loop directly over `collect()` and `pendingToolCalls()`, or compose small, readable helpers in [`@ai-patterns/agent-loop`](packages/agent-loop/README.md) (`loop`, `tool`, `answerWith`, `agentLoop`, `agentWith`) with `pipe()` so the whole agent stays a standard `Provider`.
 - **Stateless HTTP endpoints (`endpoint-*`):** Expose any `Provider` or agent as an Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, or Vercel AI SDK `useChat` Web Fetch handler.
 
-**Documentation:** [shovon.github.io/ai-patterns](https://shovon.github.io/ai-patterns/)
+**Documentation:** [shovon.github.io/ai-patterns](https://shovon.github.io/ai-patterns/) · **Benchmarks:** [36/36 (100%) vs. Vercel AI SDK & FreeHand](benchmarks/freehand-vs-vercel/RESULTS.md) · **Demos:** [Desktop, TUI & Flow Studio](demos)
 
 ## Quickstart
 
@@ -44,9 +44,29 @@ for (;;) {
 
 Switch providers mid-conversation by passing `cleaned(messages)` to another adapter (for example `@ai-patterns/provider-openai` or `@ai-patterns/provider-gemini`), or hand `claude` and typed `tool()` definitions to [`@ai-patterns/agent-loop`](packages/agent-loop/README.md).
 
+## Benchmarks
+
+In a 5-way, 180-cell same-machine benchmark (12 automated terminal and desktop tasks × 3 frontier models: `claude-opus-5-5`, `gpt-6-astra`, and `gemini-4-carbon`, all at `reasoning_effort: "high"`), the `@ai-patterns/agent-loop` `agentWith()` + `Session` harness (`ai-patterns-session`) swept all 36 tasks at the lowest total API spend—17% cheaper than verbatim `microsoft/FreeHand` and 36% cheaper than idiomatic Vercel AI SDK v7:
+
+| Harness | Score | Total Spend | vs. `ai-patterns-session` | Avg Time / Task |
+| --- | --- | ---: | ---: | ---: |
+| **`ai-patterns-session`** (`agentWith` + `Session`) | **36/36 (100%)** | **$3.386** | baseline | 53.7s |
+| `vercel-freehand` (Vercel AI SDK v7 FreeHand port) | 32/36 (89%) | $3.417 | +0.9% | **33.6s** |
+| `ai-patterns` (`agentLoop`) | 35/36 (97%) | $3.680 | +8.7% | 63.9s |
+| `microsoft-freehand` (verbatim Python `v0.1.3`) | **36/36 (100%)** | $4.085 | +20.6% | 56.6s |
+| `vercel-idiomatic` (Vercel AI SDK v7 `ToolLoopAgent`) | **36/36 (100%)** | $5.312 | +56.9% | 56.0s |
+
+See [`benchmarks/freehand-vs-vercel/RESULTS.md`](benchmarks/freehand-vs-vercel/RESULTS.md) for per-model tables, cache hit rates, reproducible Docker/DigitalOcean setup, and forensic failure analysis.
+
+## Design Trade-Offs
+
+- **Open loops over closed options bags:** `ai-patterns` exposes a single `Provider` function (`Request -> AsyncIterable<Part | End>`) plus small helpers (`collect()`, `pendingToolCalls()`, `pipe()`). Control flow stays in plain TypeScript loops instead of framework hooks (`prepareStep`, callback chains, or hidden retry state).
+- **Plain-JSON histories across vendors:** `AnyMessage[]` serializes directly with `JSON.stringify` and validates at boundaries with `parseMessages()`. Mid-conversation provider switches call `cleaned(messages)` rather than converting between framework-specific message classes.
+- **Official vendor SDKs verbatim:** Each `provider-*` adapter wraps the vendor's official SDK (`@anthropic-ai/sdk`, `openai`, `@google/genai`) and passes native settings through directly. Choose Vercel AI SDK or LangChain when you want batteries-included UI hooks or pre-built RAG/graph abstractions; choose `ai-patterns` when you want direct control over the agent loop, persisted transcripts, and vendor wire formats.
+
 ## Packages
 
-All thirteen packages ship as ES modules with TypeScript types included.
+All thirteen packages compile to ES2022 ES modules with TypeScript declarations (compatible with Node LTS, browsers, and Web Fetch runtimes). Four core packages are published on npm today; the remaining nine—including `@ai-patterns/agent-loop` used in the benchmark above—are workspace-ready and pending publication.
 
 | Package | Description | Docs | Published |
 | --- | --- | --- | --- |
@@ -66,7 +86,7 @@ All thirteen packages ship as ES modules with TypeScript types included.
 
 ## Development
 
-This repository is an npm workspace targeting Node 26 (tests execute TypeScript directly).
+Published packages compile to ES2022 (`tsconfig.build.json`) for standard Node LTS and Web Fetch runtimes. Local workspace development and tests target Node 26 so Node executes `.ts` files directly without a build step.
 
 ```sh
 npm install
@@ -97,6 +117,10 @@ npm run build    # production build + dead-link check
   - [`demos/desktop-app`](demos/desktop-app) — Electron chat app with SQLite branching history and an imperative thread runner over `@ai-patterns/conversation`, `@ai-patterns/provider-anthropic`, and `@ai-patterns/agent-loop`.
   - [`demos/freehand-tui`](demos/freehand-tui) — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server composing `agentWith()` via `pipe()` (preserving `Provider` closure), scoped call-process handles, mid-session model switching (`cleaned()`), editable disk `transcript.json`, and bash approvals.
   - [`demos/flow-studio`](demos/flow-studio) — Visual drag-and-drop web app for wiring multi-vendor LLMs, tools, fallbacks, tracers, and nested agent loops and exposing the composed `Provider` live via `@ai-patterns/endpoint-anthropic` (`/v1/messages`).
+
+## Author & Inquiries
+
+Maintained by Sal Rahman ([salrahman.com](https://salrahman.com/)). Available for AI agent-runtime architecture reviews, custom multi-provider harness sprints, and aligned staff/principal systems engineering roles.
 
 ## License
 
