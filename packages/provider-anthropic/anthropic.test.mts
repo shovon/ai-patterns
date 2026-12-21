@@ -4379,6 +4379,69 @@ export const underAName = (sdk: Anthropic, end: AnthropicEnd<"deepseek">) => {
   return [parts, id, add, kind, not, same, checkSignatures, boundDeepseek];
 };
 
+// Collected turns keep AnthropicEnd's `details` type directly (#143).
+export const collectedTurnDetails = async (sdk: Anthropic) => {
+  const [turn] = await collect(
+    anthropic(sdk)({ messages: [user(textPart("hi"))], settings: options }),
+  );
+  if (turn?.from === "model") {
+    const reqId: string | null | undefined = turn.details?.anthropic?.request_id;
+    const stopSeq: string | null | undefined = turn.details?.anthropic?.stop_sequence;
+    const inputTokens: number | undefined = turn.details?.anthropic?.usage.input_tokens;
+    // @ts-expect-error wrong vendor namespace is unknown
+    turn.details?.deepseek?.request_id;
+    void [reqId, stopSeq, inputTokens];
+  }
+
+  const [dsTurn] = await collect(
+    named("deepseek").provider(sdk)({
+      messages: [user(textPart("hi"))],
+      settings: theirOptions,
+    }),
+  );
+  if (dsTurn?.from === "model") {
+    const dsReqId: string | null | undefined = dsTurn.details?.deepseek?.request_id;
+    // @ts-expect-error wrong vendor namespace is unknown
+    dsTurn.details?.anthropic?.request_id;
+    void dsReqId;
+  }
+
+  // Caller-enriched End (such as response headers) flows through collect() too.
+  type AnthropicEndWithHeaders = import("@ai-patterns/conversation").End<{
+    anthropic: NonNullable<AnthropicEnd["details"]>["anthropic"] & {
+      headers: Record<string, string>;
+    };
+  }>;
+  const withHeaders: Takes<
+    AnthropicRequest,
+    AnthropicOut,
+    AnthropicEndWithHeaders
+  > = async function* (request) {
+    const stream = sdk.beta.messages.stream(params(request), { signal: request.signal });
+    for await (const chunk of read(stream))
+      yield isEnd(chunk)
+        ? {
+            ...chunk,
+            details: {
+              anthropic: {
+                ...chunk.details!.anthropic,
+                headers: {},
+              },
+            },
+          }
+        : chunk;
+  };
+  const [headerTurn] = await collect(
+    withHeaders({ messages: [user(textPart("hi"))], settings: options }),
+  );
+  if (headerTurn?.from === "model") {
+    const remaining: string | undefined =
+      headerTurn.details?.anthropic?.headers["anthropic-ratelimit-requests-remaining"];
+    const reqId: string | null | undefined = headerTurn.details?.anthropic?.request_id;
+    void [remaining, reqId];
+  }
+};
+
 test("named<Name, Settings>() forwards custom vendor settings and tools verbatim, and read() handles unsigned thinking blocks", async () => {
   type DeepSeekSettings = Omit<AnthropicSettings, "tools"> & {
     tools?: readonly (

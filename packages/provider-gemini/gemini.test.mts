@@ -2568,3 +2568,17 @@ test("under a name that every object inherits something under, only an entry of 
   assert.deepEqual(sent.input[0].content[0], { type: "image", mime_type: "image/png", data: "aGk=" });
   assert.deepEqual(Object.keys(sent.tools[0]).sort(), ["description", "name", "parameters", "type"]);
 });
+
+// Collected turns keep GeminiEnd's `details` type directly (#143).
+export const collectedTurnDetails = async (sdk: Parameters<typeof gemini>[0]) => {
+  const [turn] = await collect(
+    gemini(sdk)({ messages: [user(textPart("hi"))], settings: options }),
+  );
+  if (turn?.from === "model") {
+    const status: string | undefined = turn.details?.gemini?.status;
+    const totalTokens: number | undefined = turn.details?.gemini?.usage?.total_tokens;
+    // @ts-expect-error wrong vendor namespace is unknown
+    turn.details?.anthropic?.usage;
+    void [status, totalTokens];
+  }
+};

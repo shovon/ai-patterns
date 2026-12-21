@@ -1086,3 +1086,18 @@ export const anyName = async (client: OpenAI, name: string, history: PortableMes
   vendor({ messages: reply, settings });
 };
 
+// Collected turns keep ChatCompletionsEnd's `details` type directly (#143).
+export const collectedTurnDetails = async (sdk: OpenAI) => {
+  const [turn] = await collect(
+    named("ollama").provider(sdk)({ messages: [user(textPart("hi"))], settings }),
+  );
+  if (turn?.from === "model") {
+    const { reasoning, timings } = turn.details?.ollama?.unread ?? {};
+    const finish = turn.details?.ollama?.finish_reason;
+    const promptTokens: number | undefined = turn.details?.ollama?.usage?.prompt_tokens;
+    // @ts-expect-error wrong vendor namespace is unknown
+    turn.details?.openai?.usage;
+    void [reasoning, timings, finish, promptTokens];
+  }
+};
+

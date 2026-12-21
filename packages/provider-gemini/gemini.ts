@@ -196,9 +196,9 @@ export type GeminiInteraction = Omit<
   "steps"
 >;
 /** The End of a turn from this provider: the shared End, and in its `details`, under the provider's name, Google's own account of the interaction. */
-export type GeminiEnd<Name extends string = "gemini"> = End & {
-  details?: Under<Name, GeminiInteraction>;
-};
+export type GeminiEnd<Name extends string = "gemini"> = End<
+  Under<Name, GeminiInteraction>
+>;
 
 /**
  * Any portable history, optionally with hints. Any provider's native parts are
@@ -508,7 +508,7 @@ export const named = <Name extends string>(
   /** The two halves put together, around a client's call. It is made with a client and nothing else. */
   provider: (
     client: GeminiClient,
-  ) => Takes<GeminiRequest<Name>, GeminiOut<Name>>;
+  ) => Takes<GeminiRequest<Name>, GeminiOut<Name>, GeminiEnd<Name>>;
   /**
    * A history changed so that the vendor will take it, for a caller who asks:
    * another provider's native parts left out, and a stand-in thought put
@@ -1444,7 +1444,7 @@ export const named = <Name extends string>(
   // until this stream is first read: a generator's body does not start until then.
   const provider = (
     client: GeminiClient,
-  ): Takes<GeminiRequest<Name>, GeminiOut<Name>> =>
+  ): Takes<GeminiRequest<Name>, GeminiOut<Name>, GeminiEnd<Name>> =>
     async function* (request) {
       const { signal } = request;
       signal?.throwIfAborted();

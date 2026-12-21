@@ -3,30 +3,30 @@
 // a reader to copy and change.
 
 // #region traced
-import type { End, Part, Takes } from "@ai-patterns/conversation";
+import type { End, Part } from "@ai-patterns/conversation";
 
 /**
  * One thing that happened to a provider. It is asked once, gives its chunks,
  * and ends in one of three ways: it was read to its end, it failed, or
  * whoever was reading left.
  */
-export type Seen<R, Out extends Part> =
+export type Seen<R, Out extends Part, E extends End = End> =
   | { type: "asked"; request: R }
-  | { type: "chunk"; chunk: Out | End }
+  | { type: "chunk"; chunk: Out | E }
   | { type: "finished" }
   | { type: "failed"; error: unknown }
   | { type: "left" };
 
 /** `provider`, with all that happens to it handed to `see` as it happens. */
 export const traced =
-  <R, Out extends Part>(
-    provider: Takes<R, Out>,
-    see: (seen: Seen<R, Out>) => void,
-  ): Takes<R, Out> =>
+  <R, C extends Part>(
+    provider: (request: R) => AsyncIterable<C>,
+    see: (seen: Seen<R, C, never>) => void,
+  ): ((request: R) => AsyncIterable<C>) =>
   async function* (request) {
     see({ type: "asked", request });
     // Leaving is the one way to end that runs no line of this function.
-    let ended: Seen<R, Out> = { type: "left" };
+    let ended: Seen<R, C, never> = { type: "left" };
     try {
       for await (const chunk of provider(request)) {
         see({ type: "chunk", chunk });

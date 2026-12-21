@@ -246,9 +246,9 @@ export type OpenAIResponse = Omit<
   "output" | "output_text"
 >;
 /** The End of a turn from this provider: the shared End, and in its `details`, under the provider's name, OpenAI's own account of the response. */
-export type OpenAIEnd<Name extends string = "openai"> = End & {
-  details?: Under<Name, OpenAIResponse>;
-};
+export type OpenAIEnd<Name extends string = "openai"> = End<
+  Under<Name, OpenAIResponse>
+>;
 
 /**
  * Any portable history, optionally with hints. Any provider's native parts are
@@ -559,7 +559,7 @@ export const named = <Name extends string>(
   /** The two halves put together, around a client's call. It is made with a client and nothing else. */
   provider: (
     client: OpenAIClient,
-  ) => Takes<OpenAIRequest<Name>, OpenAIOut<Name>>;
+  ) => Takes<OpenAIRequest<Name>, OpenAIOut<Name>, OpenAIEnd<Name>>;
   /**
    * A history changed so that the vendor will take it, for a caller who asks:
    * another provider's native parts left out, every call with no result given
@@ -1419,7 +1419,7 @@ export const named = <Name extends string>(
   // until this stream is first read: a generator's body does not start until then.
   const provider = (
     client: OpenAIClient,
-  ): Takes<OpenAIRequest<Name>, OpenAIOut<Name>> =>
+  ): Takes<OpenAIRequest<Name>, OpenAIOut<Name>, OpenAIEnd<Name>> =>
     async function* (request) {
       yield* read(
         await client.responses.create(params(request), {

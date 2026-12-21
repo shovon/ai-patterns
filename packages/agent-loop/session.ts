@@ -10,7 +10,6 @@ import {
   pendingToolCalls,
   type AnyMessage,
   type Part,
-  type Takes,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
@@ -91,11 +90,11 @@ const activeSessions = new WeakSet<Session>();
  * the authoritative history owner until no handled tool calls remain.
  */
 export const loopWith =
-  <R extends Asked, Out extends Part>(
-    model: Takes<R, Out | ToolResult>,
+  <R extends Asked, C extends Part>(
+    model: (request: R) => AsyncIterable<C>,
     execute: Execute,
     session: Session,
-  ): Takes<R, Out | ToolResult> =>
+  ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   async function* (request) {
     if (activeSessions.has(session)) {
       throw new Error(

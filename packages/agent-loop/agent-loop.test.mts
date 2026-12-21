@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   append,
+  collect,
   isEnd,
   isSchemaError,
   isToolResult,
@@ -752,4 +753,24 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
     ],
     settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
+});
+
+// Typed Ends flow through `agentLoop` (and nested `agentLoop`) into `collect()` (#143).
+void (async (
+  claude: ReturnType<typeof import("@ai-patterns/provider-anthropic").anthropic>,
+) => {
+  const looped = agentLoop(claude, [weather]);
+  const nested = agentLoop(looped, []);
+  const reply = await collect(
+    nested({
+      messages: [],
+      settings: { model: "claude-opus-5-5", max_tokens: 1024 },
+    }),
+  );
+  const turn = reply.at(-1);
+  if (turn?.from === "model") {
+    const stopSeq: string | null | undefined = turn.details?.anthropic?.stop_sequence;
+    const reqId: string | null | undefined = turn.details?.anthropic?.request_id;
+    void [stopSeq, reqId];
+  }
 });

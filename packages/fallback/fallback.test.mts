@@ -294,3 +294,32 @@ void (async (
     settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
 });
+
+// Typed Ends flow through `fallback` (including across settings-bound closures),
+// so narrowing `"anthropic" in turn.details` or `"openai" in turn.details` works (#143).
+void (async (
+  claude: ReturnType<typeof import("@ai-patterns/provider-anthropic").anthropic>,
+  gpt: ReturnType<typeof import("@ai-patterns/provider-openai").openai>,
+) => {
+  const opus = (request: Omit<AnthropicRequest, "settings">) =>
+    claude({
+      ...request,
+      messages: forClaude(request.messages),
+      settings: { model: "claude-opus-5-5", max_tokens: 1024 },
+    });
+  const gpt55 = (request: Omit<OpenAIRequest, "settings">) =>
+    gpt({ ...request, messages: forGpt(request.messages), settings: { model: "gpt-5.5" } });
+
+  const either = fallback(opus, gpt55);
+  const [turn] = await collect(either({ messages: [user(textPart("Hi"))] }));
+  if (turn?.from === "model" && turn.details) {
+    if ("anthropic" in turn.details) {
+      const stopSeq: string | null | undefined = turn.details.anthropic.stop_sequence;
+      void stopSeq;
+    }
+    if ("openai" in turn.details) {
+      const totalTokens: number | undefined = turn.details.openai.usage?.total_tokens;
+      void totalTokens;
+    }
+  }
+});

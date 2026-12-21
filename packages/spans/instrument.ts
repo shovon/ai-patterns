@@ -2,12 +2,7 @@
 // Zero Node-specific imports: pass `nodeAmbient()` from `@ai-patterns/spans/node`
 // in Node/Bun/Deno/Workers, or supply any custom `Ambient<string>`.
 
-import type {
-  Part,
-  Takes,
-  ToolCall,
-  ToolResult,
-} from "@ai-patterns/conversation";
+import type { Part, ToolCall, ToolResult } from "@ai-patterns/conversation";
 import type { SpanEvent, SpanKind, SpanStatus } from "./tree.ts";
 
 /** Two-method dynamic scope contract (implemented by `nodeAmbient()` over `AsyncLocalStorage`). */
@@ -25,15 +20,15 @@ export type SpanAnswer = (
 /** Instrumentor returned by `createSpans()`. */
 export type SpanScope<Detail = unknown> = {
   /** Wraps a composite agent `Provider` for grouping/lifecycle without duplicating child chunks. */
-  readonly scope: <R, Out extends Part>(
+  readonly scope: <R, C extends Part>(
     name: string,
-    inner: Takes<R, Out>,
-  ) => Takes<R, Out>;
+    inner: (request: R) => AsyncIterable<C>,
+  ) => (request: R) => AsyncIterable<C>;
   /** Wraps a leaf model `Provider`, recording every streamed `Part | End` chunk under its span. */
-  readonly provider: <R, Out extends Part>(
+  readonly provider: <R, C extends Part>(
     name: string,
-    inner: Takes<R, Out>,
-  ) => Takes<R, Out>;
+    inner: (request: R) => AsyncIterable<C>,
+  ) => (request: R) => AsyncIterable<C>;
   /** Wraps a tool `Answer` callback, minting a unique `spanId` with `toolCallId` and `input` metadata. */
   readonly answer: (inner: SpanAnswer) => SpanAnswer;
   /** Emits a structured detail event on the active span (or an explicitly captured `spanId`). */
@@ -128,12 +123,12 @@ export function createSpans<Detail = unknown>(
     return { id, close, discard };
   };
 
-  const wrapStream = <R, Out extends Part>(
+  const wrapStream = <R, C extends Part>(
     kind: "scope" | "provider",
     name: string,
-    inner: Takes<R, Out>,
+    inner: (request: R) => AsyncIterable<C>,
     recordChunks: boolean,
-  ): Takes<R, Out> =>
+  ): ((request: R) => AsyncIterable<C>) =>
     async function* (request) {
       const { id, close } = open(kind, name);
       // Bind iterator creation, `.next()`, and `.return()` so ambient context
@@ -161,15 +156,15 @@ export function createSpans<Detail = unknown>(
       }
     };
 
-  const scope = <R, Out extends Part>(
+  const scope = <R, C extends Part>(
     name: string,
-    inner: Takes<R, Out>,
-  ): Takes<R, Out> => wrapStream("scope", name, inner, false);
+    inner: (request: R) => AsyncIterable<C>,
+  ): ((request: R) => AsyncIterable<C>) => wrapStream("scope", name, inner, false);
 
-  const provider = <R, Out extends Part>(
+  const provider = <R, C extends Part>(
     name: string,
-    inner: Takes<R, Out>,
-  ): Takes<R, Out> => wrapStream("provider", name, inner, true);
+    inner: (request: R) => AsyncIterable<C>,
+  ): ((request: R) => AsyncIterable<C>) => wrapStream("provider", name, inner, true);
 
   const answer =
     (inner: SpanAnswer): SpanAnswer =>

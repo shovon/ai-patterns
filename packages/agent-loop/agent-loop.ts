@@ -14,7 +14,6 @@ import {
   type Infer,
   type Output,
   type Part,
-  type Takes,
   type ToolCall,
   type ToolResult,
   type ToolSpec,
@@ -132,12 +131,12 @@ const repeated = (specs: readonly ToolSpec[]) =>
  */
 export const agentLoop = <
   R extends Asked,
-  Out extends Part,
+  C extends Part,
   const T extends readonly AnyTool[],
 >(
-  model: Takes<R, Out | ToolResult>,
+  model: (request: R) => AsyncIterable<C>,
   tools: T,
-): Takes<R, Out | ToolResult> => {
+): ((request: R) => AsyncIterable<C | ToolResult>) => {
   const specs = tools.map((known) => known.spec);
   const twice = repeated(specs);
   if (twice !== undefined)
@@ -169,14 +168,14 @@ export const agentLoop = <
  */
 export const agentWith = <
   R extends Asked,
-  Out extends Part,
+  C extends Part,
   const T extends readonly AnyTool[],
 >(
-  model: Takes<R, Out | ToolResult>,
+  model: (request: R) => AsyncIterable<C>,
   tools: T,
   session: Session,
   dispatch: (answer: Answer) => Execute = parallel,
-): Takes<R, Out | ToolResult> => {
+): ((request: R) => AsyncIterable<C | ToolResult>) => {
   const specs = tools.map((known) => known.spec);
   const twice = repeated(specs);
   if (twice !== undefined)

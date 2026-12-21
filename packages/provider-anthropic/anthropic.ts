@@ -201,9 +201,9 @@ export type AnthropicResponse = Omit<Anthropic.Beta.BetaMessage, "content"> & {
   request_id: string | null;
 };
 /** The End of a turn from this provider: the shared End, and in its `details`, under the provider's name, Anthropic's own account of the response. */
-export type AnthropicEnd<Name extends string = "anthropic"> = End & {
-  details?: Under<Name, AnthropicResponse>;
-};
+export type AnthropicEnd<Name extends string = "anthropic"> = End<
+  Under<Name, AnthropicResponse>
+>;
 
 /**
  * Any portable history, optionally with hints. Any provider's native parts are
@@ -588,7 +588,7 @@ export const named = <
   /** The two halves put together, around a client's call. It is made with a client and nothing else. */
   provider: (
     client: AnthropicClient,
-  ) => Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>>;
+  ) => Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>, AnthropicEnd<Name>>;
   /**
    * A history changed so that the vendor will take it, for a caller who asks:
    * another provider's native parts and what would then be an empty message
@@ -1220,7 +1220,7 @@ export const named = <
   // is first read, which is why it is a generator and not the two put end to end.
   const provider = (
     client: AnthropicClient,
-  ): Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>> =>
+  ): Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>, AnthropicEnd<Name>> =>
     async function* (request) {
       yield* read(
         client.beta.messages.stream(params(request), {
