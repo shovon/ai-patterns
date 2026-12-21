@@ -86,9 +86,17 @@ export type AnthropicBlock = Exclude<
   Anthropic.Beta.BetaContentBlock,
   Anthropic.Beta.BetaTextBlock | Anthropic.Beta.BetaToolUseBlock
 >;
+// Third-party Anthropic-compatible endpoints (such as Ollama) may emit thinking
+// blocks without a `signature` field. Under Anthropic's own name `signature`
+// stays required; under any other name it is optional.
+type VendorBlock =
+  | Exclude<AnthropicBlock, Anthropic.Beta.BetaThinkingBlock>
+  | (Omit<Anthropic.Beta.BetaThinkingBlock, "signature"> & {
+      signature?: string;
+    });
 export type AnthropicNative<Name extends string = "anthropic"> = NativePart<
   Name,
-  AnthropicBlock
+  [Name] extends ["anthropic"] ? AnthropicBlock : VendorBlock
 >;
 /**
  * A source as Anthropic cites one: the shared fields, and in its `details`,
@@ -298,11 +306,14 @@ export type AnthropicSettings = Omit<
  *
  * The type still takes the name, for the hints and details in its messages.
  */
-export type AnthropicRequest<Name extends string = "anthropic"> = Request<
+export type AnthropicRequest<
+  Name extends string = "anthropic",
+  Settings extends object = AnthropicSettings,
+> = Request<
   AnthropicMessage<Name>,
   TextPart & AnthropicHints<Name>,
   AnthropicTool<Name>
-> & { settings: AnthropicSettings };
+> & { settings: Settings };
 
 /**
  * What `read` needs of the SDK's stream: its events, the message as far as it
@@ -557,14 +568,19 @@ const spent = (usage: Anthropic.Beta.BetaUsage): Usage => {
  * leaves none out: it sends the history it is given.
  *
  * Nothing here knows the vendor. Where its API is, is the client's to say, as
- * its `baseURL`. The types are the SDK's under every name: what another
- * vendor's API sends in a block, and takes back, is that vendor's to say.
+ * its `baseURL`. Request settings default to `AnthropicSettings` and may be
+ * customized via the optional `Settings` type parameter (for vendor-specific
+ * `tools` or routing fields). Under any name other than `"anthropic"`,
+ * `thinking` blocks allow an optional `signature`.
  */
-export const named = <Name extends string>(
+export const named = <
+  Name extends string,
+  Settings extends object = AnthropicSettings,
+>(
   name: Name,
 ): {
   /** What the SDK is asked, made from a request: the first half of the provider. */
-  params: (request: AnthropicRequest<Name>) => AnthropicBody;
+  params: (request: AnthropicRequest<Name, Settings>) => AnthropicBody;
   /** The library's parts, read from the SDK's stream: the second half. One turn, closed by one End. */
   read: (
     stream: AnthropicStream,
@@ -572,7 +588,7 @@ export const named = <Name extends string>(
   /** The two halves put together, around a client's call. It is made with a client and nothing else. */
   provider: (
     client: AnthropicClient,
-  ) => Takes<AnthropicRequest<Name>, AnthropicOut<Name>>;
+  ) => Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>>;
   /**
    * A history changed so that the vendor will take it, for a caller who asks:
    * another provider's native parts and what would then be an empty message
@@ -1038,7 +1054,7 @@ export const named = <Name extends string>(
     tools,
     shape,
     settings,
-  }: AnthropicRequest<Name>): AnthropicBody => {
+  }: AnthropicRequest<Name, Settings>): AnthropicBody => {
     const { tools: theirs, ...own } = settingsOf(settings);
     const toolsetOfCall = toolsets(messages);
     return {
@@ -1175,7 +1191,11 @@ export const named = <Name extends string>(
           for (const citation of done.citations ?? [])
             yield cited(citation, done.text.length);
         else if (done)
-          yield { type: "native", provider: name, value: done };
+          yield {
+            type: "native",
+            provider: name,
+            value: done as AnthropicNative<Name>["value"],
+          };
       }
     }
     // One End per turn, once the whole message is in: why it ended, what it
@@ -1200,7 +1220,7 @@ export const named = <Name extends string>(
   // is first read, which is why it is a generator and not the two put end to end.
   const provider = (
     client: AnthropicClient,
-  ): Takes<AnthropicRequest<Name>, AnthropicOut<Name>> =>
+  ): Takes<AnthropicRequest<Name, Settings>, AnthropicOut<Name>> =>
     async function* (request) {
       yield* read(
         client.beta.messages.stream(params(request), {
