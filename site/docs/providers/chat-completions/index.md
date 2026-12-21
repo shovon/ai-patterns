@@ -4,7 +4,7 @@
 
 ## API Selection & Installation
 
-- **Use `@ai-patterns/provider-chat-completions`** for third-party vendors and local servers (Ollama, vLLM, Together, Fireworks, Groq, etc.) that expose `/v1/chat/completions`.
+- **Use `@ai-patterns/provider-chat-completions`** for third-party vendors and local servers (Ollama, vLLM, DeepSeek, Together, Fireworks, Groq, etc.) that expose `/v1/chat/completions`. For DeepSeek, see [Comparing DeepSeek's Two API Endpoints](/providers/anthropic/#comparing-deepseeks-two-api-endpoints) to choose between Chat Completions (enforced `request.shape` JSON Schema) and Anthropic Messages (streamed `reasoning` parts and built-in web search).
 - **Use [`@ai-patterns/provider-openai`](/providers/openai/)** for OpenAI's own models, and for [**OpenRouter**](/providers/openai/compatibility-and-hosts#openrouter) by default (or [`@ai-patterns/provider-anthropic`](/providers/anthropic/#openrouter) on OpenRouter when you need Anthropic `cache_control`, `betas`, or server-side tools). Chat Completions works with OpenRouter—including automatic inline `usage.cost` and `gen-...` IDs—but it does not stream `reasoning` parts or replay OpenRouter's incremental `reasoning_details` array, and tool results are text-only. The Responses API also exposes features unavailable in Chat Completions on OpenAI itself—for example, `gpt-5.4-mini` rejects `reasoning_effort` combined with function tools on Chat Completions and directs callers to the Responses API.
 
 Install `@ai-patterns/conversation`, `@ai-patterns/provider-chat-completions`, and the `openai` SDK:
