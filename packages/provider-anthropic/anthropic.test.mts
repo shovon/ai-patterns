@@ -4780,6 +4780,395 @@ test("what context management cleared, and each attempt a fallback made, are on 
   assert.deepEqual(turn.details?.anthropic?.usage.iterations, iterations);
 });
 
+const isFallbackBlock = (part: Part): boolean =>
+  part.type === "native" &&
+  (part as NativePart).provider === "anthropic" &&
+  typeof (part as NativePart).value === "object" &&
+  (part as NativePart).value !== null &&
+  ((part as NativePart).value as { type?: unknown }).type === "fallback";
+
+const cleanFallbackHistory = <M extends AnyMessage>(
+  messages: readonly M[],
+  { keepMarkers = true }: { keepMarkers?: boolean } = {},
+): M[] => {
+  const omittedCallIds = new Set<string>();
+  let changed = false;
+  const result: M[] = [];
+
+  for (const msg of messages) {
+    if (msg.from === "model") {
+      let lastFallback = -1;
+      for (let i = 0; i < msg.content.length; i++) {
+        if (isFallbackBlock(msg.content[i]!)) lastFallback = i;
+      }
+      if (lastFallback === -1) {
+        result.push(msg);
+        continue;
+      }
+
+      // Collect server_tool_use IDs that have a matching result block in the same turn.
+      const answeredServerIds = new Set<string>();
+      for (const part of msg.content) {
+        if (
+          part.type === "native" &&
+          (part as NativePart).provider === "anthropic" &&
+          typeof (part as NativePart).value === "object" &&
+          (part as NativePart).value !== null
+        ) {
+          const val = (part as NativePart).value as { tool_use_id?: unknown };
+          if (typeof val.tool_use_id === "string") answeredServerIds.add(val.tool_use_id);
+        }
+      }
+
+      const content = msg.content.filter((part, index) => {
+        if (isFallbackBlock(part)) return keepMarkers;
+        if (index > lastFallback) return true;
+        if (part.type === "text" || part.type === "source") return true;
+        if (part.type === "tool_call") {
+          omittedCallIds.add((part as ToolCall).id);
+          return false;
+        }
+        if (part.type === "reasoning" || part.type === "tool_input") return false;
+        if (
+          part.type === "native" &&
+          (part as NativePart).provider === "anthropic" &&
+          typeof (part as NativePart).value === "object" &&
+          (part as NativePart).value !== null
+        ) {
+          const val = (part as NativePart).value as {
+            type?: unknown;
+            id?: unknown;
+            tool_use_id?: unknown;
+          };
+          if (
+            val.type === "thinking" ||
+            val.type === "redacted_thinking" ||
+            val.type === "connector_text"
+          ) {
+            return false;
+          }
+          if (val.type === "server_tool_use") {
+            return typeof val.id === "string" && answeredServerIds.has(val.id);
+          }
+          return true;
+        }
+        return true;
+      });
+
+      if (content.length !== msg.content.length) {
+        changed = true;
+        if (content.length > 0) result.push({ ...msg, content } as M);
+      } else {
+        result.push(msg);
+      }
+    } else if (msg.from === "tool" && omittedCallIds.size > 0) {
+      const content = msg.content.filter((r) => !omittedCallIds.has(r.id));
+      if (content.length !== msg.content.length) {
+        changed = true;
+        if (content.length > 0) result.push({ ...msg, content } as M);
+      } else {
+        result.push(msg);
+      }
+    } else {
+      result.push(msg);
+    }
+  }
+
+  return changed ? result : (messages as M[]);
+};
+
+test("server-side fallback: streams fallback block as native, relabels turn.model, echoes verbatim, and cleans pre-fallback blocks via decorator", async () => {
+  const fallbackBlock = {
+    type: "fallback",
+    from: { model: "claude-opus-5-5" },
+    to: { model: "claude-opus-5" },
+    trigger: { type: "refusal", category: "cyber" },
+  };
+  const iterations = [
+    {
+      type: "message",
+      model: "claude-opus-5-5",
+      input_tokens: 100,
+      output_tokens: 40,
+    },
+    {
+      type: "fallback_message",
+      model: "claude-opus-5",
+      input_tokens: 100,
+      output_tokens: 25,
+    },
+  ];
+  const midStreamFallback = sse([
+    {
+      type: "message_start",
+      message: {
+        ...start.message,
+        model: "claude-opus-5-5",
+      },
+    },
+    // 0: pre-fallback thinking (must be omitted on continuation)
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "thinking", thinking: "", signature: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "thinking_delta", thinking: "pre-thought" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "signature_delta", signature: "sig_pre" },
+    },
+    { type: "content_block_stop", index: 0 },
+    // 1: pre-fallback text (kept on continuation)
+    ...speaks(1, "Intro. "),
+    // 2 & 3: paired pre-fallback server_tool_use + result (kept on continuation)
+    {
+      type: "content_block_start",
+      index: 2,
+      content_block: {
+        type: "server_tool_use",
+        id: "srvtoolu_paired",
+        name: "web_search",
+        input: { query: "bounds checks" },
+      },
+    },
+    { type: "content_block_stop", index: 2 },
+    {
+      type: "content_block_start",
+      index: 3,
+      content_block: {
+        type: "web_search_tool_result",
+        tool_use_id: "srvtoolu_paired",
+        content: [],
+      },
+    },
+    { type: "content_block_stop", index: 3 },
+    // 4: unpaired pre-fallback server_tool_use (must be omitted on continuation)
+    {
+      type: "content_block_start",
+      index: 4,
+      content_block: {
+        type: "server_tool_use",
+        id: "srvtoolu_orphan",
+        name: "web_search",
+        input: { query: "aborted" },
+      },
+    },
+    { type: "content_block_stop", index: 4 },
+    // 5: pre-fallback client tool_use (must be omitted; never send tool_result)
+    {
+      type: "content_block_start",
+      index: 5,
+      content_block: {
+        type: "tool_use",
+        id: "toolu_pre",
+        name: "get_weather",
+        input: { city: "Old" },
+      },
+    },
+    { type: "content_block_stop", index: 5 },
+    // 6: pre-fallback connector_text (must be omitted on continuation)
+    {
+      type: "content_block_start",
+      index: 6,
+      content_block: { type: "connector_text", text: "checking..." },
+    },
+    { type: "content_block_stop", index: 6 },
+    // 7: fallback seam block (kept in place while server-side-fallback beta is active)
+    {
+      type: "content_block_start",
+      index: 7,
+      content_block: fallbackBlock,
+    },
+    { type: "content_block_stop", index: 7 },
+    // 8: post-fallback thinking (kept)
+    {
+      type: "content_block_start",
+      index: 8,
+      content_block: { type: "thinking", thinking: "", signature: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 8,
+      delta: { type: "thinking_delta", thinking: "post-thought" },
+    },
+    {
+      type: "content_block_delta",
+      index: 8,
+      delta: { type: "signature_delta", signature: "sig_post" },
+    },
+    { type: "content_block_stop", index: 8 },
+    // 9: post-fallback text (kept)
+    ...speaks(9, "Safe answer."),
+    // 10: post-fallback tool_use (kept)
+    {
+      type: "content_block_start",
+      index: 10,
+      content_block: {
+        type: "tool_use",
+        id: "toolu_post",
+        name: "get_weather",
+        input: { city: "Lima" },
+      },
+    },
+    { type: "content_block_stop", index: 10 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: "tool_use", stop_sequence: null },
+      usage: { output_tokens: 65, iterations },
+    },
+    { type: "message_stop" },
+  ]);
+
+  const sent: any[] = [];
+  const claude = anthropic(client(sent, midStreamFallback, says("Final."), says("No beta.")));
+  const withFallbackSettings = {
+    model: "claude-opus-5-5",
+    max_tokens: 1024,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: [{ model: "claude-opus-5" }],
+  } satisfies AnthropicSettings;
+
+  const prompt = user(textPart("Explain bounds checks."));
+  const [turn] = await collect(
+    claude({ messages: [prompt], tools: [weather], settings: withFallbackSettings }),
+  );
+  assert.ok(turn?.from === "model");
+
+  // BetaMessageStream relabels snapshot.model from fallback.to.model, so End.model reflects the fallback model.
+  assert.equal(turn.model, "claude-opus-5");
+  assert.deepEqual(turn.details?.anthropic?.usage.iterations, iterations);
+
+  // `fallback` block arrives in order as a native part under "anthropic".
+  const nativeTypes = turn.content
+    .filter((p) => p.type === "native")
+    .map((p) => (p.value as { type: string }).type);
+  assert.deepEqual(nativeTypes, [
+    "thinking",
+    "server_tool_use",
+    "web_search_tool_result",
+    "server_tool_use",
+    "connector_text",
+    "fallback",
+    "thinking",
+  ]);
+
+  // `params()` echoes the raw turn verbatim (lossless core).
+  const rawEcho = params({
+    messages: [prompt, turn],
+    settings: withFallbackSettings,
+  });
+  assert.deepEqual(
+    (rawEcho.messages[1]!.content as { type: string }[]).map((b) => b.type),
+    [
+      "thinking",
+      "text",
+      "server_tool_use",
+      "web_search_tool_result",
+      "server_tool_use",
+      "tool_use",
+      "connector_text",
+      "fallback",
+      "thinking",
+      "text",
+      "tool_use",
+    ],
+  );
+
+  // `cleanFallbackHistory()` strips disallowed pre-fallback blocks before `pendingToolCalls()` and `cleaned()`.
+  const prepared = cleanFallbackHistory([prompt, turn]);
+  assert.deepEqual(
+    pendingToolCalls(prepared).map((c) => c.id),
+    ["toolu_post"],
+  );
+  // Idempotent on already-cleaned history and preserves reference on turns without fallback.
+  assert.strictEqual(cleanFallbackHistory(prepared), prepared);
+  const plainHistory = [prompt];
+  assert.strictEqual(cleanFallbackHistory(plainHistory), plainHistory);
+
+  // Decorator composes `cleanFallbackHistory()` before `cleaned()` and checks `request.settings.betas`.
+  const withFallbackHistory = (request: AnthropicRequest) => {
+    const keepMarkers =
+      request.settings.betas?.some((b) => b.startsWith("server-side-fallback-")) ?? false;
+    return claude({
+      ...request,
+      messages: cleaned(cleanFallbackHistory(request.messages, { keepMarkers })),
+    });
+  };
+
+  // Even if a caller accidentally includes a tool_result for the omitted pre-fallback call,
+  // `cleanFallbackHistory()` drops it alongside the pre-fallback tool_call.
+  const historyWithStaleResult: AnthropicMessage[] = [
+    prompt,
+    turn,
+    {
+      from: "tool",
+      content: [
+        toolResult({ type: "tool_call", id: "toolu_pre", name: "get_weather", input: {} }, [
+          textPart("stale"),
+        ]),
+        toolResult({ type: "tool_call", id: "toolu_post", name: "get_weather", input: {} }, [
+          textPart("Lima: 21C"),
+        ]),
+      ],
+    },
+  ];
+
+  // Follow-up WITH server-side-fallback beta: keeps `fallback` marker, strips disallowed pre-fallback blocks,
+  // and sends only the post-fallback tool_result (no `notRun` synthesized for `toolu_pre`).
+  await collect(
+    withFallbackHistory({
+      messages: historyWithStaleResult,
+      tools: [weather],
+      settings: withFallbackSettings,
+    }),
+  );
+  assert.deepEqual(
+    sent[1].messages[1].content.map((b: { type: string; id?: string }) =>
+      b.id ? `${b.type}:${b.id}` : b.type,
+    ),
+    [
+      "text",
+      "server_tool_use:srvtoolu_paired",
+      "web_search_tool_result",
+      "fallback",
+      "thinking",
+      "text",
+      "tool_use:toolu_post",
+    ],
+  );
+  assert.deepEqual(
+    sent[1].messages[2].content.map((b: { tool_use_id: string }) => b.tool_use_id),
+    ["toolu_post"],
+  );
+
+  // Follow-up WITHOUT server-side-fallback beta: strips `fallback` marker blocks too.
+  await collect(
+    withFallbackHistory({
+      messages: historyWithStaleResult,
+      tools: [weather],
+      settings: { model: "claude-opus-5", max_tokens: 1024 },
+    }),
+  );
+  assert.deepEqual(
+    sent[2].messages[1].content.map((b: { type: string; id?: string }) =>
+      b.id ? `${b.type}:${b.id}` : b.type,
+    ),
+    [
+      "text",
+      "server_tool_use:srvtoolu_paired",
+      "web_search_tool_result",
+      "thinking",
+      "text",
+      "tool_use:toolu_post",
+    ],
+  );
+});
+
 // A vendor's own sits in `settings` or in `details`, and nowhere else. So a
 // field under Anthropic's name beside a part's own fields, as a history
 // written before that rule holds it, is one the provider does not know.

@@ -89,10 +89,167 @@ next.push(
 
 ### Server-Side Fallbacks
 
-- `fallbacks` lists Anthropic fallback models to try if the primary model refuses a request. Supported fallback pairs are defined by Anthropic's Models API.
-- Per-attempt usage is reported in `turn.details?.anthropic?.usage.iterations`.
-- According to Anthropic's documentation, a triggered fallback emits an additional response block, which arrives as a `native` part.
-- Server-side `fallbacks` applies only within Anthropic models. For client-side error fallback across arbitrary providers, use `fallback()` from [`@ai-patterns/fallback`](/packages/fallback).
+Pass `fallbacks` alongside `betas: ["server-side-fallback-2026-07-01"]` in `request.settings` to have Anthropic retry a refusal on another permitted Claude model inside the same response.
+
+- **Detecting which model answered:** `BetaMessageStream` updates the message's `model` when a `fallback` block starts, so `turn.model` reflects the final fallback model that served the turn. The authoritative signal that a fallback ran (including under sticky routing, where no `fallback` block is emitted) is a `fallback_message` entry in `turn.details?.anthropic?.usage.iterations`.
+- **Lossless provider behavior:** `read()` emits every `fallback` block in order as a `native` part under `"anthropic"`, `params()` echoes turns verbatim, and `cleaned()` does not rewrite or strip fallback turns.
+- **Beta header required on replay:** Anthropic accepts replayed `fallback` blocks only when `request.settings.betas` includes a `server-side-fallback-*` beta (even if `fallbacks` is omitted). Strip `fallback` blocks if a subsequent request leaves that beta.
+- **Client-side alternatives:** Server-side `fallbacks` applies only to permitted Anthropic refusal-fallback pairs. Use `fallback()` from [`@ai-patterns/fallback`](/packages/fallback) for client-side error failover across arbitrary providers, or `@anthropic-ai/sdk`'s `betaRefusalFallbackMiddleware` for SDK-managed client-side refusal retries.
+
+#### Continuation Rules After Mid-Stream Fallback
+
+When a refusal triggers a fallback partway through a stream, blocks from the declined model appear before the turn's final `fallback` block. Before sending that turn back to Anthropic (and before passing it to `pendingToolCalls()` or `cleaned()`), filter the turn according to Anthropic's continuation rules:
+
+| Block in Assistant Turn | On the Next Turn |
+|---|---|
+| `fallback` (`native` part under `"anthropic"`) | Keep in its original position while `server-side-fallback-*` beta is active; omit if leaving the beta. |
+| Any block after the final `fallback` block | Keep unchanged. |
+| `text` (and its `source` citations) | Keep. |
+| `server_tool_use` before the final `fallback` block | Keep only when paired with its matching result block (`tool_use_id === id`); omit if unpaired. |
+| `tool_call` (`tool_use`) before the final `fallback` block | Omit, do not execute in tool loops, and send no `tool_result` for it. |
+| `thinking`, `redacted_thinking`, or `connector_text` before the final `fallback` block | Omit. |
+
+#### Continuation Helper & Provider Decorator
+
+Compose a pure history filter *before* `pendingToolCalls()` (so tool loops and `agentLoop()` never execute an aborted pre-fallback `tool_call`) and *before* `cleaned()` (so `answerToolCalls(..., notRun)` never synthesizes a `tool_result` for an omitted pre-fallback call):
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  collect,
+  pendingToolCalls,
+  textPart,
+  user,
+  type AnyMessage,
+  type NativePart,
+  type Part,
+  type ToolCall,
+} from "@ai-patterns/conversation";
+import {
+  anthropic,
+  cleaned,
+  type AnthropicMessage,
+  type AnthropicRequest,
+  type AnthropicSettings,
+} from "@ai-patterns/provider-anthropic";
+
+const isFallbackBlock = (part: Part): boolean =>
+  part.type === "native" &&
+  (part as NativePart).provider === "anthropic" &&
+  typeof (part as NativePart).value === "object" &&
+  (part as NativePart).value !== null &&
+  ((part as NativePart).value as { type?: unknown }).type === "fallback";
+
+const cleanFallbackHistory = <M extends AnyMessage>(
+  messages: readonly M[],
+  { keepMarkers = true }: { keepMarkers?: boolean } = {},
+): M[] => {
+  const omittedCallIds = new Set<string>();
+  let changed = false;
+  const result: M[] = [];
+
+  for (const msg of messages) {
+    if (msg.from === "model") {
+      let lastFallback = -1;
+      for (let i = 0; i < msg.content.length; i++) {
+        if (isFallbackBlock(msg.content[i]!)) lastFallback = i;
+      }
+      if (lastFallback === -1) {
+        result.push(msg);
+        continue;
+      }
+
+      const answeredServerIds = new Set<string>();
+      for (const part of msg.content) {
+        if (
+          part.type === "native" &&
+          (part as NativePart).provider === "anthropic" &&
+          typeof (part as NativePart).value === "object" &&
+          (part as NativePart).value !== null
+        ) {
+          const val = (part as NativePart).value as { tool_use_id?: unknown };
+          if (typeof val.tool_use_id === "string") answeredServerIds.add(val.tool_use_id);
+        }
+      }
+
+      const content = msg.content.filter((part, index) => {
+        if (isFallbackBlock(part)) return keepMarkers;
+        if (index > lastFallback) return true;
+        if (part.type === "text" || part.type === "source") return true;
+        if (part.type === "tool_call") {
+          omittedCallIds.add((part as ToolCall).id);
+          return false;
+        }
+        if (part.type === "reasoning" || part.type === "tool_input") return false;
+        if (
+          part.type === "native" &&
+          (part as NativePart).provider === "anthropic" &&
+          typeof (part as NativePart).value === "object" &&
+          (part as NativePart).value !== null
+        ) {
+          const val = (part as NativePart).value as { type?: unknown; id?: unknown };
+          if (
+            val.type === "thinking" ||
+            val.type === "redacted_thinking" ||
+            val.type === "connector_text"
+          ) {
+            return false;
+          }
+          if (val.type === "server_tool_use") {
+            return typeof val.id === "string" && answeredServerIds.has(val.id);
+          }
+        }
+        return true;
+      });
+
+      if (content.length !== msg.content.length) {
+        changed = true;
+        if (content.length > 0) result.push({ ...msg, content } as M);
+      } else {
+        result.push(msg);
+      }
+    } else if (msg.from === "tool" && omittedCallIds.size > 0) {
+      const content = msg.content.filter((r) => !omittedCallIds.has(r.id));
+      if (content.length !== msg.content.length) {
+        changed = true;
+        if (content.length > 0) result.push({ ...msg, content } as M);
+      } else {
+        result.push(msg);
+      }
+    } else {
+      result.push(msg);
+    }
+  }
+
+  return changed ? result : (messages as M[]);
+};
+
+const claude = anthropic(new Anthropic());
+
+// Provider decorator: strips disallowed pre-fallback blocks before `cleaned()`
+// and keeps `fallback` markers only when a `server-side-fallback-*` beta is active.
+const withFallbackHistory = (request: AnthropicRequest) => {
+  const keepMarkers =
+    request.settings.betas?.some((b) => b.startsWith("server-side-fallback-")) ?? false;
+  return claude({
+    ...request,
+    messages: cleaned(cleanFallbackHistory(request.messages, { keepMarkers })),
+  });
+};
+
+const fallbackSettings = {
+  model: "claude-opus-5-5",
+  max_tokens: 4096,
+  betas: ["server-side-fallback-2026-07-01"],
+  fallbacks: [{ model: "claude-opus-5" }],
+} satisfies AnthropicSettings;
+
+const messages: AnthropicMessage[] = [user(textPart("How do I prevent buffer overflows in C?"))];
+const reply = await collect(withFallbackHistory({ messages, settings: fallbackSettings }));
+// Clean the collected turn before calling `pendingToolCalls()` in a tool loop:
+messages.push(...cleanFallbackHistory(reply));
+const calls = pendingToolCalls(messages);
+```
 
 ## Per-Request Timeouts, Retries & Headers
 
@@ -255,6 +412,7 @@ const remaining =
 <summary>Beta feature live tests (2026-11-20)</summary>
 
 - **Tested live against Anthropic's API on 2026-11-20:** Verified the MCP connector (unauthenticated server), compaction (`compact-2026-09-04`, returning `end: "unknown"` with `stop_reason: "compaction"`), context management (`context_management` and `turn.details.anthropic.context_management`), threads (`create` and `continue`), and `fallbacks` parameter acceptance.
+- **Verified with mocked SSE against `@anthropic-ai/sdk` (2026-12-21):** Verified mid-stream `BetaFallbackBlock` emission as a `native` part, `BetaMessageStream` relabeling `turn.model` to `fallback.to.model`, verbatim `params()` echo, and the `cleanFallbackHistory` + `withFallbackHistory` continuation recipe (with and without `server-side-fallback-*` beta headers).
 - **Not verified live:** Triggering an actual server-side refusal fallback block, an MCP server requiring `authorization_token`, and duplicate tool names colliding between `request.tools` and an `mcp_toolset`.
 
 </details>
