@@ -17,6 +17,7 @@ import {
   type Part,
   type Takes,
   type ToolSpec,
+  type Usage,
 } from "@ai-patterns/conversation";
 import { agentLoop, tool, type Tool } from "@ai-patterns/agent-loop";
 import { researcherModel, textIn, type Model } from "./stand-ins.ts";
@@ -226,6 +227,219 @@ assert.deepEqual(
 // Asked again with what was folded, it comes to the end it would have.
 assert.deepEqual(await folded(researcher, stopped), plain);
 // #endregion capped
+
+// #region meter
+type Price = {
+  /** Dollars per 1M tokens. */
+  input: number;
+  cached: number;
+  caching: number;
+  output: number;
+};
+
+type Spent = {
+  turn: number;
+  context: number;
+  in: number;
+  cached: number;
+  out: number;
+  dollars: number;
+};
+
+type MeterStats = Spent & { elapsedMs: number };
+
+const EMPTY_SPENT: Spent = {
+  turn: 0,
+  context: 0,
+  in: 0,
+  cached: 0,
+  out: 0,
+  dollars: 0,
+};
+
+/** Pure core: folds one turn's normalized `Usage` into cumulative spend. */
+const addUsage = (
+  spent: Spent,
+  usage: Usage | undefined,
+  price: Price,
+): Spent => {
+  const {
+    input = 0,
+    output = 0,
+    cacheRead = 0,
+    cacheWrite = 0,
+  } = usage ?? {};
+  // `Usage.input` already includes `cacheRead` and `cacheWrite`.
+  const fresh = Math.max(0, input - cacheRead - cacheWrite);
+  const turnDollars =
+    (fresh * price.input +
+      cacheRead * price.cached +
+      cacheWrite * price.caching +
+      output * price.output) /
+    1e6;
+  return {
+    turn: spent.turn + 1,
+    context: input,
+    in: spent.in + input,
+    cached: spent.cached + cacheRead,
+    out: spent.out + output,
+    dollars: spent.dollars + turnDollars,
+  };
+};
+
+const defaultLine = (s: MeterStats) =>
+  `[harness] turn ${s.turn} | context ${s.context} tokens | ` +
+  `total in ${s.in} (cached ${s.cached}) out ${s.out} | ` +
+  `$${s.dollars.toFixed(2)} | ${(s.elapsedMs / 60_000).toFixed(1)} min elapsed`;
+
+/** Pairs a `Provider` counter with a `Tool` wrapper sharing per-run metrics. */
+const createMeter = (
+  price: Price,
+  format: (stats: MeterStats) => string = defaultLine,
+) => {
+  const began = Date.now();
+  let spent: Spent = EMPTY_SPENT;
+
+  const stats = (): MeterStats => ({ ...spent, elapsedMs: Date.now() - began });
+  const line = () => format(stats());
+
+  return {
+    stats,
+    line,
+
+    counting: <R, Out extends Part>(provider: Takes<R, Out>): Takes<R, Out> =>
+      async function* (request) {
+        for await (const chunk of provider(request)) {
+          if (isEnd(chunk)) spent = addUsage(spent, chunk.usage, price);
+          yield chunk;
+        }
+      },
+
+    wrap: <S extends ToolSpec>(known: Tool<S>): Tool<S> => ({
+      spec: known.spec,
+      run: async (input, context) => {
+        context?.signal?.throwIfAborted();
+        try {
+          const out = await known.run(input, context);
+          return [...out, textPart(`\n${line()}`)];
+        } catch (err) {
+          context?.signal?.throwIfAborted();
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`${msg}\n${line()}`, { cause: err });
+        }
+      },
+    }),
+  };
+};
+
+// Zero loop changes: wire `counting` on `model` and `wrap` on each tool.
+const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+const metered = agentLoop(meter.counting(researcherModel), [
+  meter.wrap(lookUp),
+]);
+
+const meteredHistory = await folded(metered);
+const [meteredResult] =
+  meteredHistory[2]?.from === "tool" ? meteredHistory[2].content : [];
+assert.match(
+  textIn(meteredResult!.content),
+  /^Lima\n\[harness\] turn 1 \| context 10 tokens \| total in 10 \(cached 0\) out 5/,
+);
+assert.equal(meter.stats().turn, 2);
+// #endregion meter
+
+// Verify inclusive cache math (`input` includes `cacheRead` and `cacheWrite`).
+{
+  const price: Price = { input: 4, cached: 0.2, caching: 5, output: 20 };
+  const s1 = addUsage(
+    EMPTY_SPENT,
+    { input: 1000, output: 200, cacheRead: 600, cacheWrite: 100 },
+    price,
+  );
+  // fresh = 1000 - 600 - 100 = 300 -> (300*4 + 600*0.2 + 100*5 + 200*20) / 1e6 = 0.00582
+  assert.equal(s1.turn, 1);
+  assert.equal(s1.context, 1000);
+  assert.equal(s1.in, 1000);
+  assert.equal(s1.cached, 600);
+  assert.equal(s1.out, 200);
+  assert.ok(Math.abs(s1.dollars - 0.00582) < 1e-12);
+
+  // Clamps fresh tokens at 0 if a provider reports cacheRead + cacheWrite > input.
+  const s2 = addUsage(
+    EMPTY_SPENT,
+    { input: 100, output: 10, cacheRead: 120, cacheWrite: 50 },
+    price,
+  );
+  assert.ok(Math.abs(s2.dollars - (120 * 0.2 + 50 * 5 + 10 * 20) / 1e6) < 1e-12);
+
+  // Undefined usage still counts the turn cleanly with zero NaN drift.
+  const s3 = addUsage(EMPTY_SPENT, undefined, price);
+  assert.deepEqual(s3, { ...EMPTY_SPENT, turn: 1 });
+}
+
+// Verify thrown tool errors get the meter footer, `reported` inside `wrap` sees raw errors,
+// custom `format` works, and the underlying tool stays unmodified.
+{
+  const errRuns: Run[] = [];
+  const errMeter = createMeter(
+    { input: 4, cached: 0.2, caching: 5, output: 20 },
+    (s) => `[m] t=${s.turn} ctx=${s.context}`,
+  );
+  const meteredErr = agentLoop(errMeter.counting(researcherModel), [
+    errMeter.wrap(reported(lookUp, (run) => void errRuns.push(run))),
+  ]);
+  const failedMetered = await folded(meteredErr, lost);
+  const [errResult] =
+    failedMetered[2]?.from === "tool" ? failedMetered[2].content : [];
+  assert.equal(errResult?.error, true);
+  assert.equal(
+    textIn(errResult!.content),
+    "nothing on What is the capital of Atlantis?\n[m] t=1 ctx=10",
+  );
+  assert.ok(errRuns[0]?.threw instanceof RangeError);
+  assert.deepEqual(await lookUp.run({ about: "the capital of Peru" }), [
+    textPart("Lima"),
+  ]);
+}
+
+// Verify cancellations abort cleanly without being rewrapped with a meter footer.
+{
+  const abortMeter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+  const abortReason = new DOMException("user cancelled", "AbortError");
+
+  // Pre-aborted signal before `known.run`.
+  let ran = false;
+  const slowTool = tool(
+    { name: "slow", description: "Slow tool.", schema: { type: "object", properties: {} } },
+    async (_input, context) => {
+      ran = true;
+      context.signal?.throwIfAborted();
+      return [textPart("done")];
+    },
+  );
+  const preAborted = new AbortController();
+  preAborted.abort(abortReason);
+  await assert.rejects(
+    () => abortMeter.wrap(slowTool).run({}, { signal: preAborted.signal }),
+    (err) => err === abortReason,
+  );
+  assert.equal(ran, false);
+
+  // Mid-execution abort inside `known.run`.
+  const midController = new AbortController();
+  const midTool = tool(
+    { name: "mid", description: "Aborts mid-run.", schema: { type: "object", properties: {} } },
+    async (_input, context) => {
+      midController.abort(abortReason);
+      context.signal?.throwIfAborted();
+      return [textPart("unreachable")];
+    },
+  );
+  await assert.rejects(
+    () => abortMeter.wrap(midTool).run({}, { signal: midController.signal }),
+    (err) => err === abortReason,
+  );
+}
 
 // A cap that is never reached changes nothing that is read.
 assert.deepEqual(await folded(capped(researcher, 1000)), plain);
