@@ -19,11 +19,18 @@ OpenTelemetry's automatic parent → child span trees, however, depend on bindin
 `withOtelSpan()` wraps any `Provider`—a raw model, a retry/rollback layer, an entire `agentWith()` / `agentLoop()` run, or a sub-agent—and emits standard `gen_ai.*` span attributes:
 
 - **TTFT:** `gen_ai.client.ttft_ms` recorded on the first chunk.
-- **Usage & caching:** `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, and `gen_ai.usage.cache_creation.input_tokens` normalized across Anthropic, OpenAI, Gemini, and Chat Completions.
+- **Usage & caching:** `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, and `gen_ai.usage.reasoning.output_tokens` normalized across Anthropic, OpenAI, Gemini, and Chat Completions.
 - **Response metadata:** `gen_ai.response.model`, `gen_ai.response.id`, and `gen_ai.response.finish_reasons`.
 - **Zero leaked spans:** Errors set `SpanStatusCode.ERROR` + `recordException()`, and early consumer `break` / `AbortSignal` runs `iter.return()` under the active span before calling `span.end()`.
 
 <<< ./opentelemetry.test.ts#with-otel-span
+
+### Token Semantics, Cost & Vendor Billing Details
+
+- **Token-inclusion semantics:** In `@ai-patterns/conversation`, `usage.input` (`gen_ai.usage.input_tokens`) is **inclusive** of cached tokens (`cacheRead` and `cacheWrite`), and `usage.output` (`gen_ai.usage.output_tokens`) is **inclusive** of `reasoning` tokens (`gen_ai.usage.reasoning.output_tokens` breaks them out separately when the provider reports them). Account for this in dashboards and cost queries so cached or reasoning tokens are not double-counted—see [Files, Sources & Usage](/guide/files-sources-usage) for the normalized `Usage` contract.
+- **Cache-write attribute naming:** OTel GenAI semantic conventions and observability backends vary between `gen_ai.usage.cache_creation.input_tokens` and `gen_ai.usage.cache_write.input_tokens`. `withOtelSpan()` emits `gen_ai.usage.cache_creation.input_tokens`; swap to (or also emit) `gen_ai.usage.cache_write.input_tokens` if your backend expects that name.
+- **Optional cost attributes (`gen_ai.usage.cost.*`):** Most setups let the observability backend calculate cost from `gen_ai.response.model` and token counts so pricing tables do not live in application code. For price-aware producers (such as negotiated rates or per-tenant billing), attach optional `gen_ai.usage.cost.*` attributes inside the `isEnd(step.value)` branch using your own pricing table.
+- **Vendor-specific billable counters (`end.details.<provider>`):** Non-token or provider-specific billable fields—such as Anthropic's `server_tool_use` (web search / code execution counts), cache-creation TTL breakdowns, or `service_tier`—stay on `end.details.<provider>` (for example, `end.details?.anthropic?.usage?.server_tool_use`). Read and attach whichever vendor counters your billing or observability pipeline tracks.
 
 ## Spanning Tool Calls (`withOtelTools`)
 

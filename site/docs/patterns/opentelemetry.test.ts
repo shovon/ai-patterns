@@ -205,6 +205,9 @@ export const withOtelSpan = <R, Out extends Part>(
               ...(end.usage.cacheWrite
                 ? { "gen_ai.usage.cache_creation.input_tokens": end.usage.cacheWrite }
                 : {}),
+              ...(end.usage.reasoning
+                ? { "gen_ai.usage.reasoning.output_tokens": end.usage.reasoning }
+                : {}),
             });
           }
         }
@@ -336,7 +339,7 @@ test("withOtelSpan + withOtelTools nest invoke_agent -> chat / execute_tool -> c
         reason: "stop",
         model: "claude-opus-5-5",
         id: "msg_c1",
-        usage: { input: 200, output: 30, cacheRead: 100 },
+        usage: { input: 200, output: 30, cacheRead: 100, cacheWrite: 50, reasoning: 12 },
       } satisfies End;
       return;
     }
@@ -379,15 +382,20 @@ test("withOtelSpan + withOtelTools nest invoke_agent -> chat / execute_tool -> c
   assert.equal(chats.filter((c) => c.parentId === leadRoot.id).length, 2);
   assert.equal(chats.filter((c) => c.parentId === childRoot.id).length, 2);
 
-  // Check OTel GenAI Semantic Convention attributes on child chat span
-  const childChat1 = chats.find((c) => c.parentId === childRoot.id)!;
+  // Check OTel GenAI Semantic Convention attributes on child chat spans
+  const childChats = chats.filter((c) => c.parentId === childRoot.id);
+  const childChat1 = childChats[0]!;
+  const childChat2 = childChats[1]!;
   assert.equal(childChat1.attributes["gen_ai.response.model"], "claude-opus-5-5");
   assert.equal(childChat1.attributes["gen_ai.response.id"], "msg_c1");
   assert.equal(childChat1.attributes["gen_ai.usage.input_tokens"], 200);
   assert.equal(childChat1.attributes["gen_ai.usage.output_tokens"], 30);
   assert.equal(childChat1.attributes["gen_ai.usage.cache_read.input_tokens"], 100);
+  assert.equal(childChat1.attributes["gen_ai.usage.cache_creation.input_tokens"], 50);
+  assert.equal(childChat1.attributes["gen_ai.usage.reasoning.output_tokens"], 12);
   assert.deepEqual(childChat1.attributes["gen_ai.response.finish_reasons"], ["stop"]);
   assert.equal(typeof childChat1.attributes["gen_ai.client.ttft_ms"], "number");
+  assert.equal(childChat2.attributes["gen_ai.usage.reasoning.output_tokens"], undefined);
 });
 
 test("parallel swarm branches keep independent AsyncLocalStorage parent spans and early break closes spans", async () => {
