@@ -138,3 +138,13 @@ Tested live on 2026-12-04 against three Chat Completions endpoints:
 **Not tested live:** `content_filter` stop reason (verified via mocked `fetch` only), vendors beyond these three, and audio input/output (ignored by the provider).
 
 </details>
+
+<details>
+<summary>OpenRouter Chat Completions test log (2026-12-21)</summary>
+
+- **Models tested (`https://openrouter.ai/api/v1/chat/completions`, `named("openrouter")`):** `anthropic/claude-haiku-5.5`, `openai/gpt-5.4-nano`, `google/gemini-3.1-flash-lite`, and `deepseek/deepseek-v4-flash`.
+- **Core features & metadata:** Verified plain replies with system prompts, streamed `tool_input` → `tool_call` + `tool_result` round-trips, PNG image bytes, PDF bytes (with `settings.openrouter.filename`), strict `shape` JSON outputs, `provider` routing, and `models` fallback (`anthropic/claude-haiku-5.5` → `openai/gpt-5.4-nano`). OpenRouter returned `gen-...` in `turn.id` (resolving on `/api/v1/generation?id=...`) and inline `usage.cost` / `cost_details` in `turn.details.openrouter.usage` automatically even without `stream_options: { include_usage: true }` or `usage: { include: true }`.
+- **Reasoning caveat:** OpenRouter streams `delta.reasoning_details` as an incremental array per chunk; because `unread` only retains the last non-string value and never replays turn-level `unread`, Chat Completions cannot round-trip OpenRouter `reasoning_details`. Use `@ai-patterns/provider-openai` (Responses) or `@ai-patterns/provider-anthropic` for OpenRouter reasoning workflows.
+- **SSE keepalives & stream errors (offline SDK harness):** Verified `: OPENROUTER PROCESSING` SSE comments are ignored and mid-stream error chunks carrying a top-level `error` object throw inside the `openai` SDK.
+
+</details>
