@@ -779,6 +779,13 @@ test("how a reply ended is told by name, and a name the SDK does not know is unk
   assert.equal(await ended("some_vendors_own"), "unknown");
 });
 
+test("a stream that ends with finish_reason \"error\" throws rather than finishing as unknown", async () => {
+  await assert.rejects(
+    readAll([says("Partial"), ends("error")]),
+    /acme: the stream ended with finish_reason "error"/,
+  );
+});
+
 test("what a vendor adds of its own is kept as it came, read as nothing, and never sent back", async () => {
   const reply = await folded([
         chunk({ reasoning_content: "Let me " }),
@@ -812,6 +819,20 @@ test("a vendor's own field is kept wherever it sits: on the chunk, on its choice
     reasoning: "Peru's capital.",
     matched_stop: 7,
     timings: { predicted_ms: 120 },
+  });
+});
+
+test("repeated string metadata on chunks and choices keeps its last value instead of concatenating", async () => {
+  const reply = await folded([
+    { ...chunk({ content: "Hel", reasoning: "Think " }, { native_finish_reason: "none" }), provider: "Anthropic" } as ChatCompletionsChunk,
+    { ...chunk({ content: "lo", reasoning: "more." }, { finish_reason: "stop", native_finish_reason: "end_turn" }), provider: "Anthropic" } as ChatCompletionsChunk,
+    { ...counted, provider: "Anthropic" } as ChatCompletionsChunk,
+  ]);
+
+  assert.deepEqual((reply[0] as any).details.acme.unread, {
+    provider: "Anthropic",
+    native_finish_reason: "end_turn",
+    reasoning: "Think more.",
   });
 });
 

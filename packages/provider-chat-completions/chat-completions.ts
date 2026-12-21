@@ -154,11 +154,13 @@ export type ChatCompletionsFileHints<Name extends string> = {
  * chunks, each field as it came.
  *
  * `unread` is whatever a chunk held that the provider reads nothing from: a
- * field a vendor adds of its own, such as the text of a model's working, or
- * how long a reply took. It may sit on the chunk, on the chunk's choice, or
- * in what the choice adds, and is kept from all three, under the name the
- * vendor gave it. Pieces of text are joined, and of anything else the last
- * is kept. None of it is read as anything, and none is sent back.
+ * field a vendor adds of its own, such as the text of a model's working, the
+ * upstream provider name, or how long a reply took. It may sit on the chunk,
+ * on the chunk's choice, or in what the choice adds, and is kept from all
+ * three, under the name the vendor gave it. String pieces on `delta` are
+ * joined in order; top-level chunk fields, choice fields, and non-string
+ * values keep the last non-null value. None of it is read as anything, and
+ * none is sent back.
  */
 export type ChatCompletionsReply = Pick<
   ChatCompletionsChunk,
@@ -907,17 +909,22 @@ export const named = <Name extends string>(
     let refused = false;
     const unread: { [field: string]: unknown } = {};
     // Whatever a chunk or call piece holds that is a vendor's own is kept as
-    // it came, and read as nothing.
+    // it came, and read as nothing. Only incremental delta fields (`choice.delta`
+    // and `delta.tool_calls` pieces) concatenate strings across chunks; top-level
+    // chunk and choice fields are per-chunk metadata and keep their last value.
     const keep = (
       held: object,
       fields: ReadonlySet<string>,
-      into: { [field: string]: unknown } = unread,
+      {
+        into = unread,
+        join = false,
+      }: { into?: { [field: string]: unknown }; join?: boolean } = {},
     ) => {
       for (const [field, value] of Object.entries(held)) {
         if (fields.has(field) || value === undefined || value === null) continue;
         const before = Object.hasOwn(into, field) ? into[field] : undefined;
         into[field] =
-          typeof value === "string" && typeof before === "string"
+          join && typeof value === "string" && typeof before === "string"
             ? before + value
             : value;
       }
@@ -979,7 +986,7 @@ export const named = <Name extends string>(
       if (!choice) continue;
       const delta: Choice["delta"] = choice.delta ?? {};
       keep(choice, known.choice);
-      keep(delta, known.delta);
+      keep(delta, known.delta, { join: true });
 
       if (typeof delta.content === "string" && delta.content !== "") {
         yield* close();
@@ -1016,7 +1023,7 @@ export const named = <Name extends string>(
           // That the call has begun is told before any of its input.
           yield { type: "tool_input", id: call.id, name: call.name, text: "" };
         }
-        keep(piece, known.toolCall, call.unread);
+        keep(piece, known.toolCall, { into: call.unread, join: true });
         if (more !== "") {
           call.text += more;
           yield { type: "tool_input", id: call.id, name: call.name, text: more };
@@ -1031,6 +1038,8 @@ export const named = <Name extends string>(
     // made up to tidy that.
     if (finish === undefined)
       throw new Error(`${name}: the stream ended before the reply did`);
+    if ((finish as string) === "error")
+      throw new Error(`${name}: the stream ended with finish_reason "error"`);
 
     const reply = {
       ...said,

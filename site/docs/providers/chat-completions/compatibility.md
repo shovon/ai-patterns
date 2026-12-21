@@ -61,11 +61,12 @@ const tidyAcme = (request: ChatCompletionsRequest<"acme">) =>
 
 ### Stream Errors
 
-During streaming, `read()` throws in three protocol-violation cases:
+During streaming, `read()` throws in four protocol-violation or failure cases:
 
 1. The stream closes before a chunk with a `finish_reason` arrives.
-2. A tool call arrives without an `id`.
-3. Argument chunks arrive for an earlier tool call after a subsequent tool call has already started.
+2. A choice finishes with `finish_reason: "error"`.
+3. A tool call arrives without an `id`.
+4. Argument chunks arrive for an earlier tool call after a subsequent tool call has already started.
 
 ## Custom SDK Call Wrappers (`params` & `read`)
 
