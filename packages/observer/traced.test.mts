@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  collect,
   textPart,
   user,
   type AnyMessage,
@@ -204,4 +205,26 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut>) => {
     messages: [],
     settings: { model: "claude-opus-5-5", max_tokens: 1024 },
   });
+});
+
+// Typed Ends flow through `traced` into both `see` and `collect()` (#143).
+void (async (
+  claude: ReturnType<typeof import("@ai-patterns/provider-anthropic").anthropic>,
+) => {
+  const watched = traced(claude, (seen) => {
+    if (seen.type === "chunk" && seen.chunk.type === "end") {
+      const reqId: string | null | undefined = seen.chunk.details?.anthropic?.request_id;
+      void reqId;
+    }
+  });
+  const [turn] = await collect(
+    watched({
+      messages: [],
+      settings: { model: "claude-opus-5-5", max_tokens: 1024 },
+    }),
+  );
+  if (turn?.from === "model") {
+    const stopSeq: string | null | undefined = turn.details?.anthropic?.stop_sequence;
+    void stopSeq;
+  }
 });

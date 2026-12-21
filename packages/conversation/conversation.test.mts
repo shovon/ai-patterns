@@ -46,6 +46,7 @@ import {
   type Runs,
   type ShapeSpec,
   type SourcePart,
+  type Takes,
   type TextPart,
   type ToolCall,
   type ToolInputPart,
@@ -2981,4 +2982,98 @@ export const settings = (
     // @ts-expect-error a vendor's settings go in `settings`, never beside the request's own fields
     anyone: { any: "thing" },
   });
+};
+
+// A turn made by `collect`, `collectWith`, `append`, or `appendWith` keeps the
+// type of what its End carried in `details` (#143).
+export const typedTurnDetails = async () => {
+  type GeminiEnd = End<{ gemini: { status?: string; continuation_token?: string } }>;
+  type ClaudeEnd = End<{ anthropic: { stop_sequence?: string | null } }>;
+  type Audio = Part & { type: "audio"; data: string };
+  const joinAudio: Join<TextPart | Audio> = (parts, part) => join(parts, part);
+
+  const flash: Takes<object, TextPart, GeminiEnd> = async function* () {
+    yield textPart("ok");
+    yield { type: "end", reason: "stop", details: { gemini: { status: "completed" } } };
+  };
+  const claude: Takes<object, TextPart, ClaudeEnd> = async function* () {
+    yield textPart("ok");
+    yield { type: "end", reason: "stop", details: { anthropic: { stop_sequence: null } } };
+  };
+  const plain: Takes<object, TextPart> = async function* () {
+    yield textPart("ok");
+    yield { type: "end", reason: "stop" };
+  };
+
+  // collect(): keeps the End's details type directly on the turn.
+  const [turn] = await collect(flash({}));
+  if (turn?.from === "model") {
+    const status: string | undefined = turn.details?.gemini?.status;
+    const text: string | undefined = turn.content[0]?.text;
+    // @ts-expect-error wrong vendor key is still unknown
+    turn.details?.anthropic?.stop_sequence;
+    void [status, text];
+  }
+
+  // Plain provider with no typed End: stays unknown under every name.
+  const [bare] = await collect(plain({}));
+  if (bare?.from === "model") {
+    // @ts-expect-error unknown, as before
+    bare.details?.gemini?.status;
+  }
+
+  // Union of two providers' typed Ends: narrowing on provider name works.
+  const either = (r: object) => (Math.random() < 0.5 ? flash(r) : claude(r));
+  const [one] = await collect(either({}));
+  if (one?.from === "model" && one.details) {
+    if ("gemini" in one.details) {
+      const status: string | undefined = one.details.gemini.status;
+      void status;
+    }
+    if ("anthropic" in one.details) {
+      const stopSeq: string | null | undefined = one.details.anthropic.stop_sequence;
+      void stopSeq;
+    }
+  }
+
+  // collectWith(): keeps typed End details alongside a custom Join rule.
+  const audioStream: () => AsyncIterable<TextPart | Audio | GeminiEnd> = async function* () {
+    yield textPart("hi");
+    yield { type: "end", reason: "stop", details: { gemini: { status: "completed" } } };
+  };
+  const [customTurn] = await collectWith(joinAudio)(audioStream());
+  if (customTurn?.from === "model") {
+    const status: string | undefined = customTurn.details?.gemini?.status;
+    void status;
+  }
+
+  // append() and appendWith(): keep typed End details when folding chunks onto a history.
+  const seed = [user(textPart("hi"))];
+  for await (const chunk of claude({})) {
+    const folded = append(seed, chunk);
+    const foldedLast = folded.at(-1);
+    if (foldedLast?.from === "model") {
+      const stopSeq: string | null | undefined = foldedLast.details?.anthropic?.stop_sequence;
+      void stopSeq;
+    }
+  }
+  const addAudio = appendWith(joinAudio);
+  for await (const chunk of audioStream()) {
+    const customFolded = addAudio(seed, chunk);
+    const customLast = customFolded.at(-1);
+    if (customLast?.from === "model") {
+      const status: string | undefined = customLast.details?.gemini?.status;
+      void status;
+    }
+  }
+
+  // A turn out of storage stays unknown under every name.
+  const stored: ModelMessage<Part> = JSON.parse("{}");
+  // @ts-expect-error unknown, as before
+  stored.details?.gemini?.status;
+
+  // A typed turn still fits wherever a plain history is expected.
+  const history: readonly (ModelMessage<Part> | ToolMessage)[] = await collect(flash({}));
+  const anyHistory: readonly AnyMessage[] = history;
+  return anyHistory;
 };

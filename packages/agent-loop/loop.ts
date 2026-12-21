@@ -8,7 +8,6 @@ import {
   pendingToolCalls,
   type AnyMessage,
   type Part,
-  type Takes,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
@@ -26,10 +25,10 @@ const isPaused = (message: AnyMessage | undefined) =>
 
 /** Invokes `model` repeatedly until no pending tool calls owned by `answer` remain. */
 export const loop =
-  <R extends Asked, Out extends Part>(
-    model: Takes<R, Out | ToolResult>,
+  <R extends Asked, C extends Part>(
+    model: (request: R) => AsyncIterable<C>,
     answer: Answer,
-  ): Takes<R, Out | ToolResult> =>
+  ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   async function* (request) {
     const { signal } = request;
     let messages = request.messages;

@@ -6,13 +6,13 @@
 // change.
 
 // #region fallback
-import type { Part, Takes } from "@ai-patterns/conversation";
+import type { Part } from "@ai-patterns/conversation";
 
 /**
  * `first`, or `second` when `first` fails before it has said anything.
  *
  * The two need not be alike. What comes back takes a request that both take,
- * and gives the parts of either.
+ * and gives the parts and end of either.
  */
 export const fallback =
   <
@@ -21,9 +21,9 @@ export const fallback =
     First extends Part,
     Second extends Part,
   >(
-    first: Takes<R1, First>,
-    second: Takes<R2, Second>,
-  ): Takes<R1 & R2, First | Second> =>
+    first: (request: R1) => AsyncIterable<First>,
+    second: (request: R2) => AsyncIterable<Second>,
+  ): ((request: R1 & R2) => AsyncIterable<First | Second>) =>
   async function* (request) {
     let said = false;
     try {

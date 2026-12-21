@@ -173,9 +173,9 @@ export type ChatCompletionsReply = Pick<
 };
 
 /** The End of a turn from this provider: the shared End, and in its `details`, under the provider's name, what the stream said of the reply. */
-export type ChatCompletionsEnd<Name extends string> = End & {
-  details?: Under<Name, ChatCompletionsReply>;
-};
+export type ChatCompletionsEnd<Name extends string> = End<
+  Under<Name, ChatCompletionsReply>
+>;
 
 /**
  * Any portable history, optionally with hints. Any provider's native parts,
@@ -435,7 +435,7 @@ export const named = <Name extends string>(
   /** The two halves put together, around a client's call. It is made with a client and nothing else. */
   provider: (
     client: ChatCompletionsClient,
-  ) => Takes<ChatCompletionsRequest<Name>, ChatCompletionsOut<Name>>;
+  ) => Takes<ChatCompletionsRequest<Name>, ChatCompletionsOut<Name>, ChatCompletionsEnd<Name>>;
   /**
    * A history changed so that the vendor will take it, for a caller who asks:
    * a turn that would send nothing left out, and every call with no result
@@ -1061,7 +1061,7 @@ export const named = <Name extends string>(
   // until this stream is first read: a generator's body does not start until then.
   const provider = (
     client: ChatCompletionsClient,
-  ): Takes<ChatCompletionsRequest<Name>, ChatCompletionsOut<Name>> =>
+  ): Takes<ChatCompletionsRequest<Name>, ChatCompletionsOut<Name>, ChatCompletionsEnd<Name>> =>
     async function* (request) {
       yield* read(
         await client.chat.completions.create(params(request), {

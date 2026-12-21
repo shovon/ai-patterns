@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  collect,
   text,
   textPart,
   user,
@@ -546,4 +547,25 @@ test("createSpans and createAskChannel support deterministic makeId and now hook
   assert.equal(roots[0]!.children[0]!.node.startedAt, 1020);
   assert.equal(roots[0]!.children[0]!.node.endedAt, 1030);
   assert.deepEqual(seenAsks, ["root/scope:lead/tool:call_7:approve"]);
+});
+
+// Typed Ends flow through `spans.provider` and `spans.scope` into `collect()` (#143).
+void (async (spans: ReturnType<typeof createSpans>) => {
+  type CustomEnd = import("@ai-patterns/conversation").End<{
+    vendor: { traceId: string };
+  }>;
+  const model: import("@ai-patterns/conversation").Takes<
+    { messages: readonly import("@ai-patterns/conversation").AnyMessage[] },
+    import("@ai-patterns/conversation").TextPart,
+    CustomEnd
+  > = async function* () {
+    yield textPart("ok");
+    yield { type: "end", reason: "stop", details: { vendor: { traceId: "t_1" } } };
+  };
+  const wrapped = spans.scope("agent", spans.provider("model", model));
+  const [turn] = await collect(wrapped({ messages: [user(textPart("hi"))] }));
+  if (turn?.from === "model") {
+    const traceId: string | undefined = turn.details?.vendor?.traceId;
+    void traceId;
+  }
 });

@@ -1607,3 +1607,28 @@ export const anyName = async (client: OpenAI, name: string, history: PortableMes
   vendor({ messages: reply, settings: options });
 };
 
+// Collected turns keep OpenAIEnd's `details` type directly (#143).
+export const collectedTurnDetails = async (sdk: OpenAI) => {
+  const [turn] = await collect(
+    openai(sdk)({ messages: [user(textPart("hi"))], settings: options }),
+  );
+  if (turn?.from === "model") {
+    const totalTokens: number | undefined = turn.details?.openai?.usage?.total_tokens;
+    const status: string | undefined = turn.details?.openai?.status;
+    // @ts-expect-error wrong vendor namespace is unknown
+    turn.details?.anthropic?.usage;
+    void [totalTokens, status];
+  }
+
+  const [orTurn] = await collect(
+    named("openrouter").provider(sdk)({
+      messages: [user(textPart("hi"))],
+      settings: options,
+    }),
+  );
+  if (orTurn?.from === "model") {
+    const orTokens: number | undefined = orTurn.details?.openrouter?.usage?.total_tokens;
+    void orTokens;
+  }
+};
+

@@ -147,7 +147,9 @@ export type Usage = {
  * provider says of the response. `append` keeps all of this on the turn, so a
  * stored history holds it too. None of it is ever sent.
  */
-export type End = Open & {
+export type End<D extends ByProvider = ByProvider> = {
+  settings?: ByProvider;
+  details?: D;
   type: "end";
   reason: Reason;
   usage?: Usage;
@@ -184,7 +186,12 @@ export type UserMessage<P extends Part> = Open & {
  * is what the provider said of the response, under the provider's name. A
  * provider reads only `content` when it sends a turn.
  */
-export type ModelMessage<P extends Part> = Open & {
+export type ModelMessage<
+  P extends Part,
+  D extends ByProvider = ByProvider,
+> = {
+  settings?: ByProvider;
+  details?: D;
   from: "model";
   content: readonly P[];
   end?: Reason;
@@ -228,10 +235,35 @@ export type PortableMessage = Message<
 >;
 
 /** What one call produced: the messages to add to the history, in order. */
-export type Reply<Out extends Part> = readonly (
-  | ModelMessage<Out>
-  | ToolMessage
-)[];
+// The chunk type yielded by one or a union of async iterables.
+type Yielded<S> = S extends AsyncIterable<infer C> ? C : never;
+
+// What a stream's End chunks say of a turn's `details`, or `ByProvider` when
+// no typed End is present.
+type Ended<C> = [Extract<C, End>] extends [never]
+  ? ByProvider
+  : Extract<C, End> extends { details?: infer D }
+    ? Exclude<D, undefined> extends ByProvider
+      ? Exclude<D, undefined>
+      : ByProvider
+    : ByProvider;
+
+// The details of any End carried either inside `Out` or as the separate `E`.
+type EndDetails<Out, E extends End> = [Extract<Out, End>] extends [never]
+  ? Ended<E>
+  : Ended<Out>;
+
+// The details of the model turns among some messages.
+type DetailsOf<M> = M extends { from: "model"; details?: infer D }
+  ? Exclude<D, undefined> extends ByProvider
+    ? Exclude<D, undefined>
+    : ByProvider
+  : never;
+
+export type Reply<
+  Out extends Part,
+  D extends ByProvider = ByProvider,
+> = readonly (ModelMessage<Out, D> | ToolMessage)[];
 
 /**
  * What the model is told of a tool. It may carry `settings`: under one
@@ -363,14 +395,15 @@ export type Request<
 // that way, it refuses by throwing.
 
 /** Anything with a provider's shape, whatever request it takes. */
-export type Takes<R, Out extends Part> = (
+export type Takes<R, Out extends Part, E extends End = End> = (
   request: R,
-) => AsyncIterable<Out | End>;
+) => AsyncIterable<Out | E>;
 
-export type Provider<In extends AnyMessage, Out extends Part> = Takes<
-  Request<In>,
-  Out
->;
+export type Provider<
+  In extends AnyMessage,
+  Out extends Part,
+  E extends End = End,
+> = Takes<Request<In>, Out, E>;
 
 // ── Narrowing and building ──────────────────────────────────────────────────
 
@@ -558,11 +591,18 @@ const add = <P extends Part, M extends Holding<P>>(
  */
 export const appendWith =
   <Out extends Part>(rule: Join<Out>) =>
-  <M extends Holding<Out> = ModelMessage<Out> | ToolMessage>(
+  <
+    M extends Holding<Out> = ModelMessage<Out> | ToolMessage,
+    E extends End = End,
+  >(
     messages: readonly M[],
-    chunk: Out | ToolResult | End,
-  ): (M | ModelMessage<Out> | ToolMessage)[] =>
-    add(rule, messages, chunk);
+    chunk: Out | ToolResult | E,
+  ): (M | ModelMessage<Out, DetailsOf<M> | Ended<E>> | ToolMessage)[] =>
+    add<Out, M>(rule, messages, chunk) as (
+      | M
+      | ModelMessage<Out, DetailsOf<M> | Ended<E>>
+      | ToolMessage
+    )[];
 
 /**
  * Add one chunk to a reply, or to a whole history. Pure: it returns a new
@@ -587,20 +627,29 @@ export const appendWith =
  */
 export const append = <
   Out extends Part = never,
-  M extends AnyMessage = ModelMessage<Out> | ToolMessage,
+  M extends AnyMessage =
+    | ModelMessage<Exclude<Out, ToolResult | End>, Ended<Out>>
+    | ToolMessage,
+  E extends End = End,
 >(
   messages: readonly M[],
-  chunk: Out | ToolResult | End,
+  chunk: Out | ToolResult | E,
 ): (
   | M
-  | ModelMessage<Exclude<Out, ToolResult | End> | Said<M>>
+  | ModelMessage<
+      Exclude<Out, ToolResult | End> | Said<M>,
+      DetailsOf<M> | EndDetails<Out, E>
+    >
   | ToolMessage
 )[] => {
   const added: AnyMessage[] = add<Part, AnyMessage>(join, messages, chunk);
   // `join` makes no kind of part: a turn holds what it held and what was added.
   return added as (
     | M
-    | ModelMessage<Exclude<Out, ToolResult | End> | Said<M>>
+    | ModelMessage<
+        Exclude<Out, ToolResult | End> | Said<M>,
+        DetailsOf<M> | EndDetails<Out, E>
+      >
     | ToolMessage
   )[];
 };
@@ -613,22 +662,25 @@ export const append = <
  */
 export const collectWith =
   <Out extends Part>(rule: Join<Out>) =>
-  async (
-    stream: AsyncIterable<Out | ToolResult | End>,
-  ): Promise<Reply<Out>> => {
-    const add = appendWith(rule);
+  async <E extends End = End>(
+    stream: AsyncIterable<Out | ToolResult | E>,
+  ): Promise<Reply<Out, Ended<E>>> => {
+    const addChunk = appendWith(rule);
     let reply: Reply<Out> = [];
-    for await (const chunk of stream) reply = add(reply, chunk);
+    for await (const chunk of stream) reply = addChunk(reply, chunk);
     const last = reply.at(-1);
     if (!last || (last.from === "model" && !last.end))
       throw new Error("stream finished without an end chunk");
-    return reply;
+    return reply as Reply<Out, Ended<E>>;
   };
 
 /** Every message a stream produced. Throws if it stops in the middle of a turn. */
-export const collect: <Out extends Part>(
-  stream: AsyncIterable<Out | ToolResult | End>,
-) => Promise<Reply<Out>> = collectWith(join);
+export const collect = async <S extends AsyncIterable<Part>>(
+  stream: S,
+): Promise<Reply<Exclude<Yielded<S>, ToolResult | End>, Ended<Yielded<S>>>> =>
+  collectWith(join)(stream as AsyncIterable<Part>) as Promise<
+    Reply<Exclude<Yielded<S>, ToolResult | End>, Ended<Yielded<S>>>
+  >;
 
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
