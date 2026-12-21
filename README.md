@@ -96,6 +96,7 @@ npm run build    # production build + dead-link check
 - [`demos/`](demos) contains unpublished reference apps:
   - [`demos/desktop-app`](demos/desktop-app) — Electron chat app with SQLite branching history and an imperative thread runner over `@ai-patterns/conversation`, `@ai-patterns/provider-anthropic`, and `@ai-patterns/agent-loop`.
   - [`demos/freehand-tui`](demos/freehand-tui) — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server composing `agentWith()` via `pipe()` (preserving `Provider` closure), scoped call-process handles, mid-session model switching (`cleaned()`), editable disk `transcript.json`, and bash approvals.
+  - [`demos/flow-studio`](demos/flow-studio) — Visual drag-and-drop web app for wiring multi-vendor LLMs, tools, fallbacks, tracers, and nested agent loops and exposing the composed `Provider` live via `@ai-patterns/endpoint-anthropic` (`/v1/messages`).
 
 ## License
 

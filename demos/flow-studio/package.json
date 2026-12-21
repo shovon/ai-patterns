@@ -1,0 +1,42 @@
+{
+  "name": "flow-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Visual drag-and-drop flow builder for @ai-patterns/* that compiles LLMs, tools, fallbacks, tracers, and agent loops into a live Anthropic /v1/messages API endpoint.",
+  "scripts": {
+    "dev": "node -C @ai-patterns/source src/server/dev.ts",
+    "server": "node -C @ai-patterns/source src/server/server.ts",
+    "build": "vite build",
+    "start": "npm run build && node -C @ai-patterns/source src/server/server.ts",
+    "test": "node -C @ai-patterns/source --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-patterns/agent-loop": "*",
+    "@ai-patterns/conversation": "*",
+    "@ai-patterns/endpoint-anthropic": "*",
+    "@ai-patterns/fallback": "*",
+    "@ai-patterns/observer": "*",
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-chat-completions": "*",
+    "@ai-patterns/provider-gemini": "*",
+    "@ai-patterns/provider-openai": "*",
+    "@ai-patterns/spans": "*",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@google/genai": "^3.7.0",
+    "openai": "^7.69.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.7"
+  }
+}
