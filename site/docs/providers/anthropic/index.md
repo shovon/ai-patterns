@@ -195,6 +195,7 @@ messages.push(
 - **Thinking isolation:** DeepSeek's thinking blocks are stored as `native` parts under `"deepseek"`. Anthropic's `cleaned()` strips non-`"anthropic"` `native` parts so Anthropic receives only the turn text instead of foreign thinking blocks with incompatible signatures. The reverse holds when calling `deepseekKit.cleaned(messages)`.
 - **Without `cleaned()`:** Both providers forward all `native` parts as-is regardless of namespace. Never point `anthropic(client)` at a third-party vendor, or its thinking blocks will be labeled `"anthropic"` and `cleaned()` will be unable to separate them.
 - **Hints and sources:** Sources, toolset metadata, and per-part hints require no cleanup because each provider reads only its own namespace entry.
+- **Multi-vendor routers (OpenRouter):** Use one name per OpenRouter dialect (such as `named("openrouter")`) even when one conversation switches between Claude, GPT, Gemini, and DeepSeek models through OpenRouter—OpenRouter strips incompatible foreign thinking and server-tool blocks server-side while forwarding valid Claude signatures. Still keep OpenRouter's name separate from `"anthropic"`: even for the same Claude model pinned to `provider: { only: ["Anthropic"] }`, direct Anthropic rejects uncleaned OpenRouter Claude thinking blocks with `Invalid signature in thinking block`.
 - **Settings still require closure binding:** `request.settings` is untagged and shares one TypeScript type across names. Bind settings per provider as shown in [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks).
 
 ## Ollama (Local Anthropic-Compatible Endpoint)
@@ -265,6 +266,57 @@ Ollama serves the same local models over three API dialects. Behavior differs by
 
 When mixing multiple Ollama dialects in one history, assign distinct names to `named()` (for example, `"ollama-anthropic"` vs. `"ollama-responses"`).
 
+## OpenRouter
+
+[OpenRouter](https://openrouter.ai) exposes an Anthropic-compatible `/api/v1/messages` endpoint for Claude and non-Claude models. Use `@ai-patterns/provider-anthropic` with `named("openrouter")` when you need Anthropic-native features on Claude (`cache_control` breakpoints, Anthropic `betas`, or Anthropic server-side tools such as `web_search_20250305`), inline upstream `provider` reporting, or when your application only installs `@anthropic-ai/sdk`. For general multi-vendor OpenRouter usage with inline USD cost reporting, prefer [`@ai-patterns/provider-openai` (Responses API)](/providers/openai/compatibility-and-hosts#openrouter).
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { named, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
+
+const openrouter = named("openrouter");
+const router = openrouter.provider(
+  new Anthropic({
+    // Point at /api (not /api/v1): @anthropic-ai/sdk appends /v1/messages.
+    baseURL: "https://openrouter.ai/api",
+    authToken: process.env.OPENROUTER_API_KEY,
+    apiKey: null,
+  }),
+);
+
+type OpenRouterAnthropicSettings = AnthropicSettings & {
+  provider?: { order?: string[]; only?: string[]; allow_fallbacks?: boolean };
+  models?: string[];
+};
+
+const settings: OpenRouterAnthropicSettings = {
+  model: "anthropic/claude-haiku-5.5",
+  max_tokens: 2048,
+  thinking: { type: "adaptive", display: "summarized" },
+  output_config: { effort: "medium" },
+  provider: { order: ["Anthropic"], allow_fallbacks: true },
+};
+
+const messages: AnthropicMessage<"openrouter">[] = [user(textPart("What is 27 * 43?"))];
+messages.push(...(await collect(router({ messages, settings }))));
+
+const turn = messages.at(-1);
+if (turn?.from === "model") {
+  turn.id; // Upstream message ID ("msg_..." or "msg_bdrk_...")
+  turn.details?.openrouter?.request_id; // OpenRouter generation ID ("gen-...")
+  (turn.details?.openrouter as { provider?: string } | undefined)?.provider; // e.g. "Anthropic"
+}
+```
+
+### OpenRouter Caveats & Metadata
+
+- **Base URL & authentication:** Set `baseURL: "https://openrouter.ai/api"`. Passing `https://openrouter.ai/api/v1` causes `@anthropic-ai/sdk` to post to `/api/v1/v1/messages` (HTTP 404). OpenRouter accepts both `authToken` (`Authorization: Bearer`) and `apiKey` (`x-api-key`).
+- **Claude-native & multi-vendor support:** `cache_control: { type: "ephemeral" }`, `betas`, and Anthropic server-side tools (`web_search_20250305` with citations) work on Claude models. Non-Claude models (such as `openai/gpt-5.4-nano`, `google/gemini-2.5-flash-lite`, and `deepseek/deepseek-v4-flash`) also work through `/api/v1/messages` with streamed `reasoning` and `native` thinking blocks.
+- **Generation ID & cost:** `turn.id` contains the upstream provider's message ID (which `/api/v1/generation` rejects with HTTP 400). Use `turn.details.openrouter.request_id` (`gen-...`) to query `GET https://openrouter.ai/api/v1/generation?id=<request_id>`. OpenRouter's Messages endpoint does not return inline `cost` in the stream, even with `usage: { include: true }`.
+- **Routing & fallbacks:** Casting OpenRouter `provider` and `models` fields into `request.settings` works on `/api/v1/messages`, and the selected upstream provider is reported cleanly in `turn.details.openrouter.provider`.
+- **Distinct name from direct Anthropic:** Never pass an OpenRouter client to `anthropic()`. Keep it under `named("openrouter")` and apply each provider's `cleaned()` when moving a conversation between direct Anthropic and OpenRouter.
+
 ## Custom SDK Call Wrappers (`params` & `read`)
 
 `anthropic()` is composed of two exported functions:
@@ -328,5 +380,17 @@ For reusable provider wrappers that attach timeouts, headers, or capture respons
   - **Context window truncation (`qwen3:4b`):** At the default 4,096-token context window, sending ~7,500 tokens with a secret word at the beginning ended with `end: "stop"` and forgot the word; `usage.input` reported `3,787`. Sending `num_ctx` in `request.settings` or `options` had no effect. Creating a `Modelfile` with `PARAMETER num_ctx 16384` or starting Ollama with `OLLAMA_CONTEXT_LENGTH=16384` preserved the full conversation (`usage.input` reported `7,557` and the model recalled the word).
   - **Images (`gemma3:4b` without tools; `bonsai-2:4b` with tools):** Verified solid-color identification, left/right spatial ordering of two-half images, multi-image ordering in one message, and image tool results (including swapped halves and missing-image verification). A 64×64 image added ~270 input tokens on `gemma3:4b` and ~11 input tokens on `bonsai-2:4b`. URL images failed with `"Only base64 images are supported."`
   - **Not tested:** Ollama hosted cloud servers.
+
+</details>
+
+<details>
+<summary>OpenRouter Anthropic Messages test log (2026-12-21)</summary>
+
+- **Base URL & auth (`https://openrouter.ai/api` → `POST /api/v1/messages`):** Both `apiKey` (`x-api-key`) and `authToken` (`Authorization: Bearer`) returned HTTP 200; `baseURL: "https://openrouter.ai/api/v1"` failed with HTTP 404 (`/api/v1/v1/messages`).
+- **Core features (`anthropic/claude-haiku-5.5`):** Verified plain replies with system prompts, streamed `tool_input` → `tool_call` + `tool_result` round-trips, PNG image bytes, PDF bytes, structured outputs (`shape`), and mid-stream `AbortSignal` (`APIUserAbortError`).
+- **Anthropic-only features on OpenRouter (`anthropic/claude-haiku-5.5`):** Verified `cache_control: { type: "ephemeral" }` (`cacheWrite: 6303`), `betas: ["interleaved-thinking-2025-05-14"]`, and `web_search_20250305` returning `server_tool_use`, `web_search_tool_result`, thinking blocks, and `source` citations.
+- **Non-Claude models & cross-vendor naming under one `"openrouter"` name:** Verified `openai/gpt-5.4-nano`, `google/gemini-2.5-flash-lite`, and `deepseek/deepseek-v4-flash` with `thinking` enabled (emitting `reasoning` + `native` thinking blocks with `signature: ""`, plus `redacted_thinking` for GPT). Uncleaned cross-vendor transitions (`Claude ↔ Gemini/GPT`, `DeepSeek → Claude`, and `Claude web_search → GPT/Gemini`) all succeeded; tampering with a Claude thinking signature failed with `400: Invalid signature in thinking block`, confirming OpenRouter forwards valid Claude signatures while stripping incompatible foreign blocks.
+- **Direct Anthropic (`"anthropic"`) ↔ OpenRouter (`"openrouter"`):** Direct Anthropic → OpenRouter uncleaned succeeded across default, `Anthropic`, and `Amazon Bedrock` routing. In the reverse direction, OpenRouter (`provider: { only: ["Anthropic"], allow_fallbacks: false }`) → direct Anthropic uncleaned failed with `400: Invalid signature in thinking block`; using distinct names with `cleaned()` succeeded in both directions.
+- **OpenRouter settings, metadata & streams:** Verified `provider` routing (`Anthropic` vs. `Amazon Bedrock`), `models` fallback (`anthropic/claude-haiku-5.5` → `openai/gpt-5.4-nano`), `turn.details.openrouter.provider`, and `turn.details.openrouter.request_id` (`gen-...`, resolving on `/api/v1/generation?id=...` once indexed). Confirmed inline `cost` is omitted even with `usage: { include: true }`. Offline SDK harness confirmed `: OPENROUTER PROCESSING` SSE comments are ignored and mid-stream `event: error`, untyped error payloads, and abrupt EOF all throw.
 
 </details>

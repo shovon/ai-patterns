@@ -1,6 +1,6 @@
 # OpenAI Compatibility, Azure & Custom Endpoints
 
-This page covers history cleanup (`cleaned`), running OpenAI models on Azure OpenAI, connecting to third-party Responses-compatible endpoints (including Ollama), and building custom wrappers with `params()` and `read()`.
+This page covers history cleanup (`cleaned`), running OpenAI models on Azure OpenAI, connecting to third-party Responses-compatible endpoints (including OpenRouter and Ollama), and building custom wrappers with `params()` and `read()`.
 
 ## History Cleanup (`cleaned`)
 
@@ -134,6 +134,66 @@ const answer = await text(
 - **Truncation via other Ollama endpoints:** On Ollama's [Anthropic](/providers/anthropic/#ollama-local-anthropic-compatible-endpoint) and [Chat Completions](/providers/chat-completions/) endpoints, hitting the token limit properly reports `end: "length"`.
 - **Distinct names across dialects:** If the same history mixes Ollama's Responses endpoint with its Anthropic or Chat Completions endpoints, give each a separate `named()` identifier (for example, `"ollama-responses"` and `"ollama-anthropic"`) so `cleaned()` can distinguish their `native` thinking blocks.
 
+### OpenRouter
+
+[OpenRouter](https://openrouter.ai) serves models from OpenAI, Anthropic, Google, and other vendors over a stateless Responses API endpoint at `https://openrouter.ai/api/v1` (`POST /api/v1/responses`). Use `@ai-patterns/provider-openai` with `named("openrouter")` as the default multi-vendor way to reach OpenRouter:
+
+```ts
+import OpenAI from "openai";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { named, type OpenAIMessage, type OpenAISettings } from "@ai-patterns/provider-openai";
+
+const openrouter = named("openrouter");
+const router = openrouter.provider(
+  new OpenAI({
+    baseURL: "https://openrouter.ai/api/v1",
+    apiKey: process.env.OPENROUTER_API_KEY,
+  }),
+);
+
+// OpenRouter-specific routing and fallback fields are forwarded as-is via a type intersection.
+type OpenRouterSettings = OpenAISettings & {
+  provider?: { order?: string[]; only?: string[]; allow_fallbacks?: boolean };
+  models?: string[];
+};
+
+const settings: OpenRouterSettings = {
+  model: "anthropic/claude-haiku-5.5",
+  max_output_tokens: 1024,
+  reasoning: { effort: "medium", summary: "auto" },
+  provider: { order: ["Anthropic"], allow_fallbacks: true },
+};
+
+const messages: OpenAIMessage<"openrouter">[] = [user(textPart("What is 27 * 43?"))];
+messages.push(...(await collect(router({ messages, settings }))));
+
+const turn = messages.at(-1);
+if (turn?.from === "model") {
+  turn.id; // "gen-..." (OpenRouter generation ID)
+  const usage = turn.details?.openrouter?.usage as
+    | { cost?: number; cost_details?: Record<string, number> }
+    | undefined;
+  usage?.cost; // Inline USD cost returned automatically
+}
+```
+
+#### OpenRouter Behavior & Dialect Selection
+
+| Capability | OpenAI Responses (`@ai-patterns/provider-openai`, default) | Anthropic Messages (`@ai-patterns/provider-anthropic`) | Chat Completions (`@ai-patterns/provider-chat-completions`) |
+|---|---|---|---|
+| Base URL | `https://openrouter.ai/api/v1` | `https://openrouter.ai/api` | `https://openrouter.ai/api/v1` |
+| Multi-vendor reasoning | Streamed `reasoning` + `native` round-trip | Streamed `reasoning` + `native` round-trip | Not streamed; `reasoning_details` not replayed |
+| Generation ID (`gen-...`) | `turn.id` | `turn.details.openrouter.request_id` | `turn.id` |
+| Inline USD cost | `turn.details.openrouter.usage.cost` (automatic) | Not in stream (query `/api/v1/generation`) | `turn.details.openrouter.usage.cost` (automatic) |
+| Upstream `provider` name | Not in stream (query `/api/v1/generation`) | `turn.details.openrouter.provider` | `turn.details.openrouter.unread.provider` |
+| Claude `cache_control`, `betas`, `web_search` | No | Yes | No |
+
+- **Stateless requests only:** OpenRouter's Responses endpoint rejects `store: true` and `previous_response_id` with HTTP 400. `@ai-patterns/provider-openai` already sends full conversation history on every call, so default stateless requests work without extra settings.
+- **One name across vendors on OpenRouter:** A single `named("openrouter")` works even when a conversation switches between OpenAI, Anthropic, and Google models through OpenRouter—OpenRouter filters incompatible foreign reasoning items server-side. Keep `"openrouter"` distinct from direct `"openai"` / `"anthropic"` providers and from other OpenRouter dialects (such as `"openrouter-anthropic"`).
+- **OpenRouter-only parameters:** Request fields outside OpenAI's SDK types (`provider`, `models`, `transforms`) are forwarded unchanged when typed via an intersection or cast.
+- **When to use Anthropic Messages instead:** Use [`@ai-patterns/provider-anthropic`](/providers/anthropic/#openrouter) when you need Anthropic `cache_control` breakpoints, Anthropic `betas`, Anthropic server-side tools (`web_search_20250305`), or inline `details.openrouter.provider`.
+- **Mid-stream cancellation note:** Aborting a streaming `openai` SDK call on OpenRouter exits the stream iterator quietly, causing `read()` to throw `openrouter: the stream ended before the response did` rather than an `AbortError`.
+
 ## Custom SDK Call Wrappers (`params` & `read`)
 
 `openai()` is composed of two exported functions:
@@ -202,5 +262,16 @@ const turns = await collect(read(watchPartials(rawStream)));
   - Observed `max_output_tokens` truncation reporting `completed` (`end: "stop"`) and `usage.reasoning` reporting `0`.
   - Not tested on Ollama Responses: mid-stream cancellation, image URLs, and Ollama hosted servers.
 - **Verified with mocked `fetch` only:** `acknowledged_safety_checks`, multi-action computer calls, `content_filter` incomplete responses, and sending an Anthropic history containing thinking blocks to OpenAI.
+
+</details>
+
+<details>
+<summary>OpenRouter Responses API test log (2026-12-21)</summary>
+
+- **Models tested (`https://openrouter.ai/api/v1/responses`, `named("openrouter")`):** `openai/gpt-5.4-nano`, `anthropic/claude-haiku-5.5`, and `google/gemini-2.5-flash-lite`.
+- **Core features:** Verified plain replies with system prompts, streamed tool calls (`tool_input` + `tool_call`) and `tool_result` round-trips, PNG image bytes, PDF bytes (with `settings.openrouter.filename`), strict `shape` JSON outputs, and `AbortSignal` mid-stream cancellation (threw `openrouter: the stream ended before the response did`).
+- **Multi-vendor reasoning & naming:** Verified `reasoning` stream parts and `native` reasoning items (`encrypted_content` for GPT, `signature` for Claude, `content` for Gemini) round-tripping per model and across all five uncleaned cross-vendor transitions (`GPT ↔ Claude`, `Gemini → Claude`, `Gemini → GPT`, `Claude → Gemini`) under a single `"openrouter"` name.
+- **OpenRouter settings & metadata:** Verified `provider: { order/only, allow_fallbacks }` routing, `models` fallback switching from `anthropic/claude-haiku-5.5` to `openai/gpt-5.4-nano`, `gen-...` in `turn.id` resolving on `GET /api/v1/generation?id=...` once indexed, and automatic `usage.cost` / `cost_details` in `turn.details.openrouter.usage`. Confirmed upstream `provider` is absent from `response.completed` and response headers.
+- **SSE keepalives & stream errors (offline SDK harness):** Verified `: OPENROUTER PROCESSING` SSE comments are ignored cleanly, and mid-stream `event: error`, `response.failed`, and abrupt EOF all throw.
 
 </details>
