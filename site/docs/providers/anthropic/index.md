@@ -192,11 +192,51 @@ messages.push(
 );
 ```
 
-- **Thinking isolation:** DeepSeek's thinking blocks are stored as `native` parts under `"deepseek"`. Anthropic's `cleaned()` strips non-`"anthropic"` `native` parts so Anthropic receives only the turn text instead of foreign thinking blocks with incompatible signatures. The reverse holds when calling `deepseekKit.cleaned(messages)`.
+- **Thinking isolation:** DeepSeek's thinking blocks are stored as `native` parts under `"deepseek"`. Anthropic's `cleaned()` strips non-`"anthropic"` `native` parts so Anthropic receives only the turn text instead of foreign thinking blocks with incompatible signatures. Calling `deepseekKit.cleaned(messages)` strips `"anthropic"` `native` parts in the reverse direction.
+- **Mid-tool-loop thinking caveat:** Switching between completed user turns (including earlier turns that finished calling tools) works in both directions. Switching from Anthropic to DeepSeek *mid-tool-loop*—after an Anthropic `tool_call` and its `tool_result`, before the final assistant reply—fails on DeepSeek in thinking mode (`400: The content[].thinking in the thinking mode must be passed back to the API`) because `deepseekKit.cleaned()` strips Anthropic's `thinking` block. Complete the active tool loop before switching to DeepSeek in thinking mode, or send `thinking: { type: "disabled" }` / `deepseek-chat` for that continuation.
 - **Without `cleaned()`:** Both providers forward all `native` parts as-is regardless of namespace. Never point `anthropic(client)` at a third-party vendor, or its thinking blocks will be labeled `"anthropic"` and `cleaned()` will be unable to separate them.
 - **Hints and sources:** Sources, toolset metadata, and per-part hints require no cleanup because each provider reads only its own namespace entry.
 - **Multi-vendor routers (OpenRouter):** Use one name per OpenRouter dialect (such as `named("openrouter")`) even when one conversation switches between Claude, GPT, Gemini, and DeepSeek models through OpenRouter—OpenRouter strips incompatible foreign thinking and server-tool blocks server-side while forwarding valid Claude signatures. Still keep OpenRouter's name separate from `"anthropic"`: even for the same Claude model pinned to `provider: { only: ["Anthropic"] }`, direct Anthropic rejects uncleaned OpenRouter Claude thinking blocks with `Invalid signature in thinking block`.
 - **Settings still require closure binding:** `request.settings` is untagged and shares one TypeScript type across names. Bind settings per provider as shown in [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks).
+
+## DeepSeek (Anthropic-Compatible Endpoint)
+
+DeepSeek exposes an Anthropic-compatible endpoint at `https://api.deepseek.com/anthropic` (`POST /anthropic/v1/messages`) that accepts `DEEPSEEK_API_KEY` via `x-api-key` or `Authorization: Bearer` (sent by `@anthropic-ai/sdk`).
+
+- **Models:** `deepseek-v4-pro` (text-only, thinking enabled by default), `deepseek-flash` (text + image input), `deepseek-chat` (non-thinking alias), and `deepseek-reasoner` (thinking alias) all resolve on `/anthropic/v1/messages`. Model names starting with `claude-` are also accepted, mapped to a DeepSeek model server-side, and echoed back in `turn.model`.
+- **Thinking & signatures:** DeepSeek streams `reasoning` parts, reports `usage.reasoning` via `output_tokens_details.thinking_tokens`, and emits `native` thinking blocks whose `signature` is the response UUID rather than a cryptographic signature. DeepSeek does not verify `signature` on replay, while Anthropic rejects it unless stripped by `cleaned()`.
+
+### DeepSeek Behavioral Caveats
+
+Several Anthropic features are silently ignored or behave differently on DeepSeek's Anthropic-compatible endpoint:
+
+| Request Feature | DeepSeek Behavior (`https://api.deepseek.com/anthropic`) |
+|---|---|
+| `request.shape` (structured outputs via `output_config.format`) | Silently ignored on `deepseek-v4-pro` (with thinking on or disabled) and `deepseek-chat`; model responds in prose. Use `@ai-patterns/provider-chat-completions` for enforced JSON Schema output. |
+| Images (`image/png`, etc.) | Works on `deepseek-flash` (`input_modalities: ["text", "image"]`). Silently ignored without error on `deepseek-v4-pro` (text-only). |
+| PDFs (`application/pdf` bytes) | Refused (`400`: only `file` via DeepSeek's Files API and `text` document sources are supported). |
+| Plain text files (`text/plain` bytes) | Supported; document text is read by the model. |
+| Document `citations: { enabled: true }` | Silently ignored; model reads the document text but emits zero `source` parts. |
+| `tool_choice` naming a specific tool | Silently ignored when thinking is enabled; honoured when `thinking: { type: "disabled" }` or using `deepseek-chat`. |
+| Per-tool `strict: true` | Accepted without error even on schemas Anthropic rejects (`additionalProperties: true`); not enforced with Anthropic's strict schema validator. |
+| `cache_control: { type: "ephemeral" }` | Accepted without error; DeepSeek applies automatic prefix caching even without `cache_control` (`cache_creation_input_tokens` stays `0`, hits report in `usage.cacheRead`). |
+| Anthropic native tools (`request.settings.tools`) | `web_search_20250305` and `web_search_20260209` execute server-side (emitting `server_tool_use` and `web_search_tool_result` `native` parts, with no `source` citations). Other Anthropic tools (such as `bash_20250124` and `code_execution_20250825`) are refused with `422` listing supported variants (`web_search_20250305`, `web_search_20260209`, `deepseek_web_search`, `deepseek_read_url`). |
+| `betas` (`anthropic-beta` header) | Accepted and ignored on `/messages` (except DeepSeek's documented `files-api-2025-04-14`). |
+| Tool call IDs (`toolu_...` vs `call_00_...`) | DeepSeek's `call_00_...` IDs pass `fitsId()` and are accepted by Anthropic unchanged; DeepSeek accepts Anthropic's `toolu_...` IDs when thinking mode is not missing required mid-loop reasoning. |
+
+### Comparing DeepSeek's Two API Endpoints
+
+DeepSeek serves its models over both Anthropic Messages and OpenAI Chat Completions. Choose the dialect based on which capabilities you need:
+
+| Capability | Anthropic (`@ai-patterns/provider-anthropic` at `/anthropic`) | Chat Completions (`@ai-patterns/provider-chat-completions` at `/v1`) |
+|---|---|---|
+| Reasoning / thinking | Streamed as `reasoning` parts + `native` thinking blocks that round-trip; `usage.reasoning` populated | Captured in `turn.details[name].unread.reasoning_content` (not emitted as `reasoning` parts or replayed automatically) |
+| Structured outputs (`request.shape`) | Silently ignored (`output_config.format` unsupported) | Enforced JSON Schema (`response_format: { type: "json_schema" }`), plus `response_format: { type: "json_object" }` |
+| Built-in web search | `web_search_20250305`, `web_search_20260209`, `deepseek_web_search`, `deepseek_read_url` | Not available |
+| Images | Works on `deepseek-flash`; silently ignored on `deepseek-v4-pro` | Supported on vision-capable models |
+| Chat Completions extras | Not available | `logprobs` / `top_logprobs`; beta `/beta` chat prefix completion and FIM completions (outside `Provider`) |
+
+If one conversation mixes both DeepSeek dialects, assign distinct names (for example, `named("deepseek")` and `named("deepseek-chat")`) so `cleaned()` isolates their wire formats.
 
 ## Ollama (Local Anthropic-Compatible Endpoint)
 
@@ -371,10 +411,15 @@ For reusable provider wrappers that attach timeouts, headers, or capture respons
 ## Live API Verification Notes
 
 <details>
-<summary>Cloud SDKs, DeepSeek, and Ollama test logs (2026-12-04)</summary>
+<summary>Cloud SDKs, DeepSeek, and Ollama test logs (2026-12-04 to 2026-12-21)</summary>
 
 - **Bedrock, Vertex AI, and Foundry SDKs:** Verified with mocked `fetch` that each client targets the expected cloud endpoint URL and that full responses are parsed identically to `Anthropic`. None were run against live cloud deployments, and cross-cloud history portability was not tested live.
-- **DeepSeek (`https://api.deepseek.com/anthropic`):** Verified with mocked `fetch` that `named("deepseek")` targets the configured `baseURL` and round-trips cross-vendor histories with `anthropic` when guarded by each provider's `cleaned()`. Not run against DeepSeek's live API.
+- **DeepSeek (`https://api.deepseek.com/anthropic` and `https://api.deepseek.com/v1`, tested live on 2026-12-21):**
+  - **Core, tools, cancellation, betas (`deepseek-v4-pro`):** Verified plain streamed replies (`Authorization: Bearer`, `end: "stop"`, `stop_reason: "end_turn"`, `usage.reasoning` populated via `output_tokens_details.thinking_tokens`), incremental `tool_input` streaming + tool result round-trip (`call_00_...` ID passes `fitsId()`), `AbortSignal` cancellation (`APIUserAbortError`), `max_tokens: 16` truncation (`end: "length"`, `stop_reason: "max_tokens"`), and `betas: ["prompt-caching-2024-07-31"]` (`anthropic-beta` header accepted). Verified `deepseek-v4-pro`, `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner`, `claude-opus-5-5`, and `claude-sonnet-5-5` all resolve on `/anthropic/v1/messages`.
+  - **Thinking & cross-vendor history (`deepseek-v4-pro` ↔ `claude-haiku-5-5`):** Verified `reasoning` streaming and `native` thinking blocks with 36-char UUID `signature` equal to `turn.id` (tampered signatures accepted on replay). DeepSeek → `cleaned()` → Anthropic succeeded with tool calls and thinking stripped. Anthropic → `named("deepseek").cleaned()` → DeepSeek succeeded on completed tool turns with tools enabled and on mid-tool-loop turns with `thinking: { type: "disabled" }` or `deepseek-chat` (confirming `toolu_...` IDs are accepted), but failed with `400: The content[].thinking in the thinking mode must be passed back to the API` when switching mid-tool-loop into DeepSeek thinking mode.
+  - **Silent drops vs. refusals:** `deepseek-flash` read a 32×32 red PNG (`"Red."`) whereas `deepseek-v4-pro` silently ignored it (`"NO_IMAGE"`); inline PDF bytes failed with `400` (Files API required); inline `text/plain` bytes worked; `request.shape` was silently ignored on `deepseek-v4-pro` (thinking on/off) and `deepseek-chat`; `citations: { enabled: true }` was silently ignored (0 `source` parts); `tool_choice: { type: "tool", name: "get_weather" }` was silently ignored with thinking enabled and honoured with `thinking: { type: "disabled" }` or `deepseek-chat`; `strict: true` accepted `additionalProperties: true` without error; prefix caching triggered automatically both with and without `cache_control` (`cacheRead: 3456` / `3712`); `web_search_20250305` and `web_search_20260209` executed server-side with `server_tool_use` + `web_search_tool_result` `native` parts while `bash_20250124` and `code_execution_20250825` failed with `422`.
+  - **Chat Completions spot-checks (`https://api.deepseek.com/v1` via `@ai-patterns/provider-chat-completions`):** Verified `deepseek-chat` plain reply with `stream_options: { include_usage: true }`, `request.shape` (`response_format: { type: "json_schema" }`) enforced valid JSON even on a prose prompt, `response_format: { type: "json_object" }` worked, and `deepseek-reasoner`/`deepseek-v4-pro` exposed reasoning only in `details[name].unread.reasoning_content`.
+  - **Reproducible scripts:** Kept in `playground/anthropic-compat/`.
 - **Ollama 0.40.21 (tested live on 2026-12-04):**
   - **Text, tools, thinking, cancellation (`qwen3:4b`):** Verified plain replies with system prompts, streaming tool input (`tool_input`), multi-call turns (two calls in one turn), tool result round-trips, immediate cancellation mid-stream, `end: "length"` on `max_tokens` truncation, and `reasoning` + unsigned `native` thinking parts round-tripping in history. Models without vision (`qwen3:4b`) or tool support return explicit errors when given unsupported inputs.
   - **Context window truncation (`qwen3:4b`):** At the default 4,096-token context window, sending ~7,500 tokens with a secret word at the beginning ended with `end: "stop"` and forgot the word; `usage.input` reported `3,787`. Sending `num_ctx` in `request.settings` or `options` had no effect. Creating a `Modelfile` with `PARAMETER num_ctx 16384` or starting Ollama with `OLLAMA_CONTEXT_LENGTH=16384` preserved the full conversation (`usage.input` reported `7,557` and the model recalled the word).
