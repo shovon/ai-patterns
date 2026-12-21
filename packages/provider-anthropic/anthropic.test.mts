@@ -23,6 +23,7 @@ import {
   type AnthropicClient,
   type AnthropicEnd,
   type AnthropicMessage,
+  type AnthropicNative,
   type AnthropicOut,
   type AnthropicOwnTool,
   type AnthropicRequest,
@@ -4267,8 +4268,199 @@ export const underAName = (sdk: Anthropic, end: AnthropicEnd<"deepseek">) => {
     AnthropicRequest<"anthropic">,
     AnthropicOut<"anthropic">
   > = anthropic(sdk);
-  return [parts, id, add, kind, not, same];
+
+  // Thinking block signatures stay required `string` under `"anthropic"`,
+  // and become optional `string | undefined` under any third-party name,
+  // multi-vendor union, or dynamic `string`.
+  const checkSignatures = (
+    claudePart: AnthropicOut,
+    ollamaPart: AnthropicOut<"ollama">,
+    deepseekPart: AnthropicOut<"deepseek">,
+    mixedPart: AnthropicOut<"anthropic" | "deepseek">,
+    dynamicPart: AnthropicOut<string>,
+  ) => {
+    if (claudePart.type === "native" && claudePart.value.type === "thinking") {
+      const sig: string = claudePart.value.signature;
+      void sig;
+    }
+    if (ollamaPart.type === "native" && ollamaPart.value.type === "thinking") {
+      // @ts-expect-error third-party thinking blocks may omit `signature`
+      const strictSig: string = ollamaPart.value.signature;
+      const optSig: string | undefined = ollamaPart.value.signature;
+      void [strictSig, optSig];
+    }
+    if (deepseekPart.type === "native" && deepseekPart.value.type === "thinking") {
+      // @ts-expect-error third-party thinking blocks may omit `signature`
+      const strictSig: string = deepseekPart.value.signature;
+      const optSig: string | undefined = deepseekPart.value.signature;
+      void [strictSig, optSig];
+    }
+    if (mixedPart.type === "native" && mixedPart.value.type === "thinking") {
+      // @ts-expect-error mixed union includes non-Anthropic vendor
+      const strictSig: string = mixedPart.value.signature;
+      const optSig: string | undefined = mixedPart.value.signature;
+      void [strictSig, optSig];
+    }
+    if (dynamicPart.type === "native" && dynamicPart.value.type === "thinking") {
+      // @ts-expect-error dynamic vendor name may omit `signature`
+      const strictSig: string = dynamicPart.value.signature;
+      const optSig: string | undefined = dynamicPart.value.signature;
+      void [strictSig, optSig];
+    }
+    // Both `"anthropic"` and `"deepseek"` native parts remain assignable to the combined union.
+    const upcastClaude = (p: AnthropicNative<"anthropic">): AnthropicNative<"anthropic" | "deepseek"> => p;
+    const upcastDeepseek = (p: AnthropicNative<"deepseek">): AnthropicNative<"anthropic" | "deepseek"> => p;
+    return [upcastClaude, upcastDeepseek];
+  };
+
+  // Optional `Settings` parameter on `named<Name, Settings>()` and `AnthropicRequest<Name, Settings>`:
+  type DeepSeekOwnTool =
+    | Anthropic.Beta.BetaWebSearchTool20250305
+    | Anthropic.Beta.BetaWebSearchTool20260209
+    | { type: "deepseek_web_search"; name: "web_search" }
+    | { type: "deepseek_read_url"; name: "read_url" };
+  type DeepSeekSettings = Omit<AnthropicSettings, "tools"> & {
+    tools?: readonly DeepSeekOwnTool[];
+  };
+  interface OpenRouterSettings extends AnthropicSettings {
+    provider?: { order?: string[]; only?: string[]; allow_fallbacks?: boolean };
+    models?: string[];
+  }
+
+  const dsCustom = named<"deepseek", DeepSeekSettings>("deepseek");
+  const dsProvider = dsCustom.provider(sdk);
+  const dsSettings: DeepSeekSettings = {
+    model: "deepseek-v4-pro",
+    max_tokens: 4096,
+    tools: [
+      { type: "web_search_20260209", name: "web_search", max_uses: 3 },
+      { type: "deepseek_read_url", name: "read_url" },
+    ],
+  };
+  dsProvider({ messages: [], settings: dsSettings });
+  dsProvider({
+    messages: [],
+    settings: {
+      model: "deepseek-v4-pro",
+      max_tokens: 4096,
+      // @ts-expect-error unsupported Anthropic tool excluded by DeepSeekSettings
+      tools: [{ type: "bash_20250124", name: "bash" }],
+    },
+  });
+  dsProvider({
+    messages: [],
+    settings: {
+      model: "deepseek-v4-pro",
+      max_tokens: 4096,
+      // @ts-expect-error typo on known Anthropic tool option is still caught
+      tools: [{ type: "web_search_20260209", name: "web_search", max_use: 3 }],
+    },
+  });
+
+  // Closure-bound provider hides custom `Settings` from downstream callers:
+  const boundDeepseek = (
+    request: Omit<AnthropicRequest<"deepseek">, "settings">,
+  ) => dsProvider({ ...request, settings: dsSettings });
+  boundDeepseek({ messages: [user(textPart("hi"))] });
+
+  // Interface settings (no index signature) work seamlessly with `named<Name, Settings>()`:
+  const orCustom = named<"openrouter", OpenRouterSettings>("openrouter");
+  const orProvider = orCustom.provider(sdk);
+  orProvider({
+    messages: [],
+    settings: {
+      model: "anthropic/claude-haiku-5.5",
+      max_tokens: 2048,
+      provider: { only: ["Anthropic"], allow_fallbacks: false },
+      models: ["openai/gpt-5.4-nano"],
+    },
+  });
+
+  return [parts, id, add, kind, not, same, checkSignatures, boundDeepseek];
 };
+
+test("named<Name, Settings>() forwards custom vendor settings and tools verbatim, and read() handles unsigned thinking blocks", async () => {
+  type DeepSeekSettings = Omit<AnthropicSettings, "tools"> & {
+    tools?: readonly (
+      | Anthropic.Beta.BetaWebSearchTool20260209
+      | { type: "deepseek_read_url"; name: "read_url" }
+    )[];
+  };
+  interface OpenRouterSettings extends AnthropicSettings {
+    provider?: { only?: string[]; allow_fallbacks?: boolean };
+    models?: string[];
+  }
+
+  const ds = named<"deepseek", DeepSeekSettings>("deepseek");
+  const dsBody = ds.params({
+    messages: [user(textPart("Read https://example.com"))],
+    settings: {
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      tools: [{ type: "deepseek_read_url", name: "read_url" }],
+    },
+  });
+  assert.deepEqual(dsBody.tools, [{ type: "deepseek_read_url", name: "read_url" }]);
+
+  const or = named<"openrouter", OpenRouterSettings>("openrouter");
+  const orBody = or.params({
+    messages: [user(textPart("Hi"))],
+    settings: {
+      model: "anthropic/claude-haiku-5.5",
+      max_tokens: 256,
+      provider: { only: ["Anthropic"], allow_fallbacks: false },
+      models: ["openai/gpt-5.4-nano"],
+    },
+  }) as unknown as Record<string, unknown>;
+  assert.deepEqual(orBody.provider, { only: ["Anthropic"], allow_fallbacks: false });
+  assert.deepEqual(orBody.models, ["openai/gpt-5.4-nano"]);
+
+  // Simulate an Ollama-style SSE thinking block that omits `signature` completely:
+  const ollama = named("ollama");
+  const unsignedReply = sse([
+    start,
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "thinking", thinking: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "thinking_delta", thinking: "Step 1." },
+    },
+    { type: "content_block_stop", index: 0 },
+    ...speaks(1, "Done."),
+    ...finish("end_turn"),
+  ]);
+  const turns = await collect(
+    ollama.provider(client([], unsignedReply))({
+      messages: [user(textPart("Think"))],
+      settings: { model: "qwen3:4b", max_tokens: 256 },
+    }),
+  );
+  assert.equal(turns.length, 1);
+  const turn = turns[0]!;
+  assert.equal(turn.from, "model");
+  const nativePart = turn.content.find((p) => p.type === "native");
+  assert.ok(nativePart && nativePart.type === "native");
+  assert.equal(nativePart.provider, "ollama");
+  assert.equal(nativePart.value.type, "thinking");
+  assert.equal(nativePart.value.signature, undefined);
+
+  // Round-trip back via params() cleanly:
+  const replay = ollama.params({
+    messages: [user(textPart("Think")), turn, user(textPart("Next"))],
+    settings: { model: "qwen3:4b", max_tokens: 256 },
+  });
+  assert.deepEqual(replay.messages[1], {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "Step 1." },
+      { type: "text", text: "Done.", cache_control: undefined },
+    ],
+  });
+});
 
 // ── Betas ───────────────────────────────────────────────────────────────────
 // The provider calls the SDK's beta namespace. A request names a beta in its

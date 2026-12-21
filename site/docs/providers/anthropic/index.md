@@ -144,10 +144,11 @@ const answer = await text(
 
 - **Scoped namespace:** `named(vendor)` tags every emitted `native` part and `details` entry with `vendor`, reads per-part/per-tool/per-result hints under `settings[vendor]`, and prefixes provider-thrown errors with `${vendor}:`. Request-level `request.settings` remains unwrapped.
 - **Default export equivalence:** `anthropic`, `params`, `read`, and `cleaned` exported at the package root are the result of `named("anthropic")`.
-- **Generic types:** Parameterize `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, and `AnthropicOut<"deepseek">` with the vendor name literal. Omitting the type parameter defaults to `"anthropic"`.
+- **Generic types & custom vendor settings:** Parameterize `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, and `AnthropicOut<"deepseek">` with the vendor name literal (omitting the type parameter defaults to `"anthropic"`). Pass an optional second `Settings` type parameter—`named<"deepseek", DeepSeekSettings>("deepseek")` and `AnthropicRequest<"deepseek", DeepSeekSettings>`—to extend or narrow `request.settings` at the composition root (for example, DeepSeek's `deepseek_web_search` / `deepseek_read_url` tools or OpenRouter's `provider` / `models` routing fields) without casts. `AnthropicSettings` itself remains non-generic and strict, and closure-bound providers (`Omit<AnthropicRequest<"deepseek">, "settings">`) keep custom `Settings` from leaking downstream.
+- **Thinking signatures on third-party endpoints:** Direct `anthropic()` types `thinking` blocks with required `signature: string`. Under any name other than `"anthropic"`, `AnthropicNative<Name>` relaxes `signature` to `string | undefined` so endpoints that omit signatures (such as Ollama) are type-safe without extra type parameters.
 - **Literal vs. dynamic names:** Passing a string literal preserves strict TypeScript checking for hints and `details`. Passing a dynamic `string` relaxes hint and `details` types so they go unchecked.
 - **One name per API dialect:** `cleaned()` identifies a provider's own `native` parts solely by namespace name. If the same vendor is accessed through two different API dialects in the same conversation history (for example, Anthropic Messages and OpenAI Responses), assign a distinct name to each dialect (such as `"ollama"` and `"ollama-responses"`).
-- **Vendor capability differences:** `named(vendor)` sends requests in Anthropic's wire format via `client.beta.messages.stream` (`POST <baseURL>/v1/messages`) and types settings against `@anthropic-ai/sdk`. A third-party endpoint may reject or silently ignore unsupported Anthropic settings, tools, or betas.
+- **Vendor capability differences:** `named(vendor)` sends requests in Anthropic's wire format via `client.beta.messages.stream` (`POST <baseURL>/v1/messages`) and defaults settings typing to `@anthropic-ai/sdk`. A third-party endpoint may reject or silently ignore unsupported Anthropic settings, tools, or betas.
 
 ### Sharing One History Across Vendors
 
@@ -315,7 +316,12 @@ import Anthropic from "@anthropic-ai/sdk";
 import { collect, textPart, user } from "@ai-patterns/conversation";
 import { named, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
 
-const openrouter = named("openrouter");
+type OpenRouterAnthropicSettings = AnthropicSettings & {
+  provider?: { order?: string[]; only?: string[]; allow_fallbacks?: boolean };
+  models?: string[];
+};
+
+const openrouter = named<"openrouter", OpenRouterAnthropicSettings>("openrouter");
 const router = openrouter.provider(
   new Anthropic({
     // Point at /api (not /api/v1): @anthropic-ai/sdk appends /v1/messages.
@@ -324,11 +330,6 @@ const router = openrouter.provider(
     apiKey: null,
   }),
 );
-
-type OpenRouterAnthropicSettings = AnthropicSettings & {
-  provider?: { order?: string[]; only?: string[]; allow_fallbacks?: boolean };
-  models?: string[];
-};
 
 const settings: OpenRouterAnthropicSettings = {
   model: "anthropic/claude-haiku-5.5",
@@ -354,7 +355,7 @@ if (turn?.from === "model") {
 - **Base URL & authentication:** Set `baseURL: "https://openrouter.ai/api"`. Passing `https://openrouter.ai/api/v1` causes `@anthropic-ai/sdk` to post to `/api/v1/v1/messages` (HTTP 404). OpenRouter accepts both `authToken` (`Authorization: Bearer`) and `apiKey` (`x-api-key`).
 - **Claude-native & multi-vendor support:** `cache_control: { type: "ephemeral" }`, `betas`, and Anthropic server-side tools (`web_search_20250305` with citations) work on Claude models. Non-Claude models (such as `openai/gpt-5.4-nano`, `google/gemini-2.5-flash-lite`, and `deepseek/deepseek-v4-flash`) also work through `/api/v1/messages` with streamed `reasoning` and `native` thinking blocks.
 - **Generation ID & cost:** `turn.id` contains the upstream provider's message ID (which `/api/v1/generation` rejects with HTTP 400). Use `turn.details.openrouter.request_id` (`gen-...`) to query `GET https://openrouter.ai/api/v1/generation?id=<request_id>`. OpenRouter's Messages endpoint does not return inline `cost` in the stream, even with `usage: { include: true }`.
-- **Routing & fallbacks:** Casting OpenRouter `provider` and `models` fields into `request.settings` works on `/api/v1/messages`, and the selected upstream provider is reported cleanly in `turn.details.openrouter.provider`.
+- **Routing & fallbacks:** Passing a custom settings type via `named<"openrouter", OpenRouterAnthropicSettings>("openrouter")` types OpenRouter's `provider` and `models` fields on `request.settings` without casts, and the selected upstream provider is reported in `turn.details.openrouter.provider`.
 - **Distinct name from direct Anthropic:** Never pass an OpenRouter client to `anthropic()`. Keep it under `named("openrouter")` and apply each provider's `cleaned()` when moving a conversation between direct Anthropic and OpenRouter.
 
 ## Custom SDK Call Wrappers (`params` & `read`)
