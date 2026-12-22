@@ -16,17 +16,17 @@ import {
   type AnyMessage,
   type End,
   type Infer,
-  type Output,
   type Part,
   type Takes,
-  type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
   agentWith,
   attachTurn,
   parallel,
+  resultTool,
   tool,
   type Answer,
+  type AnyTool,
   type Execute,
   type Session,
   type ToolContext,
@@ -340,11 +340,6 @@ export const withGlobalBudget =
       }
     };
 
-type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
-};
-
 /**
  * Like `answerWith()`, but rethrows fatal harness errors (`BudgetExceededError`,
  * cancelled `AbortSignal`, or custom `isFatal` matches) instead of converting
@@ -360,11 +355,17 @@ export const answerFatalAware =
     const found = tools.find((known) => known.spec.name === call.name);
     if (!found) return null;
     try {
+      const input = parse(found.spec.schema, call.input) as never;
       const context: ToolContext = signal ? { call, signal } : { call };
-      return toolResult(
-        call,
-        await found.run(parse(found.spec.schema, call.input) as never, context),
-      );
+      if ("answer" in found) {
+        const outcome = await found.answer(input, context);
+        if (outcome === null) return null;
+        return {
+          ...toolResult(call, outcome.content, { error: outcome.error }),
+          ...(outcome.settings !== undefined && { settings: outcome.settings }),
+        };
+      }
+      return toolResult(call, await found.run(input, context));
     } catch (error) {
       if (isSchemaError(error) || isFatal(error)) throw error;
       signal?.throwIfAborted();
@@ -1149,4 +1150,38 @@ test("failFastParallel aborts sibling branches when one branch hits global Budge
     [...tree.nodes().values()].filter((n) => n.status === "running"),
     [],
   );
+});
+
+test("answerFatalAware supports resultTool outcomes, null deferral, and fatal rethrows", async () => {
+  const probe = resultTool(
+    {
+      name: "probe",
+      description: "Inspect status.",
+      schema: {
+        type: "object",
+        properties: { mode: { type: "string" } },
+        required: ["mode"],
+      },
+    },
+    async ({ mode }) => {
+      if (mode === "fatal") throw new BudgetExceededError("over budget");
+      if (mode === "defer") return null;
+      return {
+        content: [textPart(`ok:${mode}`)],
+        settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+      };
+    },
+  );
+
+  const answer = answerFatalAware([probe]);
+  await assert.rejects(
+    async () => answer(calls("p1", "probe", { mode: "fatal" })),
+    BudgetExceededError,
+  );
+  assert.equal(await answer(calls("p2", "probe", { mode: "defer" })), null);
+  const ok = await answer(calls("p3", "probe", { mode: "live" }));
+  assert.equal(ok?.type, "tool_result");
+  assert.deepEqual(ok?.settings, {
+    anthropic: { cache_control: { type: "ephemeral" } },
+  });
 });

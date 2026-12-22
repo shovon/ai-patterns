@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { resultTool } from "@ai-patterns/agent-loop";
 import { calls, standIn, toldSince, type Model } from "./stand-ins.ts";
 
 // #region step-adapter
@@ -79,15 +80,14 @@ import {
   toolFailure,
   toolResult,
   type Infer,
-  type Output,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { tool, type Tool, type ToolContext } from "@ai-patterns/agent-loop";
-
-type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
-};
+import {
+  tool,
+  type AnyTool,
+  type Tool,
+  type ToolContext,
+} from "@ai-patterns/agent-loop";
 
 export class RetryableToolError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -111,11 +111,17 @@ export const answerForWorkflow =
     const found = tools.find((known) => known.spec.name === call.name);
     if (!found) return null;
     try {
-      const context = signal ? { call, signal } : { call };
-      return toolResult(
-        call,
-        await found.run(parse(found.spec.schema, call.input) as never, context),
-      );
+      const input = parse(found.spec.schema, call.input) as never;
+      const context: ToolContext = signal ? { call, signal } : { call };
+      if ("answer" in found) {
+        const outcome = await found.answer(input, context);
+        if (outcome === null) return null;
+        return {
+          ...toolResult(call, outcome.content, { error: outcome.error }),
+          ...(outcome.settings !== undefined && { settings: outcome.settings }),
+        };
+      }
+      return toolResult(call, await found.run(input, context));
     } catch (error) {
       if (isSchemaError(error) || isTransient(error)) throw error;
       signal?.throwIfAborted();
@@ -125,6 +131,7 @@ export const answerForWorkflow =
 // #endregion transient-errors
 
 // #region sideband-streaming
+import type { LoopRequest } from "@ai-patterns/agent-loop";
 import { traced } from "@ai-patterns/observer";
 import {
   encodeChunks,
@@ -137,7 +144,7 @@ import {
  * `ChunkBuffer` backing `WorkflowChatTransport`).
  */
 export async function askModelWithSideband<
-  R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
+  R extends LoopRequest,
   Out extends Part,
 >(
   model: Takes<R, Out | ToolResult>,
@@ -364,6 +371,30 @@ test("answerForWorkflow converts domain errors to toolFailure while rethrowing t
     failure?.content[0]?.type === "text" ? failure.content[0].text : "",
     /unknown release 9\.9\.9/,
   );
+
+  // Also supports `resultTool()` outcomes, `settings`, `null` deferral, and transient throws.
+  const richDeploy = resultTool(deploySpec, async ({ version }) => {
+    if (version === "503") throw new RetryableToolError("upstream 503");
+    if (version === "approve") return null;
+    return {
+      content: [textPart(`deployed ${version}`)],
+      settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+    };
+  });
+  const richAnswer = answerForWorkflow([richDeploy]);
+  await assert.rejects(
+    async () => richAnswer(calls("c-3", "deploy", { version: "503" })),
+    RetryableToolError,
+  );
+  assert.equal(
+    await richAnswer(calls("c-4", "deploy", { version: "approve" })),
+    null,
+  );
+  const ok = await richAnswer(calls("c-5", "deploy", { version: "2.0.0" }));
+  assert.equal(ok?.type, "tool_result");
+  assert.deepEqual(ok?.settings, {
+    anthropic: { cache_control: { type: "ephemeral" } },
+  });
 });
 
 test("askModelWithSideband publishes incremental UIMessageChunks while returning a compact Reply", async () => {
