@@ -44,7 +44,7 @@ const ticket = parse(triageSchema, JSON.parse(raw));
 - **Combinable with tools:** You can pass both `tools` and `shape` in one request; the model runs tools first and formats its final answer to match `shape`.
 - **Three failure points:**
   1. The stream throws if the request fails (e.g., vendor rejects the schema).
-  2. `text()` throws if the turn did not end with `"stop"`.
+  2. `text()` throws if the final turn did not end with `"stop"` or still has pending tool calls.
   3. `JSON.parse()` or `parse()` throws if the output is invalid JSON or violates the schema.
 
 ## Cross-Vendor Schema Compatibility

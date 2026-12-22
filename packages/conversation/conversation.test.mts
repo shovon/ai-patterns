@@ -1266,6 +1266,40 @@ test("text() of several turns is the final answer only, and tool results are not
   await assert.rejects(text(played(toronto, stop, answer)), /no final answer/);
 });
 
+test("text() throws when the final turn leaves pending tool calls", async () => {
+  const ask = call("2", "ask_a_person", {});
+  // A turn with only a tool call is not an empty answer.
+  await assert.rejects(
+    text(played(toronto, stop)),
+    /no final answer: pending tool calls \(get_weather\)/,
+  );
+  // Preamble text before a tool call is not a final answer either.
+  await assert.rejects(
+    text(played(textPart("Let me check."), toronto, stop)),
+    /no final answer: pending tool calls \(get_weather\)/,
+  );
+  // Multiple pending tool calls in one turn are listed in order.
+  await assert.rejects(
+    text(played(toronto, ask, stop)),
+    /no final answer: pending tool calls \(get_weather, ask_a_person\)/,
+  );
+  // A multi-turn stream whose earlier call was answered still rejects if the final turn leaves a new call pending.
+  await assert.rejects(
+    text(played(toronto, stop, answer, textPart("One more thing."), ask, stop)),
+    /no final answer: pending tool calls \(ask_a_person\)/,
+  );
+  // Direct model call returning a tool call rejects through text().
+  const provider = scripted<TextPart | ToolCall>([
+    textPart("Checking."),
+    toronto,
+    stop,
+  ]);
+  await assert.rejects(
+    text(provider({ messages: [user(textPart("Weather?"))], tools: [weather] })),
+    /no final answer: pending tool calls \(get_weather\)/,
+  );
+});
+
 test("toolFailure() is what the model reads: the thrower's own words, with nothing put before them", () => {
   const said = (error: unknown) => toolFailure(toronto, error);
   const reads = (words: string): ToolResult => ({

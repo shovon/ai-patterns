@@ -679,6 +679,77 @@ test("an agent loop used as a tool of another may share a tool's name with it", 
   );
 });
 
+test("a sub-agent that stops on pending tool calls fails text() instead of returning empty or preamble text (#86)", async () => {
+  const leadWith = (sub: Model, requestTools?: readonly ToolSpec[]) =>
+    agentLoop(
+      async function* (request: Asked) {
+        const last = request.messages.at(-1);
+        if (last?.from === "tool") {
+          const [res] = last.content;
+          const body = textIn(res!.content);
+          yield textPart(res!.error ? `FAILED: ${body}` : `OK: ${body}`);
+          yield stop;
+          return;
+        }
+        yield calls("lead-1", "delegate", {});
+        yield stop;
+      },
+      [
+        tool(
+          { name: "delegate", description: "delegate", schema: none },
+          async (_input, { signal }) => [
+            textPart(
+              await text(
+                sub({
+                  messages: question,
+                  ...(requestTools ? { tools: requestTools } : {}),
+                  ...(signal ? { signal } : {}),
+                }),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+
+  // 1. Sub-agent stops on an unowned tool call alone.
+  const onlyPending = agentLoop(calling([z]), []);
+  assert.match(
+    await text(leadWith(onlyPending, [outside])({ messages: question })),
+    /^FAILED: no final answer: pending tool calls \(z\)$/,
+  );
+
+  // 2. Sub-agent emits preamble text before the unowned tool call.
+  const withPreamble = agentLoop(
+    speaking(() => [textPart("Let me check with someone."), z]),
+    [],
+  );
+  assert.match(
+    await text(leadWith(withPreamble, [outside])({ messages: question })),
+    /^FAILED: no final answer: pending tool calls \(z\)$/,
+  );
+
+  // 3. Sub-agent calls both an owned tool and an unowned tool in the same turn.
+  const mixed = agentLoop(calling([x, z]), [named("x", "owned")]);
+  assert.match(
+    await text(leadWith(mixed, [outside])({ messages: question })),
+    /^FAILED: no final answer: the reply ended on tool results$/,
+  );
+
+  // 4. Sub-agent hallucinates an unknown tool name even with no request.tools.
+  const hallucinated = agentLoop(
+    speaking(() => [
+      textPart("Looking it up."),
+      calls("sub-2", "nonexistent", {}),
+    ]),
+    [],
+  );
+  assert.match(
+    await text(leadWith(hallucinated)({ messages: question })),
+    /^FAILED: no final answer: pending tool calls \(nonexistent\)$/,
+  );
+});
+
 test("what a request repeats among its own tools is not looked at", async () => {
   const log: Asked[] = [];
   await run(agentLoop(calling([], log), []), {

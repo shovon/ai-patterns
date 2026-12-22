@@ -685,13 +685,18 @@ export const collect = async <S extends AsyncIterable<Part>>(
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
 
-/** The text of the final answer. Throws unless the last message is a finished model turn. */
+/** The text of the final answer. Throws unless the last message is a finished model turn with no pending tool calls. */
 export const text = async (stream: AsyncIterable<Part>): Promise<string> => {
   const reply = await collect(stream);
   const last = reply.at(-1);
   if (last?.from !== "model")
     throw new Error("no final answer: the reply ended on tool results");
   if (last.end !== "stop") throw new Error(`model stopped early: ${last.end}`);
+  const pending = pendingToolCalls(reply);
+  if (pending.length > 0)
+    throw new Error(
+      `no final answer: pending tool calls (${pending.map((call) => call.name).join(", ")})`,
+    );
   // A paused turn and the turns that continue it are one answer.
   let first = reply.length - 1;
   while (isPaused(reply[first - 1])) first--;
