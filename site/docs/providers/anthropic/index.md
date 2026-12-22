@@ -1,6 +1,6 @@
 # Anthropic Provider
 
-`@ai-patterns/provider-anthropic` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek, Kimi, Ollama, and OpenRouter.
+`@ai-patterns/provider-anthropic` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as Alibaba Cloud Model Studio (Qwen), DeepSeek, Kimi, Ollama, and OpenRouter.
 
 ## Installation & Setup
 
@@ -155,6 +155,7 @@ const answer = await text(
 
 | Vendor | Recommended Name | Base URL | Verified | Key Unsupported Features & Caveats |
 |---|---|---|---|---|
+| [Alibaba Cloud Model Studio (Qwen)](#alibaba-cloud-model-studio-qwen) | `"alibaba"` | `https://dashscope-intl.aliyuncs.com/apps/anthropic` (region/plan-scoped) | 2026-12-22 | Base URL must match the key's region and billing plan (`401`/`403` otherwise); silently ignores Anthropic native tools, document citations, images on text-only `qwen-plus`, `tool_choice` with thinking enabled, and `enable_thinking`; `usage.reasoning` is omitted (folded into `usage.output`). |
 | [DeepSeek](#deepseek-anthropic-compatible-endpoint) | `"deepseek"` | `https://api.deepseek.com/anthropic` | 2026-12-21 | Silently ignores `request.shape`, document citations, images on `deepseek-v4-pro`, and `tool_choice` with thinking enabled; refuses inline PDFs (`400`) and non-search Anthropic native tools (`422`); mid-tool-loop handoffs into thinking mode fail without thinking blocks. |
 | [Kimi](#kimi-anthropic-compatible-endpoint) | `"kimi"` | `https://api.moonshot.ai/anthropic` | 2026-12-22 | Refuses all `document` blocks (PDFs, plain text, citations) (`400`), image URLs (`400`), and specified `tool_choice` while thinking is enabled (`400`); silently ignores `web_search_20260209`, `bash_20250124`, and `code_execution_20250825` (only `web_search_20250305` runs, without `source` citations). |
 | [Ollama](#ollama-local-anthropic-compatible-endpoint) | `"ollama"` | `http://localhost:11434` | 2026-12-04 | Silently ignores `request.shape`, specified `tool_choice`, PDFs, `num_ctx`, and context overflow truncation; rejects image URLs; native tools return `"unavailable"`. |
@@ -207,8 +208,73 @@ messages.push(
 - **Mid-tool-loop thinking caveat:** Switching between completed user turns (including earlier turns that finished calling tools) works in both directions. Switching from Anthropic to DeepSeek *mid-tool-loop*—after an Anthropic `tool_call` and its `tool_result`, before the final assistant reply—fails on DeepSeek in thinking mode (`400: The content[].thinking in the thinking mode must be passed back to the API`) because `deepseekKit.cleaned()` strips Anthropic's `thinking` block. Complete the active tool loop before switching to DeepSeek in thinking mode, or send `thinking: { type: "disabled" }` / `deepseek-chat` for that continuation.
 - **Without `cleaned()`:** Both providers forward all `native` parts as-is regardless of namespace. Never point `anthropic(client)` at a third-party vendor, or its thinking blocks will be labeled `"anthropic"` and `cleaned()` will be unable to separate them.
 - **Hints and sources:** Sources, toolset metadata, and per-part hints require no cleanup because each provider reads only its own namespace entry.
-- **Multi-vendor routers (OpenRouter):** Use one name per OpenRouter dialect (such as `named("openrouter")`) even when one conversation switches between Claude, GPT, Gemini, and DeepSeek models through OpenRouter—OpenRouter strips incompatible foreign thinking and server-tool blocks server-side while forwarding valid Claude signatures. Still keep OpenRouter's name separate from `"anthropic"`: even for the same Claude model pinned to `provider: { only: ["Anthropic"] }`, direct Anthropic rejects uncleaned OpenRouter Claude thinking blocks with `Invalid signature in thinking block`.
+- **Multi-vendor platforms (OpenRouter, Model Studio):** Use one name per dialect (such as `named("openrouter")` or `named("alibaba")`) even when one conversation switches between multiple model families served at the same address—OpenRouter strips incompatible foreign thinking and server-tool blocks server-side while forwarding valid Claude signatures, and Model Studio accepts cross-model thinking handoffs (`qwen3.7-plus` ↔ `deepseek-v4-pro`, `kimi-k3`, `glm-5.4`, `qwen4-max`) under one namespace. Still keep the platform's name separate from direct vendor providers (`"anthropic"`, `"deepseek"`, `"kimi"`): even for the same Claude model pinned to `provider: { only: ["Anthropic"] }`, direct Anthropic rejects uncleaned OpenRouter Claude thinking blocks with `Invalid signature in thinking block`.
 - **Settings still require closure binding:** `request.settings` is untagged and shares one TypeScript type across names. Bind settings per provider as shown in [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks).
+
+## Alibaba Cloud Model Studio (Qwen)
+
+Alibaba Cloud Model Studio (hosted on DashScope) exposes an Anthropic-compatible `/apps/anthropic` endpoint (`POST /apps/anthropic/v1/messages`) that serves Qwen models alongside third-party models such as DeepSeek, Kimi, and GLM. **The base URL goes with your API key's region and billing plan**—using a key at a different region or plan address fails with `401` or `403`:
+
+- **Pay-as-you-go (use for your own products):** Use the shared regional URL (`https://dashscope-intl.aliyuncs.com/apps/anthropic` for Singapore, `https://dashscope.aliyuncs.com/apps/anthropic` for Beijing) or your console's workspace-scoped URL (`https://{WorkspaceId}.<region>.maas.aliyuncs.com/apps/anthropic`). Do not append `/v1`.
+- **Subscription plans (Coding Plan / Token Plan):** `https://coding-intl.dashscope.aliyuncs.com/apps/anthropic` and `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic` use separate `sk-sp-` keys intended for coding tools, not your own products.
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { named } from "@ai-patterns/provider-anthropic";
+
+const { provider, cleaned } = named("alibaba");
+
+const modelStudio = provider(
+  new Anthropic({
+    baseURL: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
+    apiKey: process.env.DASHSCOPE_API_KEY,
+  }),
+);
+
+const answer = await text(
+  modelStudio({
+    messages: cleaned([user(textPart("Write a haiku about rain."))]),
+    settings: { model: "qwen3.7-plus", max_tokens: 4096 },
+  }),
+);
+```
+
+- **Canonical name (`"alibaba"`):** Because Model Studio serves multiple model families (`qwen*`, `deepseek-*`, `kimi-*`, `glm-*`) at the same `/apps/anthropic` address and handles cross-model thinking handoffs transparently across them, name the platform (`named("alibaba")`) rather than `"qwen"`. Keep `"alibaba"` distinct from direct `"anthropic"`, `"deepseek"`, or `"kimi"` providers and from other Model Studio dialects (such as `"alibaba-chat"` or `"alibaba-responses"`).
+- **Models:** On Singapore pay-as-you-go, `qwen-plus`, `qwen-flash`, `qwen3-vl-plus`, `qwen3.6-plus`, `qwen3.7-plus`, `qwen3.7-max`, `qwen3.8-max`, `qwen4-35b-a3b`, and `qwen4-max` resolve on `/apps/anthropic/v1/messages`, along with third-party models including `deepseek-v4-pro`, `deepseek-v4.1-flash`, `glm-5.1`, `glm-5.4`, `kimi-k3`, and `kimi-k2.7-code`. `claude-*` names and retired IDs such as `qwen3.5-plus` return `400 Model not exist`.
+- **Thinking & signatures:** Control thinking with Anthropic's standard `thinking` parameter (`thinking: { type: "disabled" }`, `thinking: { type: "enabled", budget_tokens }`, or `thinking: { type: "adaptive", display: "summarized" }`); Alibaba's OpenAI-style `enable_thinking` field is ignored on `/apps/anthropic`. Models such as `qwen3.7-plus` and `qwen4-max` enable thinking by default, stream `reasoning` parts, and emit `native` thinking blocks with `signature: ""` (or a non-empty encrypted signature on `qwen4-max` when `thinking: { type: "adaptive", display: "summarized" }` is set). Reasoning tokens are folded into `usage.output` rather than `usage.reasoning`, and `max_tokens` caps text output rather than total thinking + text tokens on `qwen3.7-plus`. Model Studio does not fail on tampered/omitted signatures or stripped thinking blocks during mid-tool-loop continuations.
+- **Tool-call IDs:** Model Studio emits unique `toolu_<24hex>` IDs (for example, `toolu_4539ecc492494819b3544101`), which pass Anthropic's `fitsId()` unchanged. In the reverse direction, Model Studio accepts Anthropic `toolu_...`, DeepSeek `call_00_...`, Kimi `<name>_<idx>_<hex>`, and `toolu_fitted_...` IDs on both completed turns and mid-tool-loop continuations.
+
+### Model Studio Behavioral Caveats
+
+| Request Feature | Model Studio Behavior (`https://dashscope-intl.aliyuncs.com/apps/anthropic`) |
+|---|---|
+| `request.shape` (structured outputs via `output_config.format`) | Enforced JSON Schema output on `qwen-plus` and `qwen3.7-plus` (including with thinking enabled, `minimum`/`maximum`, and omitted `additionalProperties` without `fitted()`). |
+| Images (`image/png`, URLs) | Both raw bytes and image URLs work on multimodal models (`qwen3.7-plus`, `qwen4-max`, `qwen3-vl-plus`). Silently ignored without error on text-only `qwen-plus`. |
+| Documents (`application/pdf`, `text/plain`) | Both inline PDF bytes and inline plain-text bytes are read by the model (`qwen-plus`). |
+| Document `citations: { enabled: true }` | Silently ignored; model reads the document text but emits zero `source` parts. |
+| `tool_choice` naming a specific tool | Silently ignored when thinking is enabled (`qwen3.7-plus`); honoured when `thinking: { type: "disabled" }` or on non-thinking `qwen-plus`. |
+| Per-tool `strict: true` | Accepted without error even on schemas Anthropic rejects (`additionalProperties: true`). |
+| Prompt caching (`cache_control: { type: "ephemeral" }`) | Supported (`cache_creation_input_tokens` and `cache_read_input_tokens` reported). Implicit prefix caching also triggers without `cache_control`. |
+| Anthropic native tools (`request.settings.tools`) | `web_search_20250305`, `web_search_20260209`, `bash_20250124`, and `code_execution_20250825` are all silently ignored (HTTP 200; model reports no tool is available). |
+| `betas` (`anthropic-beta` header) | Accepted without error. |
+| `thinking` vs. `enable_thinking` | Standard Anthropic `thinking` toggles reasoning; OpenAI-style `enable_thinking` is silently ignored on `/apps/anthropic`. |
+| Tool-call IDs (`toolu_<24hex>`) | Model Studio's IDs pass `fitsId()` unchanged; Model Studio accepts foreign `toolu_...`, `call_00_...`, and Kimi IDs on completed turns and mid-tool-loop. |
+
+### Comparing Model Studio's Three API Endpoints
+
+Model Studio serves Qwen over three dialects under the same regional/workspace host: Anthropic Messages (`/apps/anthropic`), OpenAI Chat Completions (`/compatible-mode/v1`), and OpenAI Responses (`/compatible-mode/v1/responses`; the older `/api/v2/apps/protocols/compatible-mode/v1/responses` path is deprecated).
+
+| Capability | Anthropic (`@ai-patterns/provider-anthropic` at `/apps/anthropic`) | Chat Completions (`@ai-patterns/provider-chat-completions` at `/compatible-mode/v1`) | OpenAI Responses (`@ai-patterns/provider-openai` at `/compatible-mode/v1`) |
+|---|---|---|---|
+| Reasoning / thinking | Streamed `reasoning` parts + `native` thinking round-trip; `usage.reasoning` omitted (folded into `usage.output`) | Captured in `turn.details[name].unread.reasoning_content` (not streamed as `reasoning` or replayed); `usage.reasoning` populated with `include_usage: true` | Streamed `reasoning` parts + `native` reasoning items; `usage.reasoning` populated |
+| System prompts (`request.system`) | Supported (`system`) | Supported (`system` message) | Supported (`instructions` is now accepted and honoured) |
+| Structured outputs (`request.shape`) | Enforced JSON Schema (`output_config.format`) | Enforced JSON Schema (`response_format: { type: "json_schema" }`), plus `json_object` | Silently ignored on `qwen-plus` (model replies in prose) |
+| Function tool round-trips | Supported across tested models | Supported | Works on `qwen3.7-plus`; `qwen-plus` fails with a server-side `400` validation error on tool results |
+| Built-in web search | Anthropic native `web_search_*` tools silently ignored | DashScope `enable_search: true` / `search_options` (extra fields on `request.settings`) | OpenAI-style `tools: [{ type: "web_search" }]` runs server-side |
+| Dialect-specific notes | Best default for streamed thinking, inline PDFs, and enforced `request.shape` together | Supports `response_format: { type: "json_object" }`, `enable_search`, `logprobs`, and explicit `usage.reasoning` | Server caps input context at ~80% of nominal window with silent truncation (per Alibaba docs); supports `previous_response_id` / `background` |
+
+If one conversation mixes multiple Model Studio dialects, assign distinct names (for example, `named("alibaba")`, `named("alibaba-chat")`, and `named("alibaba-responses")`) so `cleaned()` isolates their wire formats.
 
 ## DeepSeek (Anthropic-Compatible Endpoint)
 
@@ -481,8 +547,16 @@ For reusable provider wrappers that attach timeouts, headers, or capture respons
 ## Live API Verification Notes
 
 <details>
-<summary>Cloud SDKs, DeepSeek, Kimi, and Ollama test logs (2026-12-04 to 2026-12-22)</summary>
+<summary>Cloud SDKs, Alibaba Cloud Model Studio, DeepSeek, Kimi, and Ollama test logs (2026-12-04 to 2026-12-22)</summary>
 
+- **Alibaba Cloud Model Studio (`https://dashscope-intl.aliyuncs.com/apps/anthropic` and `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`, tested live on 2026-12-22):**
+  - **Models, regions & plans:** `GET https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models` listed 107 models including Qwen (`qwen-plus`, `qwen-flash`, `qwen3-vl-plus`, `qwen3.6-plus`, `qwen3.7-plus`, `qwen3.7-max`, `qwen3.8-max`, `qwen4-35b-a3b`, `qwen4-max`) and third-party families (`deepseek-v4-pro`, `deepseek-v4.1-flash`, `glm-5.1`–`glm-5.4`, `kimi-k3`, `kimi-k2.7-code`). All of these resolved on `/apps/anthropic/v1/messages`; `qwen3.5-plus` and `claude-sonnet-5-5` returned `400 Model not exist`. Using the Singapore pay-as-you-go key against Beijing returned `401` on `/compatible-mode/v1/models` and `403 invalid api-key` on `/apps/anthropic/v1/messages`; Coding Plan `/apps/anthropic/v1/messages` returned `401`. Workspace-scoped URLs (`https://{WorkspaceId}.<region>.maas.aliyuncs.com/apps/anthropic`) were documented from Alibaba's docs and not tested live.
+  - **Core, tools, cancellation, betas (`qwen-plus` & `qwen3.7-plus`):** Verified streamed replies (`Authorization: Bearer`, `id: "msg_<uuid>"`, `end: "stop"`, `stop_reason: "end_turn"`), incremental `tool_input` streaming + tool-result round-trip, `AbortSignal` cancellation (`APIUserAbortError`), `max_tokens: 16` truncation on `qwen-plus` (`end: "length"`, `stop_reason: "max_tokens"`), and `betas: ["prompt-caching-2024-07-31"]`. On `qwen3.7-plus` with default thinking enabled, `max_tokens` capped text output rather than total thinking + text tokens (`max_tokens: 16` on `"17 * 23"` still ran 615 chars of reasoning and ended with `end: "stop"`, `output: 273`; `"Count from 1 to 200"` with `max_tokens: 16` hung >100s in reasoning).
+  - **Thinking & same-endpoint multi-vendor handoffs (`qwen-plus`, `qwen3.7-plus`, `qwen4-max`):** `qwen3.7-plus` and `qwen4-max` enabled thinking by default (`reasoning` parts + `native` thinking blocks with `signature: ""`, `usage.reasoning` omitted), disabled cleanly with `thinking: { type: "disabled" }`, and ignored OpenAI-style `enable_thinking`. Enabling thinking on `qwen-plus` hit `503 InternalError.Algo` capacity throttling / timeout. Under `thinking: { type: "adaptive", display: "summarized" }`, `qwen4-max` emitted a 174–232-byte non-empty `signature`. Mid-tool-loop continuations on `qwen3.7-plus` succeeded with thinking kept, tampered signature, omitted signature, and stripped thinking (thinking on or off); `qwen4-max` also accepted tampered summarized signatures. Uncleaned same-endpoint handoffs (`qwen3.7-plus` → `deepseek-v4-pro`, `kimi-k3`, `glm-5.4`, `qwen4-max`; `deepseek-v4-pro` → `qwen3.7-plus`; `qwen4-max` summarized → `deepseek-v4-pro`) all succeeded on completed turns and mid-tool-loop.
+  - **Tool-call IDs & cross-vendor crossings:** Parallel and multi-turn tool calls on `qwen3.7-plus` emitted unique `toolu_<24hex>` IDs (`toolu_4539ecc492494819b3544101`, `toolu_b0481cdd88a04be68445409d`, `toolu_7e4049d5f83a4cbebdd5abdb`), all passing `fitsId()` unchanged. Model Studio accepted synthetic Anthropic `toolu_01...`, DeepSeek `call_00_...`, Kimi `get_weather_0_a1b2c3d4`, and `toolu_fitted_0` IDs on completed turns and mid-tool-loop. Live `Model Studio Qwen → DeepSeek`, `DeepSeek → Model Studio Qwen (mid-loop)`, and `Model Studio Qwen → Kimi` crossings succeeded; wire-level `anthropicParams(anthropicCleaned(qwenHistory))` stripped thinking blocks and kept `toolu_<24hex>` IDs unchanged (live direct Anthropic crossings skipped because `ANTHROPIC_API_KEY` returned `401`).
+  - **Silent drops vs. supported features:** Raw PNG bytes worked on `qwen3.7-plus`, `qwen4-max`, and `qwen3-vl-plus` (`"Red"` / `"red"`) and image URLs worked on `qwen3.7-plus` (`"Woman and dog on beach."`), whereas text-only `qwen-plus` silently ignored PNG bytes (`"NO_IMAGE"`). Inline PDF bytes (`"SECRET-CODE-42"`) and inline `text/plain` bytes (`"ALBATROSS"`) worked on `qwen-plus`. `request.shape` enforced valid JSON Schema on `qwen-plus` and on `qwen3.7-plus` with thinking on (accepting `minimum`/`maximum` and omitted `additionalProperties`). `cache_control: { type: "ephemeral" }` wrote and hit `3803` tokens, and implicit prefix caching hit `4864` tokens without `cache_control`. `citations: { enabled: true }` emitted `0` `source` parts; `tool_choice` specified was silently ignored with thinking enabled (`qwen3.7-plus`) and honoured with thinking off; `strict: true` accepted `additionalProperties: true`; all four Anthropic native tools (`web_search_20250305`, `web_search_20260209`, `bash_20250124`, `code_execution_20250825`) were silently ignored (`"NO_TOOL"`).
+  - **Chat Completions & Responses spot-checks (`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`):** On Chat Completions (`@ai-patterns/provider-chat-completions`), verified `qwen-plus` plain reply + `include_usage`, `qwen3.7-plus` `usage.reasoning: 150` + `unread.reasoning_content`, `request.shape` (`json_schema`), `response_format: { type: "json_object" }`, and acceptance of `logprobs` and `enable_search: true`. On Responses (`@ai-patterns/provider-openai`), verified `request.system` (`instructions`) is accepted and honoured on `qwen-plus` and `qwen3.7-plus` (`"ZEBRA: Hello!"`), `developer`-role input messages work, `qwen3.7-plus` streams `reasoning` + `native` `"reasoning"` + `usage.reasoning: 260` and completes tool loops (`call_...`), built-in `tools: [{ type: "web_search" }]` runs server-side, `request.shape` is silently ignored on `qwen-plus` (prose reply), and `qwen-plus` tool-result round-trips fail with server-side `400 InternalError.Algo.InvalidParameter` (`role: 'tool' must be one of user,assistant,system,function`).
+  - **Reproducible scripts:** Kept in `playground/anthropic-compat/` (`qwen-models.ts`, `qwen-followup.ts`, `qwen-dialects.ts`).
 - **Bedrock, Vertex AI, and Foundry SDKs:** Verified with mocked `fetch` that each client targets the expected cloud endpoint URL and that full responses are parsed identically to `Anthropic`. None were run against live cloud deployments, and cross-cloud history portability was not tested live.
 - **DeepSeek (`https://api.deepseek.com/anthropic` and `https://api.deepseek.com/v1`, tested live on 2026-12-21):**
   - **Core, tools, cancellation, betas (`deepseek-v4-pro`):** Verified plain streamed replies (`Authorization: Bearer`, `end: "stop"`, `stop_reason: "end_turn"`, `usage.reasoning` populated via `output_tokens_details.thinking_tokens`), incremental `tool_input` streaming + tool result round-trip (`call_00_...` ID passes `fitsId()`), `AbortSignal` cancellation (`APIUserAbortError`), `max_tokens: 16` truncation (`end: "length"`, `stop_reason: "max_tokens"`), and `betas: ["prompt-caching-2024-07-31"]` (`anthropic-beta` header accepted). Verified `deepseek-v4-pro`, `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner`, `claude-opus-5-5`, and `claude-sonnet-5-5` all resolve on `/anthropic/v1/messages`.
