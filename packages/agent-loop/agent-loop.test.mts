@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   append,
   collect,
+  file,
   isEnd,
   isSchemaError,
   isToolResult,
@@ -32,11 +33,18 @@ import type {
 } from "@ai-patterns/provider-anthropic";
 import {
   agentLoop,
+  agentWith,
   answerWith,
+  attachTurn,
   firstAnswer,
   loop,
+  resultTool,
+  sequential,
   tool,
   type Answer,
+  type ResultTool,
+  type Session,
+  type ToolOutcome,
 } from "./agent-loop.ts";
 
 // ── Stand-ins, and what the tests are made of ───────────────────────────────
@@ -906,6 +914,218 @@ test("`loop` with `firstAnswer` resolves resumed pending calls across all handle
   assert.equal(textIn(flat[3]!.content), "from a and from b");
 });
 
+// ── Rich tool results and conditional deferral with `resultTool` (#80) ───────
+
+test("`resultTool` returns rich failures (error: true with FilePart) and outbound settings alongside plain tools in `agentLoop`", async () => {
+  const png = new Uint8Array([137, 80, 78, 71]);
+  const openPage = resultTool(
+    {
+      name: "open_page",
+      description: "Navigate to a URL and capture the page.",
+      schema: {
+        type: "object",
+        properties: { url: { type: "string" } },
+        required: ["url"],
+      },
+    },
+    async ({ url }, { call, signal }) => {
+      assert.equal(call?.name, "open_page");
+      assert.equal(signal, undefined);
+      if (url.includes("broken")) {
+        return {
+          content: [textPart(`Failed to load ${url}`), file("image/png", png)],
+          error: true,
+        };
+      }
+      return {
+        content: [textPart(`Loaded ${url}`)],
+        settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+      };
+    },
+  );
+
+  const okCall = calls("c1", "open_page", { url: "https://example.test" });
+  const failCall = calls("c2", "open_page", { url: "https://broken.test" });
+  const made = agentLoop(calling([x, okCall, failCall]), [named("x"), openPage]);
+  const history = await run(made, { messages: question });
+
+  const toolMsg = history[2]!;
+  assert.equal(toolMsg.from, "tool");
+  assert.equal(toolMsg.content.length, 3);
+
+  const [plainRes, okRes, failRes] = toolMsg.content;
+  assert.equal(plainRes!.id, x.id);
+  assert.equal(plainRes!.error, undefined);
+  assert.equal(plainRes!.settings, undefined);
+
+  assert.equal(okRes!.id, okCall.id);
+  assert.equal(okRes!.error, undefined);
+  assert.deepEqual(okRes!.settings, {
+    anthropic: { cache_control: { type: "ephemeral" } },
+  });
+  assert.equal(textIn(okRes!.content), "Loaded https://example.test");
+
+  assert.equal(failRes!.id, failCall.id);
+  assert.equal(failRes!.error, true);
+  assert.equal(failRes!.settings, undefined);
+  assert.equal(failRes!.content.length, 2);
+  assert.deepEqual(failRes!.content[0], textPart("Failed to load https://broken.test"));
+  assert.deepEqual(failRes!.content[1], file("image/png", png));
+});
+
+test("`resultTool` returning `null` pauses `agentLoop` / `agentWith` for conditional approval and falls through in `firstAnswer`", async () => {
+  const guardedBash = resultTool(
+    {
+      name: "bash",
+      description: "Run a shell command.",
+      schema: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    },
+    async ({ command }) => {
+      if (command.startsWith("rm ")) return null;
+      return { content: [textPart(`ran:${command}`)] };
+    },
+  );
+
+  const safeCall = calls("b1", "bash", { command: "git status" });
+  const riskyCall = calls("b2", "bash", { command: "rm -rf tmp" });
+
+  // 1. Inside `agentLoop`: safe call runs, risky call stays pending until caller approves.
+  const made = agentLoop(calling([safeCall, riskyCall]), [guardedBash]);
+  const paused = await run(made, { messages: question });
+  assert.deepEqual(
+    pendingToolCalls(paused).map((c) => c.id),
+    ["b2"],
+  );
+  const resumed = await run(made, {
+    messages: append(paused, toolResult(riskyCall, [textPart("approved:rm")])),
+  });
+  assert.equal(waitingOn(resumed), "");
+  assert.equal(textIn(resumed.at(-1)!.content), "approved:rm and ran:git status");
+
+  // 2. Inside `agentWith` + `Session`: persists partial turn and resumes cleanly.
+  let live: readonly AnyMessage[] = [];
+  const session: Session = {
+    messages: () => live,
+    set: (next) => {
+      live = next;
+    },
+    commitTurn: (reply, results) => {
+      live = attachTurn(live, reply, results);
+    },
+  };
+  const sessionAgent = agentWith(
+    calling([safeCall, riskyCall]),
+    [guardedBash],
+    session,
+    sequential,
+  );
+  for await (const _ of sessionAgent({ messages: question })) {
+    // consume until pause
+  }
+  assert.deepEqual(
+    pendingToolCalls(live).map((c) => c.id),
+    ["b2"],
+  );
+  const final = await text(
+    sessionAgent({
+      messages: append(live, toolResult(riskyCall, [textPart("approved:rm")])),
+    }),
+  );
+  assert.equal(final, "approved:rm and ran:git status");
+
+  // 3. Inside `firstAnswer`: returning `null` falls through to the next handler.
+  const fallback: Answer = (call) =>
+    toolResult(call, [textPart(`fallback:${call.name}`)], { error: true });
+  const combined = firstAnswer(answerWith([guardedBash]), fallback);
+  const safeRes = await combined(safeCall);
+  assert.ok(safeRes !== null && !safeRes.error);
+  assert.equal(textIn(safeRes.content), "ran:git status");
+
+  const riskyRes = await combined(riskyCall);
+  assert.ok(riskyRes !== null && riskyRes.error === true);
+  assert.equal(textIn(riskyRes.content), "fallback:bash");
+});
+
+test("`resultTool` shares `answerWith` error, schema, abort, context, duplicate-name, and direct-call behavior", async () => {
+  const controller = new AbortController();
+  const seen: unknown[] = [];
+  const inspect = resultTool(
+    {
+      name: "inspect",
+      description: "Inspect input.",
+      schema: {
+        type: "object",
+        properties: { item: { type: "string" } },
+        required: ["item"],
+      },
+    },
+    async ({ item }, { signal, call }) => {
+      seen.push(item, signal, call);
+      return { content: [textPart(item)] };
+    },
+  );
+
+  // Direct call defaults context to `{}` and infers non-null `ToolOutcome` directly.
+  const direct = await inspect.answer({ item: "tea" });
+  assert.deepEqual(direct, { content: [textPart("tea")] });
+  assert.deepEqual(seen, ["tea", undefined, undefined]);
+
+  // Runtime throw becomes `toolFailure`.
+  const throwing = resultTool(
+    { name: "x", description: "x", schema: none },
+    async () => {
+      throw new Error("boom");
+    },
+  );
+  const failed = await answerWith([throwing])(x);
+  assert.ok(failed !== null && failed.error === true);
+  assert.equal(textIn(failed.content), "boom");
+
+  // Invalid model input becomes `toolFailure`.
+  const badInput = await answerWith([inspect])(calls("i1", "inspect", {}));
+  assert.ok(badInput !== null && badInput.error === true);
+
+  // SchemaError is rethrown, not turned into `toolFailure`.
+  const brokenSchema = resultTool(
+    {
+      name: "x",
+      description: "x",
+      schema: {
+        type: "object",
+        properties: { a: { type: "string", pattern: "^a" } },
+      },
+    },
+    async () => ({ content: [textPart("ok")] }),
+  );
+  await assert.rejects(
+    async () => answerWith([brokenSchema])(x),
+    isSchemaError,
+  );
+
+  // Aborted signal is rethrown, not turned into `toolFailure`.
+  const aborted = resultTool(
+    { name: "x", description: "x", schema: none },
+    async () => {
+      controller.abort(new Error("cancelled by user"));
+      throw new Error("ignored");
+    },
+  );
+  await assert.rejects(
+    async () => answerWith([aborted])(x, controller.signal),
+    /cancelled by user/,
+  );
+
+  // Duplicate name between a `tool` and a `resultTool` is rejected synchronously.
+  assert.throws(
+    () => agentLoop(calling([x]), [named("x"), throwing]),
+    /two tools are named x/,
+  );
+});
+
 // ── By the compiler: none of what follows is called ─────────────────────────
 
 const weather = tool(
@@ -933,7 +1153,38 @@ void (() => {
   const _missingReturn: Answer = async (call) => {
     if (call.name === "x") return toolResult(call, [textPart("ok")]);
   };
-  void [_undefinedAnswer, _missingReturn];
+  // @ts-expect-error resultTool rejects `undefined` (missing return branch) under strictNullChecks (#80)
+  const _missingOutcome = resultTool(weather.spec, async ({ city }) => {
+    if (city === "Lima") return { content: [textPart("ok")] };
+  });
+  // @ts-expect-error resultTool reads only what its schema names (#80)
+  const _badField = resultTool(weather.spec, async ({ country }) => ({
+    content: [textPart(country)],
+  }));
+  // Non-deferring `resultTool` infers `ToolOutcome` directly without `| null`.
+  const nonDeferring = resultTool(weather.spec, async ({ city }) => ({
+    content: [textPart(city)],
+  }));
+  const _directOutcome: Promise<ToolOutcome> = nonDeferring.answer({
+    city: "Lima",
+  });
+  // Deferring `resultTool` infers `ToolOutcome | null` and satisfies `ResultTool`.
+  const deferring = resultTool(weather.spec, async ({ city }) =>
+    city === "secret" ? null : { content: [textPart(city)] },
+  );
+  const _maybeOutcome: Promise<ToolOutcome | null> = deferring.answer({
+    city: "Lima",
+  });
+  const _asResultTool: ResultTool<typeof weather.spec> = deferring;
+  void [
+    _undefinedAnswer,
+    _missingReturn,
+    _missingOutcome,
+    _badField,
+    _directOutcome,
+    _maybeOutcome,
+    _asResultTool,
+  ];
 });
 
 // A model whose request names no `system` works directly with `agentLoop`.

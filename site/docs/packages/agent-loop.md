@@ -196,6 +196,70 @@ const weather = tool(
 - **Return value:** `run` resolves to `Output` (an ordered array of text and file parts accepted by `toolResult()`).
 - **Error handling:** If `run` throws a runtime error, `answerWith()` returns a `toolFailure` part to the model and the loop continues.
 
+### `resultTool(spec, answer)`
+
+Pairs a `ToolSpec` with a typed runner returning a full `ToolOutcome` (`content`, optional `error`, and outbound provider `settings`)—or `null` to leave the call pending—so rich-result tools stay inside `agentLoop()` and `agentWith()`.
+
+```ts
+export type ToolOutcome = Omit<ToolResult, "type" | "id" | "details">;
+
+export type ResultTool<
+  S extends ToolSpec,
+  Out extends ToolOutcome | null = ToolOutcome | null,
+> = {
+  spec: S;
+  answer: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Out>;
+};
+
+export const resultTool: <
+  const S extends ToolSpec,
+  Out extends ToolOutcome | null,
+>(
+  spec: S,
+  answer: (input: Infer<S["schema"]>, context: ToolContext) => Promise<Out>,
+) => ResultTool<S, Out>;
+```
+
+```ts
+import { file, textPart } from "@ai-patterns/conversation";
+import { agentLoop, resultTool } from "@ai-patterns/agent-loop";
+
+const openPage = resultTool(
+  {
+    name: "open_page",
+    description: "Navigate to a URL and capture the page.",
+    schema: {
+      type: "object",
+      properties: { url: { type: "string" } },
+      required: ["url"],
+    },
+  },
+  async ({ url }, { signal }) => {
+    if (url.startsWith("file://")) return null; // pause for caller approval
+    const { ok, html, screenshot } = await visit(url, { signal });
+    if (!ok) {
+      return {
+        content: [
+          textPart(`Failed to load ${url}`),
+          file("image/png", screenshot),
+        ],
+        error: true,
+      };
+    }
+    return {
+      content: [textPart(html), file("image/png", screenshot)],
+      settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+    };
+  },
+);
+```
+
+- **Mixes directly with `tool()`:** Pass `Tool<S>` and `ResultTool<S>` values together in `agentLoop(model, [plain, openPage])`, `agentWith(...)`, and `answerWith(...)`, keeping schema `parse()`, `isSchemaError` / abort rethrowing, `toolFailure()` fallback, duplicate-name checks, and `request.tools` merging.
+- **Rich failures and outbound `settings`:** Return `{ content, error: true }` to send files or multiple parts on failure, or `{ content, settings }` to attach per-result provider hints such as Anthropic `cache_control`. `details` is omitted because `details` carries inbound provider metadata.
+- **Conditional deferral (`null`):** Return `null` to leave the call pending in `pendingToolCalls()` (for input-dependent human approval inside `agentLoop()` / `agentWith()`) or fall through to the next handler in `firstAnswer()`. Under `tsc --strict`, forgetting a `return` branch is a compile error (`undefined` fails `Out extends ToolOutcome | null`).
+- **Precise direct-call inference:** Because `Out` is preserved on `ResultTool<S, Out>`, a `resultTool()` that never returns `null` infers `Promise<ToolOutcome>` on direct `openPage.answer(input)` calls (with `context` defaulting to `{}`), while a deferring one infers `Promise<ToolOutcome | null>`.
+- **No-`ToolSpec` vendor tools:** Tools declared via provider settings rather than `ToolSpec` (such as Anthropic's `bash`, `computer_toolset`, or `browser_toolset`) continue using custom `Answer` handlers composed with `firstAnswer()`.
+
 ### `loop(model, answer)`
 
 Turns a provider into a looping provider driven by an `Answer` callback. `loop()` adds no system instructions and no tool specs to the request.
@@ -260,9 +324,10 @@ export const answerWith: (tools: readonly AnyTool[]) => Answer;
 For each incoming `ToolCall`, `answerWith(tools)`:
 
 1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `null` (leaving the call pending).
-2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal ? { call, signal } : { call })`.
-3. Wraps the returned `Output` with `toolResult(call, output)`.
-4. On thrown errors:
+2. Validates `call.input` with `parse(found.spec.schema, call.input)` and invokes the tool with `signal ? { call, signal } : { call }`:
+   - For a `tool()`: awaits `found.run(parsed, context)` and wraps the returned `Output` with `toolResult(call, output)`.
+   - For a `resultTool()`: awaits `found.answer(parsed, context)`. If `null`, returns `null`; otherwise constructs `toolResult(call, outcome.content, { error: outcome.error })` and attaches `outcome.settings` when defined.
+3. On thrown errors:
    - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).
    - Calls `signal?.throwIfAborted()` so request cancellations propagate instead of becoming tool failures.
    - Otherwise returns `toolFailure(call, error)` so the model can read and recover from the failure.
@@ -557,7 +622,7 @@ for await (const chunk of researcher({ messages: history, tools: [askPerson] }))
 | Paused turn (`end === "pause"`) | Re-sent to `model` automatically with updated history |
 | Tool runner throws a runtime error | Converted to `toolFailure(call, error)` for the model; loop continues |
 | Schema error (`isSchemaError`) or aborted `signal` | Rethrown to the caller; not sent to the model |
-| Tool call with no matching runner | Left pending; stream returns so the caller can answer it |
+| Tool call with no matching runner (or a `resultTool` returning `null`) | Left pending; stream returns so the caller can answer it |
 | `request.tools` provided | Appended after the loop's own `tools` |
 | Duplicate name among loop's own `tools` | `agentLoop()` throws synchronously on creation |
 | Name collision between loop `tools` and `request.tools` | Returned stream throws on first read, before calling `model` |
