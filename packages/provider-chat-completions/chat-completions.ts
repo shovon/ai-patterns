@@ -908,6 +908,7 @@ export const named = <Name extends string>(
     let usage: ChatCompletionsReply["usage"];
     let refused = false;
     const unread: { [field: string]: unknown } = {};
+    const unreadContent: unknown[] = [];
     // Whatever a chunk or call piece holds that is a vendor's own is kept as
     // it came, and read as nothing. Only incremental delta fields (`choice.delta`
     // and `delta.tool_calls` pieces) concatenate strings across chunks; top-level
@@ -991,6 +992,24 @@ export const named = <Name extends string>(
       if (typeof delta.content === "string" && delta.content !== "") {
         yield* close();
         yield { type: "text", text: delta.content };
+      } else if (Array.isArray(delta.content)) {
+        // Some OpenAI-compatible vendors (such as Mistral) stream structured
+        // content arrays in `delta.content` and mix vendor items (e.g.
+        // `{ type: "thinking" }`) with `{ type: "text" }` in transition chunks.
+        for (const item of delta.content as unknown[]) {
+          if (
+            isRecord(item) &&
+            item.type === "text" &&
+            typeof item.text === "string"
+          ) {
+            if (item.text !== "") {
+              yield* close();
+              yield { type: "text", text: item.text };
+            }
+          } else if (item !== undefined && item !== null) {
+            unreadContent.push(item);
+          }
+        }
       }
       // A refusal is the model's own words for why it declined. They are
       // what it said, so they are text, and the turn ends as a refusal.
@@ -1041,6 +1060,7 @@ export const named = <Name extends string>(
     if ((finish as string) === "error")
       throw new Error(`${name}: the stream ended with finish_reason "error"`);
 
+    if (unreadContent.length > 0) unread.content = unreadContent;
     const reply = {
       ...said,
       finish_reason: finish,

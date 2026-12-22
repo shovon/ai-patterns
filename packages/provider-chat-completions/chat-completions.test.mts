@@ -845,6 +845,50 @@ test("what OpenAI's API has on a chunk and does not read here is not kept as a v
   assert.equal((reply[0] as any).details.acme.unread, undefined);
 });
 
+test("array-shaped delta.content yields text items and preserves non-text items in details[name].unread.content", async () => {
+  const think1 = { type: "thinking", thinking: [{ type: "text", text: "17 * 23 = 391" }] };
+  const think2 = { type: "thinking", thinking: [{ type: "text", text: "." }] };
+  const reply = await folded([
+    chunk({ content: [think1] }),
+    chunk({ content: [think2, { type: "text", text: "3" }] }),
+    says("91"),
+    ends(),
+  ]);
+
+  assert.deepEqual(reply[0]!.content, [textPart("391")]);
+  assert.deepEqual((reply[0] as any).details.acme.unread, {
+    content: [think1, think2],
+  });
+
+  // Unread content items are never re-sent on subsequent turns.
+  const body = acme.params({ messages: [...hi, ...reply, user(textPart("Thanks"))], settings });
+  assert.deepEqual(body.messages[1], { role: "assistant", content: "391" });
+});
+
+test("array-shaped delta.content with only text items skips empty strings and leaves unread undefined", async () => {
+  const reply = await folded([
+    chunk({ content: [{ type: "text", text: "" }, { type: "text", text: "Hello " }] }),
+    chunk({ content: [{ type: "text", text: "world." }] }),
+    ends(),
+  ]);
+
+  assert.deepEqual(reply[0]!.content, [textPart("Hello world.")]);
+  assert.equal((reply[0] as any).details.acme.unread, undefined);
+});
+
+test("array-shaped delta.content text item closes an open streamed tool call first", async () => {
+  const reply = await folded([
+    ...calls(0, "c1", "weather", ['{"city":"Lima"}']),
+    chunk({ content: [{ type: "text", text: "Done." }] }),
+    ends(),
+  ]);
+
+  assert.deepEqual(reply[0]!.content, [
+    { type: "tool_call", id: "c1", name: "weather", input: { city: "Lima" } },
+    textPart("Done."),
+  ]);
+});
+
 test("a reply is one turn: another choice in the stream is passed over", async () => {
   const two = { ...says("First."), choices: [
     { index: 0, delta: { content: "First." }, finish_reason: null },
