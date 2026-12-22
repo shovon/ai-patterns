@@ -48,7 +48,7 @@ Because `researcher` is stateless, multi-turn conversation state lives in your `
 
 ## Unhandled Tool Calls (`pendingToolCalls`)
 
-When `answer` returns `undefined` for a tool call, `loop()` stops after yielding any local tool results and leaves the unhandled call in `history`. The caller inspects `pendingToolCalls()`, supplies the `ToolResult` (for example, after prompting a user or checking permissions), and invokes the agent again to resume. See [Pending Tool Calls](/guide/pending-tool-calls) for full details.
+When `answer` returns `null` for a tool call, `loop()` stops after yielding any local tool results and leaves the unhandled call in `history`. The caller inspects `pendingToolCalls()`, supplies the `ToolResult` (for example, after prompting a user or checking permissions), and invokes the agent again to resume. See [Pending Tool Calls](/guide/pending-tool-calls) for full details.
 
 <<< ./an-agent.test.ts#waiting
 

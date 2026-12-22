@@ -220,9 +220,9 @@ export function createSpanTree<I extends InteractionMap>(
       });
       try {
         const res = await als.run(handle, () => inner(call, signal));
-        if (res === undefined) {
+        if (res === null) {
           nodes.delete(node.id);
-          return undefined;
+          return null;
         }
         end(res.error ? "error" : "done");
         return res;
@@ -358,7 +358,7 @@ export const answerFatalAware =
   ): Answer =>
   async (call, signal) => {
     const found = tools.find((known) => known.spec.name === call.name);
-    if (!found) return undefined;
+    if (!found) return null;
     try {
       const context: ToolContext = signal ? { call, signal } : { call };
       return toolResult(
@@ -390,7 +390,7 @@ export const failFastParallel =
     try {
       const results = await Promise.all(promises);
       for (const res of results) {
-        if (res !== undefined) yield res;
+        if (res !== null) yield res;
       }
     } catch (err) {
       batchAc.abort(err);
@@ -1018,10 +1018,10 @@ test("agentDepth bounds recursive delegation and unowned tool calls clean up spa
   assert.equal(out, "got:got:depth-limit-hit");
   assert.equal(seenMaxDepth, 2);
 
-  // Unowned tool calls return `undefined` and do not leave dangling tool spans.
-  const unownedAnswer = tree.answer(async () => undefined);
+  // Unowned tool calls return `null` and do not leave dangling tool spans.
+  const unownedAnswer = tree.answer(async () => null);
   const res = await unownedAnswer(calls("unowned-1", "external_tool", {}));
-  assert.equal(res, undefined);
+  assert.equal(res, null);
   assert.equal(
     [...tree.nodes().values()].some((n) => n.toolCallId === "unowned-1"),
     false,

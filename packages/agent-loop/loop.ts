@@ -12,11 +12,11 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 
-/** The result of a call, or `undefined` when the call is not owned by this loop. */
+/** The result of a call, or `null` when the call is not owned by this loop. */
 export type Answer = (
   call: ToolCall,
   signal?: AbortSignal,
-) => Promise<ToolResult | undefined> | ToolResult | undefined;
+) => Promise<ToolResult | null> | ToolResult | null;
 
 type Asked = { messages: readonly AnyMessage[]; signal?: AbortSignal };
 
@@ -38,7 +38,7 @@ export const loop =
       const answered = await Promise.all(
         calls.map((call) => answer(call, signal)),
       );
-      const results = answered.filter((result) => result !== undefined);
+      const results = answered.filter((result) => result !== null);
       for (const result of results) {
         yield result;
         messages = append(messages, result);

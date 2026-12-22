@@ -210,9 +210,9 @@ test("unowned tool calls emit span_discard and leave no phantom nodes", async ()
     forest = foldSpan(forest, ev);
   });
 
-  const wrapped = spans.answer(async () => undefined);
+  const wrapped = spans.answer(async () => null);
   const res = await wrapped(callPart("ext-1", "external_approval", { ok: true }));
-  assert.equal(res, undefined);
+  assert.equal(res, null);
   assert.equal(forest.size, 0);
   assert.deepEqual(toRoseTree(forest), []);
 });
@@ -568,4 +568,7 @@ void (async (spans: ReturnType<typeof createSpans>) => {
     const traceId: string | undefined = turn.details?.vendor?.traceId;
     void traceId;
   }
+
+  // @ts-expect-error SpanAnswer uses `null` (not `undefined`) for unowned calls (#275)
+  spans.answer(async () => undefined);
 });

@@ -378,9 +378,9 @@ test("`agentLoop` is `loop` over `answerWith`, with the request's tools added af
 const answers =
   (name: string, says: string): Answer =>
   (call) =>
-    call.name === name ? toolResult(call, [textPart(says)]) : undefined;
+    call.name === name ? toolResult(call, [textPart(says)]) : null;
 const [a, b] = [answers("x", "from a"), answers("y", "from b")];
-const nobody: Answer = () => undefined;
+const nobody: Answer = () => null;
 
 test("a loop inside a loop gives every call the result one loop with both gives it", async () => {
   // Whichever call comes first in the turn. What can differ is the order of
@@ -761,34 +761,34 @@ test("what a request repeats among its own tools is not looked at", async () => 
 
 // ── Answering calls directly with `answerWith` ──────────────────────────────
 
-test("`answerWith` dispatches known tools and returns undefined for unknown ones", async () => {
+test("`answerWith` dispatches known tools and returns null for unknown ones", async () => {
   const answer = answerWith([named("x"), named("y", "why")]);
   const res = await answer(y);
-  assert.ok(res !== undefined && !res.error);
+  assert.ok(res !== null && !res.error);
   assert.equal(textIn(res.content), "why");
-  assert.equal(await answer(z), undefined);
+  assert.equal(await answer(z), null);
 });
 
 // ── Composing handlers with `firstAnswer` ───────────────────────────────────
 
-test("`firstAnswer` returns undefined with zero handlers or when none matches", async () => {
-  assert.equal(await firstAnswer()(x), undefined);
+test("`firstAnswer` returns null with zero handlers or when none matches", async () => {
+  assert.equal(await firstAnswer()(x), null);
   const visited: string[] = [];
   const combined = firstAnswer(
     (call) => {
       visited.push(`first:${call.name}`);
-      return undefined;
+      return null;
     },
     async (call) => {
       visited.push(`second:${call.name}`);
-      return undefined;
+      return null;
     },
   );
-  assert.equal(await combined(z), undefined);
+  assert.equal(await combined(z), null);
   assert.deepEqual(visited, ["first:z", "second:z"]);
 });
 
-test("`firstAnswer` stops at the first defined ToolResult, including toolFailure", async () => {
+test("`firstAnswer` stops at the first non-null ToolResult, including toolFailure", async () => {
   let secondCalled = false;
   const second: Answer = (call) => {
     secondCalled = true;
@@ -797,7 +797,7 @@ test("`firstAnswer` stops at the first defined ToolResult, including toolFailure
 
   // First handler returns a normal ToolResult.
   const res = await firstAnswer(answers("x", "from first"), second)(x);
-  assert.ok(res !== undefined && !res.error);
+  assert.ok(res !== null && !res.error);
   assert.equal(textIn(res.content), "from first");
   assert.equal(secondCalled, false);
 
@@ -806,7 +806,7 @@ test("`firstAnswer` stops at the first defined ToolResult, including toolFailure
     (call) => toolFailure(call, new Error("boom")),
     second,
   )(x);
-  assert.ok(failed !== undefined && failed.error === true);
+  assert.ok(failed !== null && failed.error === true);
   assert.equal(textIn(failed.content), "boom");
   assert.equal(secondCalled, false);
 });
@@ -843,7 +843,7 @@ test("`firstAnswer` forwards signal unchanged to each attempted handler", async 
   const combined = firstAnswer(
     (_call, signal) => {
       seen.push(signal);
-      return undefined;
+      return null;
     },
     (call, signal) => {
       seen.push(signal);
@@ -927,6 +927,13 @@ void (() => {
   tool({ name: "t", description: "t", schema: none }, () => "done");
   // @ts-expect-error a runner reads only what its schema names
   tool(weather.spec, async ({ country }) => [textPart(country)]);
+  // @ts-expect-error Answer uses `null` (not `undefined`) for unhandled calls (#275)
+  const _undefinedAnswer: Answer = () => undefined;
+  // @ts-expect-error Answer catches accidental missing return branches under strictNullChecks (#275)
+  const _missingReturn: Answer = async (call) => {
+    if (call.name === "x") return toolResult(call, [textPart("ok")]);
+  };
+  void [_undefinedAnswer, _missingReturn];
 });
 
 // A model whose request names no `system` works directly with `agentLoop`.

@@ -23,14 +23,14 @@ In `ai-patterns`, every extension point is a narrow single-function contract:
 | Function Contract | Signature | Used By |
 |---|---|---|
 | `Provider` / `Takes<R, Out>` | `(request: R) => AsyncIterable<Out \| End>` | Every provider, agent, fallback, pipeline, and router |
-| `Answer` | `(call: ToolCall, signal?: AbortSignal) => Promise<ToolResult \| undefined> \| ToolResult \| undefined` | `loop()` in `@ai-patterns/agent-loop` |
+| `Answer` | `(call: ToolCall, signal?: AbortSignal) => Promise<ToolResult \| null> \| ToolResult \| null` | `loop()` in `@ai-patterns/agent-loop` |
 | `see` | `(seen: Seen<R, Out>) => void` | `traced()` in `@ai-patterns/observer` |
 | `pick` | `(request: R) => Provider \| Promise<Provider>` | `routed()` in [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `change` | `(request: R) => R` | `askedWith()` in [Middleware Around an Agent](/patterns/middleware) |
 
 ## Plugging Custom Behavior into `loop()` (`Answer`)
 
-`loop(model, answer)` owns the turn loop, parallel execution, and pause continuation, while inverting tool dispatch to `answer`. Returning `undefined` from `answer` pauses the loop and hands control back to the caller—enabling human-in-the-loop approval with a plain function and no subclassing:
+`loop(model, answer)` owns the turn loop, parallel execution, and pause continuation, while inverting tool dispatch to `answer`. Returning `null` from `answer` pauses the loop and hands control back to the caller—enabling human-in-the-loop approval with a plain function and no subclassing:
 
 <<< ./inversion-of-control.test.ts#custom-answer
 
@@ -46,9 +46,9 @@ When a generic helper accepts a function that may return either a value or a `Pr
 
 When you invert control in your own agent utilities, keep contracts minimal so callers can pass inline arrow functions:
 
-- **One responsibility per function:** Prefer `(call, signal) => Promise<ToolResult | undefined>` over a four-method `{ canRun, before, run, onError }` interface.
+- **One responsibility per function:** Prefer `(call, signal) => Promise<ToolResult | null>` over a four-method `{ canRun, before, run, onError }` interface.
 - **Accept data, return data:** Pass explicit inputs (`call`, `request`, `seen`) rather than a mutable `this` context object.
-- **Use `undefined` or tagged unions for control signals:** Returning `undefined` from `Answer` signals "leave this call pending" cleanly without inventing custom control-flow exceptions.
+- **Use explicit sentinels (`null`) or tagged unions for control signals:** Returning `null` from `Answer` signals "leave this call pending" cleanly without inventing custom control-flow exceptions—and lets `tsc --strict` catch accidental missing `return` branches at compile time.
 - **Allow sync or async returns where cheap:** Accepting `T | Promise<T>` (as `Answer` and `pick` do) lets callers write plain synchronous logic without boilerplate `async` wrappers.
 
 ## Related Recipes
