@@ -251,6 +251,51 @@ messages.push(...cleanFallbackHistory(reply));
 const calls = pendingToolCalls(messages);
 ```
 
+### Thinking Block Binding
+
+Anthropic cryptographically binds signed `thinking` and `redacted_thinking` blocks to the conversation prefix that preceded them (system instructions, tools, and earlier messages). If your application edits or compacts earlier messages while keeping later thinking blocks in `request.messages`, Anthropic rejects the request with HTTP `400` by default (`prefix_mismatch_behavior: "error"`).
+
+Pass `betas: ["thinking-binding-controls-2026-08-01"]` alongside `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` to instruct Anthropic to drop mismatched thinking blocks server-side instead of failing the request, and inspect what was removed on `turn.details?.anthropic?.input_transformations`:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { anthropic, type AnthropicMessage, type AnthropicSettings } from "@ai-patterns/provider-anthropic";
+
+const claude = anthropic(new Anthropic());
+
+const editableThinkingSettings = {
+  model: "claude-opus-5-5",
+  max_tokens: 64000,
+  betas: ["thinking-binding-controls-2026-08-01"],
+  thinking: {
+    type: "adaptive",
+    display: "summarized",
+    block_binding: { prefix_mismatch_behavior: "drop_block" },
+  },
+} satisfies AnthropicSettings;
+
+const messages: AnthropicMessage[] = [
+  user(textPart("Draft a migration plan.")),
+  // ...earlier turns whose prefix was edited while later thinking blocks remained...
+];
+
+messages.push(...(await collect(claude({ messages, settings: editableThinkingSettings }))));
+
+const turn = messages.at(-1);
+if (turn?.from === "model") {
+  for (const entry of turn.details?.anthropic?.input_transformations ?? []) {
+    if (entry.type === "thinking_dropped") {
+      console.log(`Dropped ${entry.path}: ${entry.reason}`);
+    }
+  }
+}
+```
+
+- **Supported thinking modes:** `block_binding` is accepted on both `thinking: { type: "adaptive" }` and `thinking: { type: "enabled", budget_tokens }`. Omitting `block_binding` or setting `prefix_mismatch_behavior: "error"` preserves the default HTTP `400` rejection.
+- **Transformation reporting (`input_transformations`):** Requires `betas: ["thinking-binding-controls-2026-08-01"]` to populate `turn.details?.anthropic?.input_transformations` (`[]` when no blocks failed binding checks). Each entry reports `type` (`"thinking_dropped"` or `"thinking_mismatch_allowed"`), `path` (`messages.{i}.content.{j}`), and `reason` (for example `"prefix_binding_mismatch"` or `"model_binding_mismatch"`). Dropped blocks do not count toward `usage.input_tokens`.
+- **Recovery tradeoff:** Dropping mismatched thinking blocks lets an edited history continue without an HTTP `400`, but Claude answers without the reasoning from the dropped turns. For vendor-agnostic editable-history harnesses that also avoid exposing thinking blocks to shell tools (which otherwise trigger `stop_details.category === "reasoning_extraction"` refusals), see [Freehand: Hardening the Transcript](/patterns/freehand/hardening).
+
 ## Per-Request Timeouts, Retries & Headers
 
 Timeouts, retry counts, idempotency keys, and custom HTTP headers are `Anthropic.RequestOptions` passed as the second argument to `client.beta.messages.stream`. They are not part of `request.settings`, and `anthropic()` does not forward them.
