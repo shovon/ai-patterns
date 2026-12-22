@@ -60,6 +60,20 @@ When `answer` returns `undefined` for a tool call, `loop()` stops after yielding
 
 Unlike `researcherWith()` above—which replaces `request.system` and `request.tools`—`agentLoop()` appends `request.tools` after its own tools and forwards `request.system` (and all other fields) unchanged. See [`@ai-patterns/agent-loop`](/packages/agent-loop) for the full list of rules, invariants, and exports.
 
+## Composing Multiple `Answer` Handlers (`firstAnswer`)
+
+When every tool is a `Tool<S>` value, combine tool arrays directly (`agentLoop(model, [...toolsA, ...toolsB])`). When dropping down to `loop()` or `loopWith()` with multiple `Answer` sources—such as `answerWith(localTools)` alongside an MCP/RPC dispatcher or a custom handler returning rich `toolFailure()` parts—compose them with `firstAnswer()` from `@ai-patterns/agent-loop`:
+
+<<< ../../../packages/agent-loop/agent-loop.ts#first-answer
+
+<<< ./an-agent.test.ts#first-answer
+
+Prefer flattening with `loop(model, firstAnswer(a, b))` over nesting `loop(loop(model, a), b)`:
+
+- **Resumed pending calls:** On a history that already ends with an unanswered call owned by `a`, an outer `loop(inner, b)` sees that `b` cannot answer it and returns immediately without calling `inner`. `firstAnswer(a, b)` resolves resumed calls from every handler.
+- **Call-order preservation & single batch:** `firstAnswer()` preserves the model's original `ToolCall` order and runs calls across all handlers in one `Promise.all` (or one `Execute` dispatcher such as `sequential()`), instead of staging layers sequentially.
+- **`ToolSpec` merging:** `firstAnswer()` handles execution dispatch only; continue merging the `ToolSpec`s from each source onto `request.tools` sent to `model`.
+
 ## Session-Backed Loops & Custom Dispatch (`loopWith` & `agentWith`)
 
 When history must change mid-run—such as Freehand's editable `transcript.json`, auto-compaction, database-backed sessions, or mid-run user steering—or when you want custom tool-batch dispatch (`sequential`, bounded concurrency, fail-fast) without copying `loop()`, use `loopWith(model, execute, session)` or `agentWith(model, tools, session, dispatch?)` from [`@ai-patterns/agent-loop`](/packages/agent-loop):

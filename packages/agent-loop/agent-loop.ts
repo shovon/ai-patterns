@@ -101,6 +101,27 @@ export const answerWith =
     }
   };
 
+// #region first-answer
+/**
+ * Composes `answers` left-to-right into a single `Answer` callback, returning
+ * the first defined `ToolResult` (or `undefined` when no handler owns `call`).
+ *
+ * - Stops at the first handler returning a non-`undefined` `ToolResult`
+ *   (including `toolFailure`).
+ * - Propagates thrown errors immediately rather than falling through.
+ * - Forwards `signal` unchanged to each attempted handler.
+ */
+export const firstAnswer =
+  (...answers: readonly Answer[]): Answer =>
+  async (call, signal) => {
+    for (const answer of answers) {
+      const result = await answer(call, signal);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  };
+// #endregion first-answer
+
 // ── The agent loop ──────────────────────────────────────────────────────────
 
 /** What `agentLoop` reads of a request. Every other field (`system`, `settings`, `shape`, etc.) forwards to `model` unchanged. */

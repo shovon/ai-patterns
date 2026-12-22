@@ -13,6 +13,7 @@ import {
   pendingToolCalls,
   text,
   textPart,
+  toolFailure,
   toolResult,
   user,
   type AnyMessage,
@@ -32,6 +33,7 @@ import type {
 import {
   agentLoop,
   answerWith,
+  firstAnswer,
   loop,
   tool,
   type Answer,
@@ -377,15 +379,6 @@ const answers =
   (name: string, says: string): Answer =>
   (call) =>
     call.name === name ? toolResult(call, [textPart(says)]) : undefined;
-const either =
-  (...all: Answer[]): Answer =>
-  async (call, signal) => {
-    for (const answer of all) {
-      const result = await answer(call, signal);
-      if (result !== undefined) return result;
-    }
-    return undefined;
-  };
 const [a, b] = [answers("x", "from a"), answers("y", "from b")];
 const nobody: Answer = () => undefined;
 
@@ -400,7 +393,7 @@ test("a loop inside a loop gives every call the result one loop with both gives 
     const nested = await run(loop(loop(calling(turn), a), b), {
       messages: question,
     });
-    const flat = await run(loop(calling(turn), either(a, b)), {
+    const flat = await run(loop(calling(turn), firstAnswer(a, b)), {
       messages: question,
     });
     assert.deepEqual(ordered(nested), ordered(flat));
@@ -413,7 +406,7 @@ test("a call neither loop answers is left waiting by both", async () => {
   const lost = calling([z]);
   assert.deepEqual(
     await run(loop(loop(lost, a), b), { messages: question }),
-    await run(loop(lost, either(a, b)), { messages: question }),
+    await run(loop(lost, firstAnswer(a, b)), { messages: question }),
   );
 });
 
@@ -703,6 +696,143 @@ test("`answerWith` dispatches known tools and returns undefined for unknown ones
   assert.ok(res !== undefined && !res.error);
   assert.equal(textIn(res.content), "why");
   assert.equal(await answer(z), undefined);
+});
+
+// ── Composing handlers with `firstAnswer` ───────────────────────────────────
+
+test("`firstAnswer` returns undefined with zero handlers or when none matches", async () => {
+  assert.equal(await firstAnswer()(x), undefined);
+  const visited: string[] = [];
+  const combined = firstAnswer(
+    (call) => {
+      visited.push(`first:${call.name}`);
+      return undefined;
+    },
+    async (call) => {
+      visited.push(`second:${call.name}`);
+      return undefined;
+    },
+  );
+  assert.equal(await combined(z), undefined);
+  assert.deepEqual(visited, ["first:z", "second:z"]);
+});
+
+test("`firstAnswer` stops at the first defined ToolResult, including toolFailure", async () => {
+  let secondCalled = false;
+  const second: Answer = (call) => {
+    secondCalled = true;
+    return toolResult(call, [textPart("from second")]);
+  };
+
+  // First handler returns a normal ToolResult.
+  const res = await firstAnswer(answers("x", "from first"), second)(x);
+  assert.ok(res !== undefined && !res.error);
+  assert.equal(textIn(res.content), "from first");
+  assert.equal(secondCalled, false);
+
+  // First handler returns a toolFailure: still counts as handled and short-circuits.
+  const failed = await firstAnswer(
+    (call) => toolFailure(call, new Error("boom")),
+    second,
+  )(x);
+  assert.ok(failed !== undefined && failed.error === true);
+  assert.equal(textIn(failed.content), "boom");
+  assert.equal(secondCalled, false);
+});
+
+test("`firstAnswer` propagates thrown errors without calling later handlers", async () => {
+  let secondCalled = false;
+  const second: Answer = (call) => {
+    secondCalled = true;
+    return toolResult(call, [textPart("fallback")]);
+  };
+
+  const syncBroken = firstAnswer(() => {
+    throw new TypeError("sync failure");
+  }, second);
+  await assert.rejects(async () => syncBroken(x), {
+    name: "TypeError",
+    message: "sync failure",
+  });
+  assert.equal(secondCalled, false);
+
+  const asyncBroken = firstAnswer(async () => {
+    throw new RangeError("async failure");
+  }, second);
+  await assert.rejects(async () => asyncBroken(x), {
+    name: "RangeError",
+    message: "async failure",
+  });
+  assert.equal(secondCalled, false);
+});
+
+test("`firstAnswer` forwards signal unchanged to each attempted handler", async () => {
+  const controller = new AbortController();
+  const seen: (AbortSignal | undefined)[] = [];
+  const combined = firstAnswer(
+    (_call, signal) => {
+      seen.push(signal);
+      return undefined;
+    },
+    (call, signal) => {
+      seen.push(signal);
+      return toolResult(call, [textPart("ok")]);
+    },
+  );
+
+  await combined(x, controller.signal);
+  await combined(x);
+  assert.deepEqual(seen, [
+    controller.signal,
+    controller.signal,
+    undefined,
+    undefined,
+  ]);
+});
+
+test("`firstAnswer` satisfies monoid laws (associativity and identity)", async () => {
+  const c = answers("x", "from c");
+  const d = answers("z", "from d");
+  const empty = firstAnswer();
+
+  for (const call of [x, y, z]) {
+    // Associativity across overlapping (a, c) and disjoint (b, d) handlers.
+    assert.deepEqual(
+      await firstAnswer(firstAnswer(a, b), c)(call),
+      await firstAnswer(a, firstAnswer(b, c))(call),
+    );
+    assert.deepEqual(
+      await firstAnswer(firstAnswer(a, b), d)(call),
+      await firstAnswer(a, firstAnswer(b, d))(call),
+    );
+    // Left and right identity.
+    assert.deepEqual(await firstAnswer(empty, a)(call), await a(call));
+    assert.deepEqual(await firstAnswer(a, empty)(call), await a(call));
+  }
+});
+
+test("`loop` with `firstAnswer` resolves resumed pending calls across all handlers in call order", async () => {
+  // History already ends with unanswered tool calls owned by different handlers.
+  const waitingHistory = await run(loop(calling([y, x]), nobody), {
+    messages: question,
+  });
+  const afterCalls = calling([y, x]);
+
+  const flat = await run(loop(afterCalls, firstAnswer(a, b)), {
+    messages: waitingHistory,
+  });
+  assert.deepEqual(
+    flat.map((message) => message.from),
+    ["user", "model", "tool", "model"],
+  );
+  const toolMsg = flat[2]!;
+  assert.equal(toolMsg.from, "tool");
+  // Preserves original [y, x] call order.
+  assert.deepEqual(
+    toolMsg.content.map((part) => part.id),
+    [y.id, x.id],
+  );
+  assert.equal(textIn(flat[3]!.content), "from a and from b");
 });
 
 // ── By the compiler: none of what follows is called ─────────────────────────
