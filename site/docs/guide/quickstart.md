@@ -51,7 +51,7 @@ const answer = await text(
 ```
 
 - `text()` reads the stream to completion and returns the combined text of the model's final answer.
-- `text()` throws if the turn ends with anything other than `"stop"` (such as `"length"` or `"refusal"`), preventing truncated or refused outputs from being treated as valid answers.
+- `text()` throws if the final turn does not end with `"stop"` (such as `"length"` or `"refusal"`) or still has pending tool calls, preventing truncated, refused, or incomplete tool-call turns from being treated as valid answers.
 - `system` takes an array of `TextPart`s in order. Adjacent text parts concatenate directly with no implicit separator, so include newlines or spaces explicitly if you split instructions across parts.
 
 ## Multi-Turn Conversations
