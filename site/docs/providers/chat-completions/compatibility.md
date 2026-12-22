@@ -148,3 +148,13 @@ Tested live on 2026-12-04 against three Chat Completions endpoints:
 - **SSE keepalives & stream errors (offline SDK harness):** Verified `: OPENROUTER PROCESSING` SSE comments are ignored and mid-stream error chunks carrying a top-level `error` object throw inside the `openai` SDK.
 
 </details>
+
+<details>
+<summary>Mistral Chat Completions test log (2026-12-22)</summary>
+
+- **Models tested (`https://api.mistral.ai/v1/chat/completions`, `named("mistral")`):** `ministral-8b-latest`, `mistral-small-latest`, `magistral-small-latest`, and `codestral-latest` (requires Pay-as-you-go / API budget; free accounts return `402 billing_no_api_budget_configured`).
+- **Core features & usage:** Verified plain replies with system prompts, streamed tool calls + `tool_result` round-trips, `request.shape` strict JSON schema (`city_info`), `max_tokens: 5` truncation (`end: "length"`), and Mistral-only settings forwarded via cast (`safe_prompt: true`, `random_seed: 42`, `tool_choice: "any"`). Mistral returns `usage` (including `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`) automatically even without `stream_options: { include_usage: true }` (`stream_options` is also accepted). Mistral's SSE obfuscation field `p` is captured in `details.mistral.unread.p`.
+- **Reasoning (`mistral-small-latest`, `reasoning_effort: "high"`):** Mistral streams thinking inside array-shaped `delta.content` chunks (`[{ type: "thinking", thinking: [{ type: "text", text }] }]`) and mixes `{ type: "thinking" }` with the first `{ type: "text" }` answer token in the transition chunk before switching to string `delta.content`. Verified `@ai-patterns/provider-chat-completions` preserves the complete answer text (`"391"`, `usage.reasoning: 69`) and collects the `{ type: "thinking" }` items in `details.mistral.unread.content`. Use [`@ai-patterns/provider-openai`](/providers/openai/compatibility-and-hosts#mistral) when you want streamed `reasoning` parts on Mistral.
+- **Tool call IDs & message ordering:** Raw Anthropic `toolu_01A09q90qw90lq917835lq9`, OpenAI `call_abc123def456`, 9-char non-alphanumeric `abcd_1234`, whitespace (`"call with space"`), and 70-char IDs were all accepted (`200 OK`) across tested models (`fitToolIds()` with `/^[a-zA-Z0-9]{9}$/` also verified for legacy/strict deployments). `user` directly after `tool` was accepted (`200 OK`); empty assistant turns were rejected (`400 code: 3240: Assistant message must have either content or tool_calls, but not none.`), and trailing assistant turns were rejected (`400 code: 3230`).
+
+</details>

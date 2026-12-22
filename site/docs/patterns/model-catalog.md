@@ -204,7 +204,7 @@ A small set of vendor quirks live outside top-level request parameters and canno
 | Quirk | Behavior in Core Providers | Escape Hatch |
 |---|---|---|
 | Non-standard streaming reasoning deltas (such as `delta.reasoning_content` on some Chat Completions servers) | `@ai-patterns/provider-chat-completions` collects unknown chunk fields into `reply.unread` at turn end rather than streaming `ReasoningPart` chunks. | Wrap `adapter.read()` in `models.ts` or in a custom `ProtocolFactory` to emit `ReasoningPart` deltas. |
-| Vendor-specific tool call ID constraints (such as Mistral's 9-character alphanumeric IDs) | `@ai-patterns/provider-chat-completions`'s `cleaned()` leaves ID rewriting to the caller. | Compose `fitToolIds()` from `@ai-patterns/conversation` inside the provider's `cleaned()` hook. |
+| Vendor-specific tool call ID constraints (such as strict charset/length limits or legacy Mistral 9-character alphanumeric IDs) | `@ai-patterns/provider-chat-completions`'s `cleaned()` leaves ID rewriting to the caller. | Compose `fitToolIds()` from `@ai-patterns/conversation` inside the provider's `cleaned()` hook. |
 | Strict message-ordering or role-template quirks on local inference servers | `params()` serializes messages according to the standard API specification (`role: "system"` for Chat Completions). | Wrap `adapter.params()` (or pass a custom `fetch` to the SDK client) inside a custom `ProtocolFactory`. |
 | Per-part or per-tool hints (`cache_control`, tool `strict`) | Configured on individual parts or tools under `settings.<providerId>`, not top-level `request.settings`. | Apply a request-transforming [middleware](/patterns/middleware) around `entry.model` in `models.ts`. |
 
