@@ -164,7 +164,7 @@ const runTool = (call: ToolCall) => {
 
 - `Runs` is a type-only utility; tools remain plain data.
 - Missing handlers, extra handler keys, and mismatched input types all fail at compile time, provided every tool uses `as const` and has a unique `name`.
-- Pass extra arguments after the parsed input with the second type parameter: `Runs<typeof tools, [signal: AbortSignal]>` types each handler as `(input, signal) => Promise<Output>`.
+- Pass extra arguments after the parsed input with the second type parameter—for example, a single per-call context object matching `@ai-patterns/agent-loop`'s convention: `Runs<typeof tools, [context: { call: ToolCall; signal?: AbortSignal }]>` types each handler as `(input, context) => Promise<Output>`.
 - For dynamically constructed tool lists whose names are not known at compile time, use a `Record<string, Handler>` and validate coverage at runtime.
 
 ### Turn Limits

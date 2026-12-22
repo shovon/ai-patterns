@@ -45,7 +45,15 @@ export {
 // A tool pairs its `ToolSpec` with its typed execution function. `answerWith`
 // turns a list of tools into an `Answer` callback for `loop` or a custom loop.
 
-/** Execution context passed to a tool runner. */
+/**
+ * Per-invocation execution context passed to a tool runner (`Tool` or
+ * `ResultTool`).
+ *
+ * Scoped strictly to values held by the loop that a runner cannot obtain
+ * otherwise (`signal` and `call`). Pass application dependencies, state, and
+ * progress sinks via closures rather than extending `ToolContext`, and forward
+ * `context` unchanged in tool middleware.
+ */
 export type ToolContext = {
   readonly signal?: AbortSignal;
   readonly call?: ToolCall;

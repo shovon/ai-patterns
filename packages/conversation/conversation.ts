@@ -1048,7 +1048,8 @@ export const answerToolCalls = <M extends AnyMessage>(
  *   has lost its name, no table is accepted at all.
  *
  * `More` is whatever else each function is given after the input, such as a
- * signal: `Runs<typeof tools, [signal: AbortSignal]>`.
+ * single per-call context object:
+ * `Runs<typeof tools, [context: { call: ToolCall; signal?: AbortSignal }]>`.
  *
  * Give every tool a name of its own. Two tools with one name share one entry,
  * and its function must take the input of either.
