@@ -1452,6 +1452,132 @@ test("a summary in several parts is told as paragraphs", async () => {
   assert.deepEqual(reply[0]?.content, [{ type: "reasoning", text: "First.\n\nSecond." }]);
 });
 
+test("late output_item.done for an earlier reasoning item preserves tool_input -> tool_call adjacency and output_index order (#287)", async () => {
+  // Exact Mistral /v1/responses SSE order: function_call(1) adds and streams deltas
+  // before reasoning(0) emits output_item.done.
+  const mistralOrder = [
+    { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: "rs_1", summary: [] } },
+    { type: "response.reasoning_text.delta", item_id: "rs_1", output_index: 0, delta: "Check weather." },
+    { type: "response.output_item.added", output_index: 1, item: { ...weatherCall, arguments: "", status: "in_progress" } },
+    { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: '{"city":' },
+    { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: '"Toronto"}' },
+    { type: "response.output_item.done", output_index: 0, item: reasoning },
+    { type: "response.output_item.done", output_index: 1, item: weatherCall },
+    finish(),
+  ];
+
+  const streamed: string[] = [];
+  const reply = await collect(
+    (async function* () {
+      for await (const chunk of read(events(...mistralOrder))) {
+        streamed.push(chunk.type);
+        yield chunk;
+      }
+    })(),
+  );
+
+  // Raw stream emits native reasoning first, then contiguous tool_input chunks directly followed by tool_call.
+  assert.deepEqual(streamed, ["reasoning", "reasoning", "native", "tool_input", "tool_input", "tool_input", "tool_call", "end"]);
+  // Folded content has no dangling tool_input, and keeps native reasoning before tool_call.
+  assert.deepEqual(
+    reply[0]?.content.map((p) => p.type),
+    ["reasoning", "native", "tool_call"],
+  );
+  assert.deepEqual(reply[0]?.content[2], {
+    type: "tool_call",
+    id: "call_1",
+    name: "get_weather",
+    input: { city: "Toronto" },
+    details: { openai: { type: "function_call", id: "fc_1", status: "completed" } },
+  });
+});
+
+test("function_call completing before an earlier reasoning item still flushes native reasoning before tool_call", async () => {
+  const reply = await collect(
+    read(
+      events(
+        { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: "rs_1", summary: [] } },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", output_index: 0, delta: "Thinking." },
+        { type: "response.output_item.added", output_index: 1, item: { ...weatherCall, arguments: "", status: "in_progress" } },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: '{"city":"Toronto"}' },
+        { type: "response.output_item.done", output_index: 1, item: weatherCall },
+        { type: "response.output_item.done", output_index: 0, item: reasoning },
+        finish(),
+      ),
+    ),
+  );
+
+  assert.deepEqual(
+    reply[0]?.content.map((p) => p.type),
+    ["reasoning", "native", "tool_call"],
+  );
+});
+
+test("interleaved parallel function calls keep each call's tool_input contiguous before its tool_call", async () => {
+  const secondCall = { ...weatherCall, id: "fc_2", call_id: "call_2", arguments: '{"city":"Oslo"}' };
+  const reply = await collect(
+    read(
+      events(
+        { type: "response.output_item.added", output_index: 0, item: { ...weatherCall, arguments: "", status: "in_progress" } },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta: '{"city":' },
+        { type: "response.output_item.added", output_index: 1, item: { ...secondCall, arguments: "", status: "in_progress" } },
+        { type: "response.function_call_arguments.delta", item_id: "fc_2", output_index: 1, delta: '{"city":' },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta: '"Toronto"}' },
+        { type: "response.output_item.done", output_index: 0, item: weatherCall },
+        { type: "response.function_call_arguments.delta", item_id: "fc_2", output_index: 1, delta: '"Oslo"}' },
+        { type: "response.output_item.done", output_index: 1, item: secondCall },
+        finish(),
+      ),
+    ),
+  );
+
+  assert.deepEqual(
+    reply[0]?.content.map((p) => (p.type === "tool_call" ? p.id : p.type)),
+    ["call_1", "call_2"],
+  );
+});
+
+test("an un-added item closing mid-call is deferred until the active tool_call completes", async () => {
+  const reply = await collect(
+    read(
+      events(
+        { type: "response.output_item.added", output_index: 1, item: { ...weatherCall, arguments: "", status: "in_progress" } },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: '{"city":"Toronto"}' },
+        { type: "response.output_item.done", output_index: 0, item: reasoning },
+        { type: "response.output_item.done", output_index: 1, item: weatherCall },
+        finish(),
+      ),
+    ),
+  );
+
+  assert.deepEqual(
+    reply[0]?.content.map((p) => p.type),
+    ["tool_call", "native"],
+  );
+});
+
+test("incomplete response flushes held tool_input without synthesizing a tool_call", async () => {
+  const reply = await collect(
+    read(
+      events(
+        { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: "rs_1", summary: [] } },
+        { type: "response.output_item.added", output_index: 1, item: { ...weatherCall, arguments: "", status: "in_progress" } },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: '{"city":"Tor' },
+        {
+          type: "response.incomplete",
+          response: response({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }),
+        },
+      ),
+    ),
+  );
+
+  assert.deepEqual(reply[0]?.content, [
+    { type: "reasoning", text: "" },
+    { type: "tool_input", id: "call_1", name: "get_weather", text: '{"city":"Tor' },
+  ]);
+  assert.equal(reply[0]?.from === "model" ? reply[0].end : undefined, "length");
+});
+
 const asksWeather: OpenAIRequest = {
   messages: [user(textPart("weather?"))],
   tools: [weather],
