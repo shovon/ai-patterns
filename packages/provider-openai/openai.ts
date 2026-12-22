@@ -1268,11 +1268,56 @@ export const named = <Name extends string>(
     // None of it outlives the stream.
     const calling = new Map<number, { id: string; name: string }>();
     const saying = new Map<number, Pick<Message, "id" | "phase">>();
+    // Items that have begun (`output_item.added`) and not yet finished
+    // (`output_item.done`). Used to keep each function call's `tool_input`
+    // chunks contiguous and immediately followed by its `tool_call`, even if a
+    // vendor (such as Mistral's `/v1/responses`) starts a later `function_call`
+    // before closing an earlier `reasoning` item, or interleaves parallel calls.
+    const open = new Set<number>();
+    const held = new Map<number, OpenAIOut<Name>[]>();
+    let activeCall: number | undefined;
+    const afterCall: OpenAIOut<Name>[] = [];
     // By a piece of content's place: its text as far as it has been yielded,
     // and how many of its annotations have been told.
     const texts = new Map<string, string>();
     const told = new Map<string, number>();
     let refused = false;
+
+    const hasEarlierOpen = (at: number): boolean => {
+      for (const index of open) if (index < at) return true;
+      return false;
+    };
+
+    // Emit any non-call part immediately unless a `tool_input` run is open, in
+    // which case hold it until the active `tool_call` closes so `append()` can
+    // still replace the `tool_input` chunks.
+    const emit = function* (part: OpenAIOut<Name>): Generator<OpenAIOut<Name>> {
+      if (activeCall !== undefined) afterCall.push(part);
+      else yield part;
+    };
+
+    const flushAfterCall = function* (): Generator<OpenAIOut<Name>> {
+      while (afterCall.length > 0 && activeCall === undefined) {
+        yield afterCall.shift()!;
+      }
+    };
+
+    // Release held function calls once no earlier item is still open and no
+    // other call is actively streaming `tool_input`. On stream end (`force`),
+    // flush any remaining held parts before `End`.
+    const flushHeld = function* (force = false): Generator<OpenAIOut<Name>> {
+      const indices = [...held.keys()].sort((a, b) => a - b);
+      for (const index of indices) {
+        if (!force && (activeCall !== undefined || hasEarlierOpen(index))) break;
+        const parts = held.get(index)!;
+        held.delete(index);
+        for (const part of parts) yield part;
+        if (open.has(index)) {
+          activeCall = index;
+          if (!force) break;
+        }
+      }
+    };
 
     // A piece of a message's words. The first piece of each message carries
     // what OpenAI said of the message.
@@ -1292,16 +1337,28 @@ export const named = <Name extends string>(
       switch (event.type) {
         case "response.output_item.added": {
           const { item } = event;
+          open.add(event.output_index);
           // Reasoning is told the moment it begins, before anything of it can
           // be shown. The item itself still arrives whole, below, as a native part.
-          if (item.type === "reasoning") yield { type: "reasoning", text: "" };
+          if (item.type === "reasoning")
+            yield* emit({ type: "reasoning", text: "" });
           // A call to a function is told as it is written: that it has begun,
           // then each piece of its input. The call itself still arrives whole,
           // below, directly after its pieces, and takes their place.
           if (item.type === "function_call") {
             const call = { id: item.call_id, name: item.name };
             calling.set(event.output_index, call);
-            yield { type: "tool_input", ...call, text: "" };
+            const start: OpenAIOut<Name> = {
+              type: "tool_input",
+              ...call,
+              text: "",
+            };
+            if (activeCall === undefined && !hasEarlierOpen(event.output_index)) {
+              activeCall = event.output_index;
+              yield start;
+            } else {
+              held.set(event.output_index, [start]);
+            }
           }
           if (item.type === "message")
             saying.set(event.output_index, {
@@ -1312,27 +1369,41 @@ export const named = <Name extends string>(
         }
         case "response.output_text.delta":
           if (event.delta !== "")
-            yield words(event.output_index, event.content_index, event.delta);
+            yield* emit(
+              words(event.output_index, event.content_index, event.delta),
+            );
           break;
         // A refusal is the model's own words for why it declined. They are
         // what it said, so they are text, and the turn ends as a refusal.
         case "response.refusal.delta":
           refused = true;
           if (event.delta !== "")
-            yield words(event.output_index, event.content_index, event.delta);
+            yield* emit(
+              words(event.output_index, event.content_index, event.delta),
+            );
           break;
         // A summary may come in several parts, each a paragraph of its own.
         case "response.reasoning_summary_part.added":
-          if (event.summary_index > 0) yield { type: "reasoning", text: "\n\n" };
+          if (event.summary_index > 0)
+            yield* emit({ type: "reasoning", text: "\n\n" });
           break;
         case "response.reasoning_summary_text.delta":
         case "response.reasoning_text.delta":
-          if (event.delta !== "") yield { type: "reasoning", text: event.delta };
+          if (event.delta !== "")
+            yield* emit({ type: "reasoning", text: event.delta });
           break;
         case "response.function_call_arguments.delta": {
           const call = calling.get(event.output_index);
-          if (call && event.delta !== "")
-            yield { type: "tool_input", ...call, text: event.delta };
+          if (call && event.delta !== "") {
+            const piece: OpenAIOut<Name> = {
+              type: "tool_input",
+              ...call,
+              text: event.delta,
+            };
+            const queued = held.get(event.output_index);
+            if (queued) queued.push(piece);
+            else yield piece;
+          }
           break;
         }
         // A source is told when OpenAI tells of it, after the text yielded so far.
@@ -1340,11 +1411,12 @@ export const named = <Name extends string>(
           if (!event.annotation) break;
           const at = `${event.output_index}.${event.content_index}`;
           told.set(at, (told.get(at) ?? 0) + 1);
-          yield cited(event.annotation, texts.get(at) ?? "");
+          yield* emit(cited(event.annotation, texts.get(at) ?? ""));
           break;
         }
         case "response.output_item.done": {
           const { item } = event;
+          open.delete(event.output_index);
           if (item.type === "message") {
             // Whatever of a message was not told as it was written is told
             // now that the message is whole: words, and then sources.
@@ -1354,14 +1426,27 @@ export const named = <Name extends string>(
                 content.type === "refusal" ? content.refusal : content.text;
               if (content.type === "refusal") refused = true;
               if (!texts.has(at) && whole !== "")
-                yield words(event.output_index, index, whole);
+                yield* emit(words(event.output_index, index, whole));
               if (content.type === "output_text")
                 for (const annotation of content.annotations.slice(
                   told.get(at) ?? 0,
                 ))
-                  yield cited(annotation, whole);
+                  yield* emit(cited(annotation, whole));
             }
-          } else if (isCall(item)) yield callFrom(item);
+          } else if (isCall(item)) {
+            calling.delete(event.output_index);
+            const doneCall = callFrom(item);
+            const queued = held.get(event.output_index);
+            if (queued) {
+              queued.push(doneCall);
+            } else if (activeCall === event.output_index) {
+              activeCall = undefined;
+              yield doneCall;
+              yield* flushAfterCall();
+            } else {
+              yield* emit(doneCall);
+            }
+          }
           // A picture the model drew is a file, with the rest of what OpenAI
           // said of the drawing in its details.
           else if (
@@ -1369,20 +1454,29 @@ export const named = <Name extends string>(
             typeof item.result === "string"
           ) {
             const { result, ...said } = item;
-            yield {
+            yield* emit({
               type: "file",
               mediaType: drawnAs[said.output_format ?? "png"] ?? "image/png",
               data: result,
               details: under(said),
-            };
-          } else yield { type: "native", provider: name, value: item };
+            });
+          } else {
+            yield* emit({ type: "native", provider: name, value: item });
+          }
+          yield* flushHeld();
           break;
         }
         // One End per turn, once the whole response is in.
         case "response.completed":
+          activeCall = undefined;
+          yield* flushAfterCall();
+          yield* flushHeld(true);
           yield ending(event.response, refused ? "refusal" : "stop");
           return;
         case "response.incomplete":
+          activeCall = undefined;
+          yield* flushAfterCall();
+          yield* flushHeld(true);
           yield ending(
             event.response,
             reason(event.response.incomplete_details?.reason),
