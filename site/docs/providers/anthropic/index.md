@@ -1,6 +1,6 @@
 # Anthropic Provider
 
-`@ai-patterns/provider-anthropic` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek and Ollama.
+`@ai-patterns/provider-anthropic` adapts the Anthropic Messages API (`client.beta.messages.stream`) into a `@ai-patterns/conversation` provider. It supports the official Anthropic API, cloud-hosted Claude endpoints (Amazon Bedrock, Google Vertex AI, Microsoft Foundry), and Anthropic-compatible third-party endpoints such as DeepSeek, Kimi, Ollama, and OpenRouter.
 
 ## Installation & Setup
 
@@ -147,8 +147,18 @@ const answer = await text(
 - **Generic types & custom vendor settings:** Parameterize `AnthropicRequest<"deepseek">`, `AnthropicMessage<"deepseek">`, and `AnthropicOut<"deepseek">` with the vendor name literal (omitting the type parameter defaults to `"anthropic"`). Pass an optional second `Settings` type parameter—`named<"deepseek", DeepSeekSettings>("deepseek")` and `AnthropicRequest<"deepseek", DeepSeekSettings>`—to extend or narrow `request.settings` at the composition root (for example, DeepSeek's `deepseek_web_search` / `deepseek_read_url` tools or OpenRouter's `provider` / `models` routing fields) without casts. `AnthropicSettings` itself remains non-generic and strict, and closure-bound providers (`Omit<AnthropicRequest<"deepseek">, "settings">`) keep custom `Settings` from leaking downstream.
 - **Thinking signatures on third-party endpoints:** Direct `anthropic()` types `thinking` blocks with required `signature: string`. Under any name other than `"anthropic"`, `AnthropicNative<Name>` relaxes `signature` to `string | undefined` so endpoints that omit signatures (such as Ollama) are type-safe without extra type parameters.
 - **Literal vs. dynamic names:** Passing a string literal preserves strict TypeScript checking for hints and `details`. Passing a dynamic `string` relaxes hint and `details` types so they go unchecked.
+- **Choose a vendor name once:** `named(vendor)` writes `vendor` into every emitted `native` part (`part.provider`) and every `details` map (`turn.details[vendor]`, `call.details[vendor]`, `source.details[vendor]`). Changing a vendor's name later (for example from `"moonshot"` to `"kimi"`) causes `named("kimi").cleaned()` to strip previously saved `"moonshot"` thinking blocks and breaks `details.kimi` lookups on older turns. Because conversation histories are plain JSON data, migrating an existing history requires rewriting `part.provider` on matching `native` parts and moving `details[oldName]` to `details[newName]`.
 - **One name per API dialect:** `cleaned()` identifies a provider's own `native` parts solely by namespace name. If the same vendor is accessed through two different API dialects in the same conversation history (for example, Anthropic Messages and OpenAI Responses), assign a distinct name to each dialect (such as `"ollama"` and `"ollama-responses"`).
 - **Vendor capability differences:** `named(vendor)` sends requests in Anthropic's wire format via `client.beta.messages.stream` (`POST <baseURL>/v1/messages`) and defaults settings typing to `@anthropic-ai/sdk`. A third-party endpoint may reject or silently ignore unsupported Anthropic settings, tools, or betas.
+
+### Tested Anthropic-Compatible Endpoints
+
+| Vendor | Recommended Name | Base URL | Verified | Key Unsupported Features & Caveats |
+|---|---|---|---|---|
+| [DeepSeek](#deepseek-anthropic-compatible-endpoint) | `"deepseek"` | `https://api.deepseek.com/anthropic` | 2026-12-21 | Silently ignores `request.shape`, document citations, images on `deepseek-v4-pro`, and `tool_choice` with thinking enabled; refuses inline PDFs (`400`) and non-search Anthropic native tools (`422`); mid-tool-loop handoffs into thinking mode fail without thinking blocks. |
+| [Kimi](#kimi-anthropic-compatible-endpoint) | `"kimi"` | `https://api.moonshot.ai/anthropic` | 2026-12-22 | Refuses all `document` blocks (PDFs, plain text, citations) (`400`), image URLs (`400`), and specified `tool_choice` while thinking is enabled (`400`); silently ignores `web_search_20260209`, `bash_20250124`, and `code_execution_20250825` (only `web_search_20250305` runs, without `source` citations). |
+| [Ollama](#ollama-local-anthropic-compatible-endpoint) | `"ollama"` | `http://localhost:11434` | 2026-12-04 | Silently ignores `request.shape`, specified `tool_choice`, PDFs, `num_ctx`, and context overflow truncation; rejects image URLs; native tools return `"unavailable"`. |
+| [OpenRouter](#openrouter) | `"openrouter"` | `https://openrouter.ai/api` | 2026-12-21 | Requires `/api` (not `/api/v1`); omits inline `usage.cost`; direct Anthropic rejects uncleaned OpenRouter Claude thinking blocks (`cleaned()` required across `"openrouter"` ↔ `"anthropic"`). |
 
 ### Sharing One History Across Vendors
 
@@ -238,6 +248,65 @@ DeepSeek serves its models over both Anthropic Messages and OpenAI Chat Completi
 | Chat Completions extras | Not available | `logprobs` / `top_logprobs`; beta `/beta` chat prefix completion and FIM completions (outside `Provider`) |
 
 If one conversation mixes both DeepSeek dialects, assign distinct names (for example, `named("deepseek")` and `named("deepseek-chat")`) so `cleaned()` isolates their wire formats.
+
+## Kimi (Anthropic-Compatible Endpoint)
+
+Moonshot AI serves its Kimi models through an Anthropic-compatible Open Platform endpoint at `https://api.moonshot.ai/anthropic` (`POST /anthropic/v1/messages`; mainland China uses `https://api.moonshot.cn/anthropic` with region-scoped keys). Use the Open Platform address for your own products—Kimi Code (`https://api.kimi.com/...`) is a separate subscription endpoint intended for coding tools.
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { text, textPart, user } from "@ai-patterns/conversation";
+import { named } from "@ai-patterns/provider-anthropic";
+
+const { provider, cleaned } = named("kimi");
+
+const kimi = provider(
+  new Anthropic({
+    baseURL: "https://api.moonshot.ai/anthropic",
+    apiKey: process.env.KIMI_API_KEY,
+  }),
+);
+
+const answer = await text(
+  kimi({
+    messages: cleaned([user(textPart("Write a haiku about rain."))]),
+    settings: { model: "kimi-k3", max_tokens: 4096 },
+  }),
+);
+```
+
+- **Canonical name (`"kimi"`):** Prefer `named("kimi")` over `named("moonshot")` to match the model family and Kimi's platform branding (`platform.kimi.ai`). Choose one name and keep it fixed across persisted histories (see [Namespace Isolation & Typing](#namespace-isolation-typing)).
+- **Models:** `kimi-k3`, `kimi-k3.1-pro`, and `kimi-k3.1-pro-highspeed` (1M context window) resolve on `/anthropic/v1/messages`. Unlike DeepSeek, `claude-*` names and retired model IDs such as `kimi-k2.5` return `404`.
+- **Thinking & signatures:** `kimi-k3` enables thinking by default, streams `reasoning` parts, populates `usage.reasoning` via `output_tokens_details.thinking_tokens`, and emits `native` thinking blocks with an empty signature (`signature: ""`). Allocate an adequate `max_tokens` when thinking is active (small budgets such as `512` can exhaust entirely inside reasoning and end with `end: "length"` and no text), or pass `thinking: { type: "disabled" }` / `output_config: { effort: "low" }`. Kimi does not verify thinking signatures on replay and accepts turns whose earlier thinking blocks were stripped—including mid-tool-loop handoffs from another vendor with tools enabled.
+- **Tool-call IDs:** Kimi emits unique IDs of the form `<tool_name>_<index>_<8hex>` (for example, `get_weather_0_c2d35e31`), which pass Anthropic's `fitsId()` (`/^[a-zA-Z0-9_-]+$/`) unchanged without rewriting. In the reverse direction, Kimi accepts Anthropic's `toolu_...` IDs, DeepSeek's `call_00_...` IDs, and `toolu_fitted_...` IDs on both completed turns and mid-tool-loop continuations.
+
+### Kimi Behavioral Caveats
+
+| Request Feature | Kimi Behavior (`https://api.moonshot.ai/anthropic`) |
+|---|---|
+| `request.shape` (structured outputs via `output_config.format`) | Enforced JSON Schema output on `kimi-k3`; accepts standard JSON Schema keywords such as `minimum`/`maximum` and omitted `additionalProperties` without `fitted()`. |
+| Images (`image/png`, etc.) | Raw bytes work on `kimi-k3` and `kimi-k3.1-pro`. Image URLs are refused (`400: unsupported image url`). |
+| Documents (`application/pdf`, `text/plain`) & `citations` | Refused (`400`: `'document'` is not an accepted block type; accepted tags are `'image'`, `'server_tool_use'`, `'text'`, `'thinking'`, `'tool_result'`, `'tool_use'`, `'video'`, `'web_search_tool_result'`). |
+| `tool_choice` naming a specific tool | Refused (`400: tool_choice 'specified' is incompatible with thinking enabled`) while thinking is on; honoured when `thinking: { type: "disabled" }`. |
+| Per-tool `strict: true` | Accepted without error even on schemas Anthropic rejects (`additionalProperties: true`). |
+| Prompt caching (`cache_control: { type: "ephemeral" }`) | Supported (`cache_creation_input_tokens` / `ephemeral_5m_input_tokens` and `cache_read_input_tokens` reported). Automatic prefix caching also triggers without `cache_control`. |
+| Anthropic native tools (`request.settings.tools`) | `web_search_20250305` executes server-side, emitting a leading `text` block (`"Search results for query: ..."`), `server_tool_use` and `web_search_tool_result` `native` parts, and no `source` citations. `web_search_20260209`, `bash_20250124`, and `code_execution_20250825` are silently ignored (HTTP 200; model reports no such tool is available). |
+| `betas` (`anthropic-beta` header) | Accepted without error. |
+| Tool-call IDs (`<name>_<idx>_<hex>` vs. `toolu_...`) | Kimi's IDs pass `fitsId()` unchanged; Kimi accepts Anthropic `toolu_...` and DeepSeek `call_00_...` IDs on completed turns and mid-tool-loop. |
+
+### Comparing Kimi's Two API Endpoints
+
+Moonshot AI serves Kimi over both Anthropic Messages (`/anthropic`) and OpenAI Chat Completions (`/v1`). Choose the dialect based on which capabilities you need:
+
+| Capability | Anthropic (`@ai-patterns/provider-anthropic` at `/anthropic`) | Chat Completions (`@ai-patterns/provider-chat-completions` at `/v1`) |
+|---|---|---|
+| Reasoning / thinking | Streamed as `reasoning` parts + `native` thinking blocks that round-trip; controlled via `thinking: { type: "disabled" }` or `output_config.effort` | Captured in `turn.details[name].unread.reasoning_content` (not emitted as `reasoning` parts or replayed automatically); controlled via `reasoning_effort` (`"low"` / `"high"` / `"max"`) |
+| Structured outputs (`request.shape`) | Enforced JSON Schema (`output_config.format`) | Enforced JSON Schema (`response_format: { type: "json_schema" }`), plus `response_format: { type: "json_object" }` |
+| Built-in web search | `web_search_20250305` runs server-side (no `source` citations) | Legacy `builtin_function: "$web_search"` is rejected (`400`); Moonshot provides standalone REST search/fetch endpoints (`/v1/tools/search`, `/v1/tools/search_pro`, `/v1/tools/fetch`) outside `Provider` |
+| Documents / files | `document` blocks rejected (`400`) | Text extraction via `/v1/files` (`purpose: "file-extract"`, outside `Provider`) |
+| Chat Completions extras | Not available | `response_format: { type: "json_object" }`, message-level `partial: true` prefill, and `prompt_cache_options.ttl` (`"1h"`). `logprobs` is rejected (`400`) on `kimi-k3`. |
+
+If one conversation mixes both Kimi dialects, assign distinct names (for example, `named("kimi")` and `named("kimi-chat")`) so `cleaned()` isolates their wire formats.
 
 ## Ollama (Local Anthropic-Compatible Endpoint)
 
@@ -412,7 +481,7 @@ For reusable provider wrappers that attach timeouts, headers, or capture respons
 ## Live API Verification Notes
 
 <details>
-<summary>Cloud SDKs, DeepSeek, and Ollama test logs (2026-12-04 to 2026-12-21)</summary>
+<summary>Cloud SDKs, DeepSeek, Kimi, and Ollama test logs (2026-12-04 to 2026-12-22)</summary>
 
 - **Bedrock, Vertex AI, and Foundry SDKs:** Verified with mocked `fetch` that each client targets the expected cloud endpoint URL and that full responses are parsed identically to `Anthropic`. None were run against live cloud deployments, and cross-cloud history portability was not tested live.
 - **DeepSeek (`https://api.deepseek.com/anthropic` and `https://api.deepseek.com/v1`, tested live on 2026-12-21):**
@@ -421,6 +490,14 @@ For reusable provider wrappers that attach timeouts, headers, or capture respons
   - **Silent drops vs. refusals:** `deepseek-flash` read a 32×32 red PNG (`"Red."`) whereas `deepseek-v4-pro` silently ignored it (`"NO_IMAGE"`); inline PDF bytes failed with `400` (Files API required); inline `text/plain` bytes worked; `request.shape` was silently ignored on `deepseek-v4-pro` (thinking on/off) and `deepseek-chat`; `citations: { enabled: true }` was silently ignored (0 `source` parts); `tool_choice: { type: "tool", name: "get_weather" }` was silently ignored with thinking enabled and honoured with `thinking: { type: "disabled" }` or `deepseek-chat`; `strict: true` accepted `additionalProperties: true` without error; prefix caching triggered automatically both with and without `cache_control` (`cacheRead: 3456` / `3712`); `web_search_20250305` and `web_search_20260209` executed server-side with `server_tool_use` + `web_search_tool_result` `native` parts while `bash_20250124` and `code_execution_20250825` failed with `422`.
   - **Chat Completions spot-checks (`https://api.deepseek.com/v1` via `@ai-patterns/provider-chat-completions`):** Verified `deepseek-chat` plain reply with `stream_options: { include_usage: true }`, `request.shape` (`response_format: { type: "json_schema" }`) enforced valid JSON even on a prose prompt, `response_format: { type: "json_object" }` worked, and `deepseek-reasoner`/`deepseek-v4-pro` exposed reasoning only in `details[name].unread.reasoning_content`.
   - **Reproducible scripts:** Kept in `playground/anthropic-compat/`.
+- **Kimi (`https://api.moonshot.ai/anthropic` and `https://api.moonshot.ai/v1`, tested live on 2026-12-22):**
+  - **Models & hosts:** `GET https://api.moonshot.ai/v1/models` listed `kimi-k3`, `kimi-k3.1-pro`, and `kimi-k3.1-pro-highspeed` (1M context); all three worked on `/anthropic/v1/messages`. `kimi-k2.5` and `claude-sonnet-5-5` returned `404`. `GET https://api.moonshot.cn/v1/models` rejected the `.ai` key with `401`.
+  - **Core, tools, cancellation, betas (`kimi-k3`):** Verified streamed replies (`Authorization: Bearer`, `id: "chatcmpl-..."`, `usage.reasoning` via `output_tokens_details.thinking_tokens`), incremental `tool_input` streaming + tool result round-trip, `AbortSignal` cancellation (`APIUserAbortError`), `max_tokens: 16` truncation (`end: "length"`, `stop_reason: "max_tokens"`), and `betas: ["prompt-caching-2024-07-31"]`. A `max_tokens: 512` prompt exhausted entirely in reasoning (`reasoning: 513`, `textChunks: 0`, `end: "length"`).
+  - **Thinking & tool-call IDs (`kimi-k3`, `kimi-k3.1-pro`):** Verified thinking on by default with `signature: ""`, disabled cleanly via `thinking: { type: "disabled" }`, and reduced via `output_config: { effort: "low" }`. Mid-tool-loop continuations succeeded with thinking kept, tampered signature, omitted signature, and stripped thinking (with thinking default or disabled). Parallel and multi-turn tool calls emitted unique `<name>_<idx>_<8hex>` IDs (`get_weather_0_334d49c6`, `get_time_1_9e7330a9`, `get_weather_2_fe996287`, `get_weather_0_6e53e9ef`), all passing `fitsId()` without rewriting. Kimi accepted synthetic Anthropic `toolu_01...` IDs (completed and mid-tool-loop, thinking on or disabled), legacy `functions.get_weather:0` IDs, and `toolu_fitted_0`.
+  - **Cross-vendor history (`kimi-k3` ↔ `deepseek-v4-pro` + Anthropic wire check):** `Kimi → DeepSeek` succeeded on completed turns (thinking on) and mid-tool-loop (thinking disabled), and failed mid-tool-loop with DeepSeek thinking on (`400: The content[].thinking in the thinking mode must be passed back to the API`). `DeepSeek → Kimi` succeeded on both completed turns and mid-tool-loop with Kimi thinking on. Verified `anthropicParams(anthropicCleaned(kimiHistory))` strips Kimi thinking blocks and preserves `get_weather_0_<hex>` unchanged; live direct Anthropic crossings were skipped because `ANTHROPIC_API_KEY` returned `401 invalid x-api-key`.
+  - **Silent drops vs. refusals:** Raw PNG bytes worked (`"red"` / `"Red"`); image URLs failed with `400` (`unsupported image url`); inline PDFs, inline `text/plain`, and document citations failed with `400` (`'document'` unsupported); `request.shape` enforced valid JSON Schema including `minimum`/`maximum` and omitted `additionalProperties`; `cache_control: { type: "ephemeral" }` wrote and hit `3328` tokens, and automatic prefix caching also hit `2816` tokens without `cache_control`; `tool_choice` specified failed with `400` under thinking enabled and succeeded with `thinking: { type: "disabled" }`; `strict: true` accepted `additionalProperties: true`; `web_search_20250305` executed server-side (leading `"Search results for query: ..."` text + `server_tool_use` + `web_search_tool_result`, 0 `source` parts) while `web_search_20260209`, `bash_20250124`, and `code_execution_20250825` were silently ignored.
+  - **Chat Completions spot-checks (`https://api.moonshot.ai/v1` via `@ai-patterns/provider-chat-completions`):** Verified `kimi-k3` plain reply + `stream_options: { include_usage: true }`, `reasoning_effort: "low"` with `unread.reasoning_content`, `request.shape` (`json_schema`), `response_format: { type: "json_object" }`, tool-call follow-up without replaying `reasoning_content` (`callId: "get_weather_0_2fcf02a2"`), `400` rejection for legacy `builtin_function: "$web_search"`, and `400` rejection for `logprobs: true`.
+  - **Reproducible scripts:** Kept in `playground/anthropic-compat/` (`kimi-models.ts`, `kimi-followup.ts`, `kimi-chat-completions.ts`).
 - **Ollama 0.40.21 (tested live on 2026-12-04):**
   - **Text, tools, thinking, cancellation (`qwen3:4b`):** Verified plain replies with system prompts, streaming tool input (`tool_input`), multi-call turns (two calls in one turn), tool result round-trips, immediate cancellation mid-stream, `end: "length"` on `max_tokens` truncation, and `reasoning` + unsigned `native` thinking parts round-tripping in history. Models without vision (`qwen3:4b`) or tool support return explicit errors when given unsupported inputs.
   - **Context window truncation (`qwen3:4b`):** At the default 4,096-token context window, sending ~7,500 tokens with a secret word at the beginning ended with `end: "stop"` and forgot the word; `usage.input` reported `3,787`. Sending `num_ctx` in `request.settings` or `options` had no effect. Creating a `Modelfile` with `PARAMETER num_ctx 16384` or starting Ollama with `OLLAMA_CONTEXT_LENGTH=16384` preserved the full conversation (`usage.input` reported `7,557` and the model recalled the word).
