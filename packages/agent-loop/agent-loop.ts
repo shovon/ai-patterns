@@ -56,10 +56,30 @@ export type Tool<S extends ToolSpec> = {
   run: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Output>;
 };
 
-type AnyTool = {
-  spec: ToolSpec;
-  run: (input: never, context?: ToolContext) => Promise<Output>;
+/** Rich outcome returned by a `resultTool` runner: content, optional failure flag, and outbound provider settings. */
+export type ToolOutcome = Omit<ToolResult, "type" | "id" | "details">;
+
+/** A tool whose runner returns a full `ToolOutcome` (or `null` to leave the call pending). */
+export type ResultTool<
+  S extends ToolSpec,
+  Out extends ToolOutcome | null = ToolOutcome | null,
+> = {
+  spec: S;
+  answer: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Out>;
 };
+
+type AnyTool =
+  | {
+      spec: ToolSpec;
+      run: (input: never, context?: ToolContext) => Promise<Output>;
+    }
+  | {
+      spec: ToolSpec;
+      answer: (
+        input: never,
+        context?: ToolContext,
+      ) => Promise<ToolOutcome | null>;
+    };
 
 /**
  * Pairs a `ToolSpec` and its runner into one value. The runner's `input` is
@@ -75,11 +95,32 @@ export const tool = <const S extends ToolSpec>(
 });
 
 /**
+ * Pairs a `ToolSpec` with a runner returning a full `ToolOutcome` (content,
+ * optional `error`, and outbound provider `settings`) or `null` to leave the
+ * call pending (for conditional approval or `firstAnswer()` fallthrough).
+ *
+ * The runner's `input` is inferred from `spec.schema` without needing
+ * `as const`, `context` defaults to `{}` on direct calls, and `Out` is
+ * preserved so non-deferring tools return `Promise<ToolOutcome>` directly.
+ */
+export const resultTool = <
+  const S extends ToolSpec,
+  Out extends ToolOutcome | null,
+>(
+  spec: S,
+  answer: (input: Infer<S["schema"]>, context: ToolContext) => Promise<Out>,
+): ResultTool<S, Out> => ({
+  spec,
+  answer: (input, context = {}) => answer(input, context),
+});
+
+/**
  * Builds an `Answer` callback for `loop` from a list of `tools`: validates
  * `call.input` against the matching tool's schema and invokes its runner with
  * `{ call, signal }`.
  *
- * - A call to any other tool returns `null` and stays pending.
+ * - A call to any other tool (or a `resultTool` returning `null`) returns
+ *   `null` and stays pending.
  * - A runner that throws returns a `toolFailure` for the model to read.
  * - A schema error (`isSchemaError`) or cancelled `signal` is rethrown.
  */
@@ -89,11 +130,17 @@ export const answerWith =
     const found = tools.find((known) => known.spec.name === call.name);
     if (!found) return null;
     try {
+      const input = parse(found.spec.schema, call.input) as never;
       const context: ToolContext = signal ? { call, signal } : { call };
-      return toolResult(
-        call,
-        await found.run(parse(found.spec.schema, call.input) as never, context),
-      );
+      if ("answer" in found) {
+        const outcome = await found.answer(input, context);
+        if (outcome === null) return null;
+        return {
+          ...toolResult(call, outcome.content, { error: outcome.error }),
+          ...(outcome.settings !== undefined && { settings: outcome.settings }),
+        };
+      }
+      return toolResult(call, await found.run(input, context));
     } catch (error) {
       if (isSchemaError(error)) throw error;
       signal?.throwIfAborted();

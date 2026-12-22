@@ -150,6 +150,57 @@ assert.equal(
 );
 // #endregion first-answer
 
+// #region result-tool
+import { file } from "@ai-patterns/conversation";
+import { resultTool } from "@ai-patterns/agent-loop";
+
+const screenshot = new Uint8Array([137, 80, 78, 71]);
+
+const openPage = resultTool(
+  {
+    name: "open_page",
+    description: "Open a URL and capture a screenshot.",
+    schema: {
+      type: "object",
+      properties: { url: { type: "string" } },
+      required: ["url"],
+    },
+  },
+  async ({ url }) => {
+    if (url.startsWith("file://")) return null;
+    if (url.includes("broken")) {
+      return {
+        content: [textPart("Page failed to load."), file("image/png", screenshot)],
+        error: true,
+      };
+    }
+    return {
+      content: [textPart(`Loaded ${url}`)],
+      settings: { anthropic: { cache_control: { type: "ephemeral" } } },
+    };
+  },
+);
+
+const browserAgent = agentLoop(
+  scripted(
+    [calls("p1", "open_page", { url: "https://broken.example" })],
+    [textPart("Could not load the page.")],
+  ),
+  [lookUp, openPage],
+);
+
+let browserHistory: readonly AnyMessage[] = [
+  user(textPart("Open https://broken.example")),
+];
+for await (const chunk of browserAgent({ messages: browserHistory })) {
+  browserHistory = append(browserHistory, chunk);
+}
+const browserToolMsg = browserHistory[2]!;
+assert.equal(browserToolMsg.from, "tool");
+assert.equal(browserToolMsg.content[0]?.error, true);
+assert.equal(browserToolMsg.content[0]?.content[1]?.type, "file");
+// #endregion result-tool
+
 // A loop with nothing to answer its calls is the model itself.
 const plain = loop(scripted([textPart("Hello.")]), () => null);
 assert.equal(await text(plain({ messages: [user(textPart("Hi."))] })), "Hello.");

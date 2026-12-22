@@ -60,6 +60,12 @@ When `answer` returns `null` for a tool call, `loop()` stops after yielding any 
 
 Unlike `researcherWith()` above—which replaces `request.system` and `request.tools`—`agentLoop()` appends `request.tools` after its own tools and forwards `request.system` (and all other fields) unchanged. See [`@ai-patterns/agent-loop`](/packages/agent-loop) for the full list of rules, invariants, and exports.
 
+## Rich Tool Results & Conditional Deferral (`resultTool`)
+
+When a `ToolSpec`-backed tool needs more than bare `Output`—such as `error: true` with a `FilePart` screenshot, outbound provider `settings` (like Anthropic `cache_control`), or returning `null` to defer specific inputs for human approval—define it with `resultTool()` and pass it right alongside plain `tool()` values in `agentLoop()` or `agentWith()`:
+
+<<< ./an-agent.test.ts#result-tool
+
 ## Composing Multiple `Answer` Handlers (`firstAnswer`)
 
 When every tool is a `Tool<S>` value, combine tool arrays directly (`agentLoop(model, [...toolsA, ...toolsB])`). When dropping down to `loop()` or `loopWith()` with multiple `Answer` sources—such as `answerWith(localTools)` alongside an MCP/RPC dispatcher or a custom handler returning rich `toolFailure()` parts—compose them with `firstAnswer()` from `@ai-patterns/agent-loop`:
