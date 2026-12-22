@@ -1,0 +1,41 @@
+{
+  "name": "deep-research-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vendor-agnostic Deep Research Provider demo built on @ai-patterns/* with depth router, multi-vendor model tiering, live SpanTree, interactive AskChannel plan approval, verified SourcePart citations, CLI, and React/Vite UI.",
+  "scripts": {
+    "dev": "node -C @ai-patterns/source src/server/dev.ts",
+    "server": "node -C @ai-patterns/source src/server/server.ts",
+    "cli": "node -C @ai-patterns/source src/cli.ts",
+    "build": "vite build",
+    "start": "npm run build && node -C @ai-patterns/source src/server/server.ts",
+    "test": "node -C @ai-patterns/source --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-patterns/agent-loop": "*",
+    "@ai-patterns/conversation": "*",
+    "@ai-patterns/fallback": "*",
+    "@ai-patterns/observer": "*",
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-gemini": "*",
+    "@ai-patterns/provider-openai": "*",
+    "@ai-patterns/spans": "*",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@google/genai": "^3.7.0",
+    "openai": "^7.69.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.7"
+  }
+}
