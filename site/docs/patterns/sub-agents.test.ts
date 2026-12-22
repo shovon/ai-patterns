@@ -37,7 +37,7 @@ const researchTool = {
 /** A lead, for any model. `researcher` is any provider at all. */
 const leadWith = (model: Model, researcher: Model): Model => {
   const looped = loop(model, async (call, signal) => {
-    if (call.name !== researchTool.name) return undefined;
+    if (call.name !== researchTool.name) return null;
     try {
       const { task } = parse(researchTool.schema, call.input);
       // The researcher starts from the task alone, and is run to its end.

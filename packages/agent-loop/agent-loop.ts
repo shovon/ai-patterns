@@ -79,7 +79,7 @@ export const tool = <const S extends ToolSpec>(
  * `call.input` against the matching tool's schema and invokes its runner with
  * `{ call, signal }`.
  *
- * - A call to any other tool returns `undefined` and stays pending.
+ * - A call to any other tool returns `null` and stays pending.
  * - A runner that throws returns a `toolFailure` for the model to read.
  * - A schema error (`isSchemaError`) or cancelled `signal` is rethrown.
  */
@@ -87,7 +87,7 @@ export const answerWith =
   (tools: readonly AnyTool[]): Answer =>
   async (call, signal) => {
     const found = tools.find((known) => known.spec.name === call.name);
-    if (!found) return undefined;
+    if (!found) return null;
     try {
       const context: ToolContext = signal ? { call, signal } : { call };
       return toolResult(
@@ -104,9 +104,9 @@ export const answerWith =
 // #region first-answer
 /**
  * Composes `answers` left-to-right into a single `Answer` callback, returning
- * the first defined `ToolResult` (or `undefined` when no handler owns `call`).
+ * the first non-`null` `ToolResult` (or `null` when no handler owns `call`).
  *
- * - Stops at the first handler returning a non-`undefined` `ToolResult`
+ * - Stops at the first handler returning a non-`null` `ToolResult`
  *   (including `toolFailure`).
  * - Propagates thrown errors immediately rather than falling through.
  * - Forwards `signal` unchanged to each attempted handler.
@@ -116,9 +116,9 @@ export const firstAnswer =
   async (call, signal) => {
     for (const answer of answers) {
       const result = await answer(call, signal);
-      if (result !== undefined) return result;
+      if (result !== null) return result;
     }
-    return undefined;
+    return null;
   };
 // #endregion first-answer
 

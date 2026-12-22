@@ -109,7 +109,7 @@ export async function deployAgentWorkflow(initialMessages: AnyMessage[]) {
 
   // `loop()` runs untouched inside Temporal's deterministic sandbox.
   const agent = loop(temporalModel, (call) =>
-    ownedTools.has(call.name) ? runTool(call) : undefined,
+    ownedTools.has(call.name) ? runTool(call) : null,
   );
 
   let messages: readonly AnyMessage[] = initialMessages;

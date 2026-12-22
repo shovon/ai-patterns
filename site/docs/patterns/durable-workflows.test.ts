@@ -61,18 +61,14 @@ export const durableModel = <
 /**
  * Wraps an `Answer` callback so each handled `ToolCall` runs inside `step()`
  * keyed by `call.id`. Pass `owned` (the set of tool names handled locally) so
- * unowned calls such as deferred human approvals return `undefined` directly
+ * unowned calls such as deferred human approvals return `null` directly
  * without scheduling an unnecessary workflow step.
  */
 export const durableAnswer =
   (answer: Answer, step: Step, owned?: ReadonlySet<string>): Answer =>
   async (call, signal) => {
-    if (owned && !owned.has(call.name)) return undefined;
-    const result = await step(`tool:${call.id}`, async () => {
-      const answered = await answer(call, signal);
-      return answered ?? null;
-    });
-    return result ?? undefined;
+    if (owned && !owned.has(call.name)) return null;
+    return step(`tool:${call.id}`, async () => answer(call, signal));
   };
 // #endregion step-adapter
 
@@ -113,7 +109,7 @@ export const answerForWorkflow =
   ): Answer =>
   async (call, signal) => {
     const found = tools.find((known) => known.spec.name === call.name);
-    if (!found) return undefined;
+    if (!found) return null;
     try {
       const context = signal ? { call, signal } : { call };
       return toolResult(
@@ -465,7 +461,7 @@ test("agentWith + jsonSession + pendingToolCalls parks for multi-day human appro
 });
 
 test("durableAnswer does not permanently lock out deferred unowned approval calls across workflow replays", async () => {
-  // Verify that when an approval call is omitted (returns undefined), the workflow
+  // Verify that when an approval call is omitted (returns null), the workflow
   // pauses, records the approval externally, and resumes cleanly without replaying Turn 1.
   const { step } = memoryJournal();
   let modelCalls = 0;

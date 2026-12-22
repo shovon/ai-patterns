@@ -30,7 +30,7 @@ const facts: Record<string, string> = {
 
 // The result of one call, or nothing for a call to some other tool.
 const answer: Answer = (call, signal) => {
-  if (call.name !== lookUpTool.name) return undefined;
+  if (call.name !== lookUpTool.name) return null;
   try {
     const { about } = parse(lookUpTool.schema, call.input);
     const found = facts[about];

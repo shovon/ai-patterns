@@ -15,7 +15,7 @@ export type Ambient<T> = {
 export type SpanAnswer = (
   call: ToolCall,
   signal?: AbortSignal,
-) => Promise<ToolResult | undefined> | ToolResult | undefined;
+) => Promise<ToolResult | null> | ToolResult | null;
 
 /** Instrumentor returned by `createSpans()`. */
 export type SpanScope<Detail = unknown> = {
@@ -175,9 +175,9 @@ export function createSpans<Detail = unknown>(
       });
       try {
         const res = await ambient.run(id, () => inner(call, signal));
-        if (res === undefined) {
+        if (res === null) {
           discard();
-          return undefined;
+          return null;
         }
         onEvent({ type: "span_chunk", id, chunk: res });
         close(res.error ? "error" : "done");

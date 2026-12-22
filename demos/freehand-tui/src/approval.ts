@@ -65,7 +65,7 @@ export const strictSequential = (
 ): Execute =>
   sequential(async (call, signal) => {
     const res = await answer(call, signal);
-    if (res !== undefined) return res;
+    if (res !== null) return res;
     const msg = `unknown tool: ${call.name}`;
     processes?.of(call.id).finish(call, { ok: false, output: msg });
     return toolFailure(call, new Error(msg));
@@ -103,7 +103,7 @@ export const withApproval =
       }
 
       const res = await answer(call, signal);
-      if (res !== undefined) return res;
+      if (res !== null) return res;
       const msg = `unknown tool: ${call.name}`;
       handle.finish(call, { ok: false, output: msg });
       return toolFailure(call, new Error(msg));

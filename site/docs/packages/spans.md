@@ -211,7 +211,7 @@ export function askSchema<const S extends object>(
 |---|---|
 | **Unique `spanId` vs. `toolCallId`** | `createSpans()` always mints a globally unique `spanId` (`span-1`, `span-2`, …) and stores `call.id` in `toolCallId`, preventing overwrites or `parentId` cycles when nested providers reuse per-request IDs such as `call_0`. |
 | **Uniform `span_chunk` pipe** | Both leaf `provider` outputs (`Part \| End`) and `tool` outputs (`ToolResult`) flow through `span_chunk` so wire redaction has a single choke point and soft tool failures preserve rich `FilePart`/`details` content. Read them directly with `spanResult(node)` and `spanEnd(node)`; `node.error` is reserved strictly for uncaught thrown exceptions. |
-| **Unowned tool calls** | When `answer()` returns `undefined` (deferred tool call), `createSpans()` emits `span_discard` so `foldSpan()` deletes the tentative node instead of leaving an orphaned span. |
+| **Unowned tool calls** | When `answer()` returns `null` (deferred tool call), `createSpans()` emits `span_discard` so `foldSpan()` deletes the tentative node instead of leaving an orphaned span. |
 | **Lazy `AsyncGenerator` binding** | `scope()` and `provider()` wrap iterator creation, `.next()`, and `.return()` inside `ambient.run()`, keeping `parentId` bound across `yield` boundaries and early consumer `break`. |
 | **Multiple concurrent asks** | `createAskChannel()` keys every parked prompt by unique `askId`, allowing a single tool span or parallel sub-agents to open multiple prompts concurrently and resolve them in any order. |
 | **JSON wire portability** | Every `SpanEvent` and `AskEvent` is plain JSON (`JSON.parse(JSON.stringify(ev))` preserves full tree and prompt reconstruction across IPC, SSE, WebSockets, and ACP). |

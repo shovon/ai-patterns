@@ -30,12 +30,12 @@ const modelWithTwoTools: Model = standIn((messages) => {
 });
 
 // Plug in a plain `Answer` function: run safe reads automatically,
-// return `undefined` for destructive calls so the loop pauses for approval.
+// return `null` for destructive calls so the loop pauses for approval.
 const answerSafeOnly: Answer = async (call) => {
   if (call.name === "read_note") {
     return toolResult(call, [textPart("read ok")]);
   }
-  return undefined;
+  return null;
 };
 
 const cautiousAgent = loop(modelWithTwoTools, answerSafeOnly);

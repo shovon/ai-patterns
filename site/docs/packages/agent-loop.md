@@ -204,7 +204,7 @@ Turns a provider into a looping provider driven by an `Answer` callback. `loop()
 export type Answer = (
   call: ToolCall,
   signal?: AbortSignal,
-) => Promise<ToolResult | undefined> | ToolResult | undefined;
+) => Promise<ToolResult | null> | ToolResult | null;
 
 export const loop: <
   R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
@@ -234,7 +234,7 @@ const model = (request: Omit<AnthropicRequest, "settings">) =>
 const answerClock: Answer = (call) =>
   call.name === "now"
     ? toolResult(call, [textPart(new Date().toISOString())])
-    : undefined;
+    : null;
 
 const withClock = loop(model, answerClock);
 ```
@@ -242,8 +242,8 @@ const withClock = loop(model, answerClock);
 Execution order inside `loop(model, answer)`:
 
 1. Inspect `pendingToolCalls(request.messages)`. If calls are already waiting, resolve them concurrently via `Promise.all(calls.map((call) => answer(call, signal)))`.
-2. Yield each defined `ToolResult` and append it to `messages`.
-3. If any pending call returned `undefined`, return immediately so the caller can handle the remaining pending calls.
+2. Yield each non-`null` `ToolResult` and append it to `messages`.
+3. If any pending call returned `null`, return immediately so the caller can handle the remaining pending calls.
 4. Invoke `model({ ...request, messages })`, streaming and appending every chunk. If the model turn ends with `end === "pause"`, re-invoke `model` with the updated `messages` until the turn is no longer paused.
 5. Recompute `pendingToolCalls(messages)`. If none remain, return; otherwise repeat from step 1.
 
@@ -259,7 +259,7 @@ export const answerWith: (tools: readonly AnyTool[]) => Answer;
 
 For each incoming `ToolCall`, `answerWith(tools)`:
 
-1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `undefined` (leaving the call pending).
+1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `null` (leaving the call pending).
 2. Validates `call.input` with `parse(found.spec.schema, call.input)` and awaits `found.run(parsed, signal ? { call, signal } : { call })`.
 3. Wraps the returned `Output` with `toolResult(call, output)`.
 4. On thrown errors:
@@ -269,7 +269,7 @@ For each incoming `ToolCall`, `answerWith(tools)`:
 
 ### `firstAnswer(...answers)`
 
-Composes multiple `Answer` handlers left-to-right into a single `Answer` callback, returning the first defined `ToolResult` (or `undefined` when no handler owns the call).
+Composes multiple `Answer` handlers left-to-right into a single `Answer` callback, returning the first non-`null` `ToolResult` (or `null` when no handler owns the call).
 
 ```ts
 export const firstAnswer: (...answers: readonly Answer[]) => Answer;
@@ -309,7 +309,7 @@ const ping = tool(
 const externalAnswer: Answer = (call) =>
   call.name === "server_time"
     ? toolResult(call, [textPart(new Date().toISOString())])
-    : undefined;
+    : null;
 
 const answer = firstAnswer(answerWith([ping]), externalAnswer);
 const agent = loop(model, answer);
@@ -317,11 +317,11 @@ const agent = loop(model, answer);
 
 Behavioral rules of `firstAnswer(...answers)`:
 
-- **First match wins:** Stops at the first handler returning a non-`undefined` `ToolResult` (including `toolFailure()`).
+- **First match wins:** Stops at the first handler returning a non-`null` `ToolResult` (including `toolFailure()`).
 - **Propagates errors:** Thrown errors (such as `SchemaError`, aborts, or fatal harness errors) rethrow immediately instead of falling through to later handlers.
-- **Preserves pending calls:** Returns `undefined` when called with zero handlers or when every handler returns `undefined`, leaving unhandled calls for `pendingToolCalls()`.
+- **Preserves pending calls:** Returns `null` when called with zero handlers or when every handler returns `null`, leaving unhandled calls for `pendingToolCalls()`.
 - **Forwards `signal`:** Passes `signal` unchanged to each attempted handler.
-- **Algebraic properties:** Associative (`firstAnswer(firstAnswer(a, b), c)` equals `firstAnswer(a, firstAnswer(b, c))`), with `firstAnswer()` (`() => undefined`) as identity.
+- **Algebraic properties:** Associative (`firstAnswer(firstAnswer(a, b), c)` equals `firstAnswer(a, firstAnswer(b, c))`), with `firstAnswer()` (`() => null`) as identity.
 - **Execution only:** `firstAnswer()` composes `Answer` dispatch only; when calling `loop()` directly, merge the `ToolSpec`s for every handler onto `request.tools`. For plain `Tool<S>[]` arrays, concatenate arrays directly (`agentLoop(model, [...toolsA, ...toolsB])`).
 
 ### `loopWith(model, execute, session)`
@@ -440,8 +440,8 @@ const answer = await text(agent({ messages: history }));
 
 ### `parallel(answer)`, `sequential(answer)`, and `attachTurn(base, reply, results)`
 
-- **`parallel(answer)`:** Runs all `calls` concurrently via `Promise.all` and yields defined `ToolResult`s once the batch settles (matching `loop()`).
-- **`sequential(answer)`:** Runs `calls` one at a time in order, yielding each defined `ToolResult` as soon as it finishes (ideal for stateful tools such as `bash`).
+- **`parallel(answer)`:** Runs all `calls` concurrently via `Promise.all` and yields non-`null` `ToolResult`s once the batch settles (matching `loop()`).
+- **`sequential(answer)`:** Runs `calls` one at a time in order, yielding each non-`null` `ToolResult` as soon as it finishes (ideal for stateful tools such as `bash`).
 - **`attachTurn(base, reply, results)`:** Folds `[...base, ...reply]` and each `ToolResult` using `append()`, handling both fresh turns (`reply = [modelTurn]`) and resumed partial turns (`reply = []`, merging new results into an existing trailing `ToolMessage`).
 
 ## Request Forwarding, System Prompts & Tool Merging

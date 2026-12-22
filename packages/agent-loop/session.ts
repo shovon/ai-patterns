@@ -69,7 +69,7 @@ export const parallel =
       calls.map((call) => answer(call, signal)),
     );
     for (const res of answered) {
-      if (res !== undefined) yield res;
+      if (res !== null) yield res;
     }
   };
 
@@ -79,7 +79,7 @@ export const sequential =
   async function* (calls, signal) {
     for (const call of calls) {
       const res = await answer(call, signal);
-      if (res !== undefined) yield res;
+      if (res !== null) yield res;
     }
   };
 

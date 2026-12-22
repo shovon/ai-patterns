@@ -129,7 +129,7 @@ import { answerWith, firstAnswer, type Answer } from "@ai-patterns/agent-loop";
 const clockAnswer: Answer = (call) =>
   call.name === "clock"
     ? toolResult(call, [textPart("2026-12-21T00:00:00Z")])
-    : undefined;
+    : null;
 
 const combinedAnswer = firstAnswer(answerWith([lookUp]), clockAnswer);
 
@@ -151,5 +151,5 @@ assert.equal(
 // #endregion first-answer
 
 // A loop with nothing to answer its calls is the model itself.
-const plain = loop(scripted([textPart("Hello.")]), () => undefined);
+const plain = loop(scripted([textPart("Hello.")]), () => null);
 assert.equal(await text(plain({ messages: [user(textPart("Hi."))] })), "Hello.");
