@@ -123,6 +123,33 @@ assert.equal(
 );
 // #endregion package
 
+// #region first-answer
+import { answerWith, firstAnswer, type Answer } from "@ai-patterns/agent-loop";
+
+const clockAnswer: Answer = (call) =>
+  call.name === "clock"
+    ? toolResult(call, [textPart("2026-12-21T00:00:00Z")])
+    : undefined;
+
+const combinedAnswer = firstAnswer(answerWith([lookUp]), clockAnswer);
+
+const mixedModel = scripted(
+  [
+    calls("1", "look_up", { about: "the capital of Peru" }),
+    calls("2", "clock", {}),
+  ],
+  [textPart("Lima as of 2026-12-21.")],
+);
+
+const mixedAgent = loop(mixedModel, combinedAnswer);
+assert.equal(
+  await text(
+    mixedAgent({ messages: [user(textPart("Capital of Peru and date?"))] }),
+  ),
+  "Lima as of 2026-12-21.",
+);
+// #endregion first-answer
+
 // A loop with nothing to answer its calls is the model itself.
 const plain = loop(scripted([textPart("Hello.")]), () => undefined);
 assert.equal(await text(plain({ messages: [user(textPart("Hi."))] })), "Hello.");

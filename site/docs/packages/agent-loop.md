@@ -267,6 +267,63 @@ For each incoming `ToolCall`, `answerWith(tools)`:
    - Calls `signal?.throwIfAborted()` so request cancellations propagate instead of becoming tool failures.
    - Otherwise returns `toolFailure(call, error)` so the model can read and recover from the failure.
 
+### `firstAnswer(...answers)`
+
+Composes multiple `Answer` handlers left-to-right into a single `Answer` callback, returning the first defined `ToolResult` (or `undefined` when no handler owns the call).
+
+```ts
+export const firstAnswer: (...answers: readonly Answer[]) => Answer;
+```
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import { textPart, toolResult } from "@ai-patterns/conversation";
+import {
+  answerWith,
+  firstAnswer,
+  loop,
+  tool,
+  type Answer,
+} from "@ai-patterns/agent-loop";
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const ping = tool(
+  {
+    name: "ping",
+    description: "Check connectivity.",
+    schema: { type: "object", properties: {} },
+  },
+  async () => [textPart("pong")],
+);
+
+const externalAnswer: Answer = (call) =>
+  call.name === "server_time"
+    ? toolResult(call, [textPart(new Date().toISOString())])
+    : undefined;
+
+const answer = firstAnswer(answerWith([ping]), externalAnswer);
+const agent = loop(model, answer);
+```
+
+Behavioral rules of `firstAnswer(...answers)`:
+
+- **First match wins:** Stops at the first handler returning a non-`undefined` `ToolResult` (including `toolFailure()`).
+- **Propagates errors:** Thrown errors (such as `SchemaError`, aborts, or fatal harness errors) rethrow immediately instead of falling through to later handlers.
+- **Preserves pending calls:** Returns `undefined` when called with zero handlers or when every handler returns `undefined`, leaving unhandled calls for `pendingToolCalls()`.
+- **Forwards `signal`:** Passes `signal` unchanged to each attempted handler.
+- **Algebraic properties:** Associative (`firstAnswer(firstAnswer(a, b), c)` equals `firstAnswer(a, firstAnswer(b, c))`), with `firstAnswer()` (`() => undefined`) as identity.
+- **Execution only:** `firstAnswer()` composes `Answer` dispatch only; when calling `loop()` directly, merge the `ToolSpec`s for every handler onto `request.tools`. For plain `Tool<S>[]` arrays, concatenate arrays directly (`agentLoop(model, [...toolsA, ...toolsB])`).
+
 ### `loopWith(model, execute, session)`
 
 Turns a provider into a looping provider backed by a pluggable `Execute` tool-batch dispatcher and a `Session` history owner.
@@ -527,7 +584,7 @@ Four common changes require no fork of `agentLoop()`—each is a small wrapper s
 
 Every agent loop satisfies four tested invariants regardless of model output:
 
-1. **Nested loops compose:** `loop(loop(model, innerAnswer), outerAnswer)` resolves every tool call to the same result as a single loop combining both `Answer` functions. Only the ordering of `ToolResult` entries inside a tool message can differ when an outer-loop call precedes an inner-loop call in the same turn.
+1. **Nested loops compose on fresh turns:** On a turn with no pre-existing pending tool calls, `loop(loop(model, innerAnswer), outerAnswer)` resolves every tool call to the same result as `loop(model, firstAnswer(innerAnswer, outerAnswer))`. Only the ordering of `ToolResult` entries inside a tool message can differ when an outer-loop call precedes an inner-loop call in the same turn. Prefer `loop(model, firstAnswer(innerAnswer, outerAnswer))` when resuming histories that already contain pending calls, when tool-result order matters, or when all handlers should share one concurrent batch.
 2. **Nested agent loops compose:** `agentLoop(agentLoop(model, [x]), [y])` sends the exact same tools (`[x, y]`) and forwarded request fields on every model request as `agentLoop(model, [x, y])` and produces the same history (up to that same tool-result ordering).
 3. **Unhandled calls propagate outward:** Any call without a matching runner stays unanswered in history. Enclosing loops forward calls they do not own in the same way, so each call reaches the first enclosing loop with a runner for it, or the top-level caller.
 4. **Stop-and-resume equivalence:** Folding an agent loop's stream onto `history`, stopping after any completed turn (with none, some, or all of that turn's tool calls answered), and calling it again with the folded `history` yields the same final history as running uninterrupted (for a deterministic model).
