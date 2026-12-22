@@ -289,7 +289,19 @@ const openPage = resultTool(
 - **Rich failures and outbound `settings`:** Return `{ content, error: true }` to send files or multiple parts on failure, or `{ content, settings }` to attach per-result provider hints such as Anthropic `cache_control`. `details` is omitted because `details` carries inbound provider metadata.
 - **Conditional deferral (`null`):** Return `null` to leave the call pending in `pendingToolCalls()` (for input-dependent human approval inside `agentLoop()` / `agentWith()`) or fall through to the next handler in `firstAnswer()`. Under `tsc --strict`, forgetting a `return` branch is a compile error (`undefined` fails `Out extends ToolOutcome | null`).
 - **Precise direct-call inference:** Because `Out` is preserved on `ResultTool<S, Out>`, a `resultTool()` that never returns `null` infers `Promise<ToolOutcome>` on direct `openPage.answer(input)` calls (with `context` defaulting to `{}`), while a deferring one infers `Promise<ToolOutcome | null>`.
+- **Execution context (`ToolContext`):** Receives the same `{ call, signal }` `ToolContext` as `tool()`, with `context` defaulting to `{}` on direct calls.
 - **No-`ToolSpec` vendor tools:** Tools declared via provider settings rather than `ToolSpec` (such as Anthropic's `bash`, `computer_toolset`, or `browser_toolset`) continue using custom `Answer` handlers composed with `firstAnswer()`.
+
+### `ToolContext` Scope & Forwarding
+
+Both `tool()` and `resultTool()` pass a single `ToolContext` object (`{ signal?, call? }`) as the runner's second argument. `ToolContext` is intentionally narrow so tool signatures stay stateless and middleware stays forward-compatible:
+
+- **Inclusion rule:** `ToolContext` carries only per-invocation values that the loop holds and a runner cannot obtain otherwise—currently `call` (`ToolCall`, including `call.id` and inbound provider `details`) and `signal` (`AbortSignal`).
+- **What stays out:**
+  - **Application dependencies, state, and progress sinks:** Pass clients, databases, workspaces, and out-of-band emitters via closures rather than attaching them to `ToolContext`.
+  - **Tool metadata (`spec.name`, `spec.schema`):** Already known where the tool is defined.
+  - **Conversation history (`messages`):** Excluded so tool execution stays scoped to the individual call rather than branching on prior transcript state.
+- **Middleware forwarding:** Wrappers around `Tool<S>` or `ResultTool<S>` must pass `context` through intact (`known.run(input, context)` / `known.answer(input, context)`) rather than destructuring and rebuilding individual fields, so any future `ToolContext` additions propagate without breaking middleware.
 
 ### `loop(model, answer)`
 
