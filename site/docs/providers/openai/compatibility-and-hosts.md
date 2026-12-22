@@ -1,6 +1,6 @@
 # OpenAI Compatibility, Azure & Custom Endpoints
 
-This page covers history cleanup (`cleaned`), running OpenAI models on Azure OpenAI, connecting to third-party Responses-compatible endpoints (including OpenRouter and Ollama), and building custom wrappers with `params()` and `read()`.
+This page covers history cleanup (`cleaned`), running OpenAI models on Azure OpenAI, connecting to third-party Responses-compatible endpoints (including Ollama, OpenRouter, and Mistral), and building custom wrappers with `params()` and `read()`.
 
 ## History Cleanup (`cleaned`)
 
@@ -194,6 +194,52 @@ if (turn?.from === "model") {
 - **When to use Anthropic Messages instead:** Use [`@ai-patterns/provider-anthropic`](/providers/anthropic/#openrouter) when you need Anthropic `cache_control` breakpoints, Anthropic `betas`, Anthropic server-side tools (`web_search_20250305`), or inline `details.openrouter.provider`.
 - **Mid-stream cancellation note:** Aborting a streaming `openai` SDK call on OpenRouter exits the stream iterator quietly, causing `read()` to throw `openrouter: the stream ended before the response did` rather than an `AbortError`.
 
+### Mistral
+
+[Mistral](https://mistral.ai) exposes a stateless, OpenAI-compatible Responses API endpoint at `https://api.mistral.ai/v1` (`POST /v1/responses`) alongside its Chat Completions endpoint (`POST /v1/chat/completions`). Use `@ai-patterns/provider-openai` with `named("mistral")` as the default way to reach Mistral—it streams reasoning parts, structured outputs, and tool calls cleanly without casts:
+
+```ts
+import OpenAI from "openai";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { named, type OpenAIMessage, type OpenAISettings } from "@ai-patterns/provider-openai";
+
+const mistral = named("mistral");
+const model = mistral.provider(
+  new OpenAI({
+    baseURL: "https://api.mistral.ai/v1",
+    apiKey: process.env.MISTRAL_API_KEY,
+  }),
+);
+
+const settings: OpenAISettings = {
+  model: "mistral-small-latest",
+  max_output_tokens: 1024,
+  reasoning: { effort: "high" },
+};
+
+const messages: OpenAIMessage<"mistral">[] = [user(textPart("What is 17 * 23?"))];
+messages.push(...(await collect(model({ messages, settings }))));
+```
+
+#### Mistral Behavior & Dialect Selection
+
+| Capability | OpenAI Responses (`@ai-patterns/provider-openai`, default) | Chat Completions (`@ai-patterns/provider-chat-completions`) |
+|---|---|---|
+| Base URL | `https://api.mistral.ai/v1` | `https://api.mistral.ai/v1` |
+| Reasoning (`mistral-small-latest`, `effort: "high"`) | Streamed `reasoning` + `native` item + `usage.reasoning` | Text answer preserved; `{ type: "thinking" }` array items collected in `details[name].unread.content` + `usage.reasoning` |
+| Streamed tool calls & `request.shape` | Supported | Supported |
+| Token usage without extra flags | Returned automatically (`input`, `output`, `cacheRead`, `reasoning`) | Returned automatically (`stream_options: { include_usage: true }` also accepted) |
+| Truncation (`max_*_tokens`) | Reports `end: "length"` | Reports `end: "length"` |
+| Mistral-only params (`safe_prompt`, `random_seed`, `tool_choice: "any"`) | Not typed on `/v1/responses` | Forwarded via cast on `request.settings` |
+| Distinct namespace if mixing dialects | `"mistral"` | `"mistral-chat"` |
+
+- **Stateless Responses API:** Mistral's `/v1/responses` endpoint operates with `store: false` and `background: false`, matching `@ai-patterns/provider-openai`'s stateless full-history model.
+- **Reasoning replay:** Reasoning turns on `mistral-small-latest` (`reasoning: { effort: "high" }`) succeed on subsequent tool-loop turns both with `native` reasoning items intact and after stripping them with `stripped()`.
+- **Message-ordering constraints:** Both `/v1/responses` and `/v1/chat/completions` accept a `user` message directly after a `tool` message, but reject trailing assistant turns (`400 code: 3230`) and empty assistant turns without content or `tool_calls` (`400 code: 3240`). Never synthesize empty assistant turns between `tool` and `user` messages.
+- **Tool call IDs:** Current Mistral models (`ministral-8b-latest`, `mistral-small-latest`, `codestral-latest`) accept foreign tool call IDs (such as Anthropic `toolu_...` and OpenAI `call_...`) raw on both endpoints. If targeting a legacy or strict 9-character alphanumeric deployment, compose `fitToolIds()` from `@ai-patterns/conversation`.
+- **Billing prerequisite:** Mistral's free tier covers web chat only; programmatic API calls require Pay-as-you-go or an active API budget (`402 billing_no_api_budget_configured` otherwise).
+- **Mistral Conversations API (`client.beta.conversations`):** Mistral's hosted stateful Agents API remains in beta and omits a terminal finish reason on `conversation.response.done`, so `@ai-patterns/provider-openai` against `/v1/responses` is the recommended surface for stateless model inference.
+
 ## Custom SDK Call Wrappers (`params` & `read`)
 
 `openai()` is composed of two exported functions:
@@ -273,5 +319,15 @@ const turns = await collect(read(watchPartials(rawStream)));
 - **Multi-vendor reasoning & naming:** Verified `reasoning` stream parts and `native` reasoning items (`encrypted_content` for GPT, `signature` for Claude, `content` for Gemini) round-tripping per model and across all five uncleaned cross-vendor transitions (`GPT ↔ Claude`, `Gemini → Claude`, `Gemini → GPT`, `Claude → Gemini`) under a single `"openrouter"` name.
 - **OpenRouter settings & metadata:** Verified `provider: { order/only, allow_fallbacks }` routing, `models` fallback switching from `anthropic/claude-haiku-5.5` to `openai/gpt-5.4-nano`, `gen-...` in `turn.id` resolving on `GET /api/v1/generation?id=...` once indexed, and automatic `usage.cost` / `cost_details` in `turn.details.openrouter.usage`. Confirmed upstream `provider` is absent from `response.completed` and response headers.
 - **SSE keepalives & stream errors (offline SDK harness):** Verified `: OPENROUTER PROCESSING` SSE comments are ignored cleanly, and mid-stream `event: error`, `response.failed`, and abrupt EOF all throw.
+
+</details>
+
+<details>
+<summary>Mistral Responses API test log (2026-12-22)</summary>
+
+- **Model & endpoint tested (`https://api.mistral.ai/v1/responses`, `named("mistral")` / `named("mistral-responses")`):** `mistral-small-latest` (with pay-as-you-go API key; free accounts returned `402 billing_no_api_budget_configured` on inference while `GET /v1/models` listed 55 models).
+- **Core features:** Verified plain replies with `system` (`instructions`), streamed `tool_input` → `tool_call` + `tool_result` round-trips (9-char alphanumeric call IDs such as `PQm6bigiM`), `request.shape` strict JSON schema (`city_info`), `max_output_tokens: 5` truncation (`end: "length"`), `store: false`, and automatic prefix caching (`cacheRead: 64`).
+- **Reasoning & tool-call ordering:** Verified `reasoning: { effort: "high" }` streaming `reasoning` parts, `native` reasoning items (`type: "reasoning"`, `content: [{ type: "reasoning_text", text }]`, `encrypted_content: null`), and `usage.reasoning` (173 of 179 output tokens on `17 * 23`). Verified multi-turn reasoning tool loops succeed both with `native` reasoning replayed and with `stripped()`. Confirmed Mistral emits `output_item.added` + `function_call_arguments.delta` for `output_index: 1` before `output_item.done` for `output_index: 0` (`reasoning`), and verified `@ai-patterns/provider-openai` preserves `['reasoning', 'native', 'tool_call']` with no leftover `tool_input`.
+- **Cross-vendor history & ordering:** Verified raw Anthropic `toolu_01AbCdEfGhIjKlMnOpQrStUv` IDs and `user`-after-`tool` ordering succeeded (`200 OK`); trailing assistant turns were rejected (`400 Expected last role User or Tool (or Assistant with prefix True) for serving but got assistant`).
 
 </details>
