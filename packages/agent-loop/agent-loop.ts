@@ -18,7 +18,7 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { loop, type Answer } from "./loop.ts";
+import { loop, type Answer, type LoopRequest } from "./loop.ts";
 import {
   attachTurn,
   loopWith,
@@ -36,6 +36,7 @@ export {
   sequential,
   type Answer,
   type Execute,
+  type LoopRequest,
   type Session,
 };
 
@@ -68,7 +69,8 @@ export type ResultTool<
   answer: (input: Infer<S["schema"]>, context?: ToolContext) => Promise<Out>;
 };
 
-type AnyTool =
+/** Any `Tool` or `ResultTool` accepted by `answerWith()`, `agentLoop()`, and `agentWith()`. */
+export type AnyTool =
   | {
       spec: ToolSpec;
       run: (input: never, context?: ToolContext) => Promise<Output>;
@@ -171,11 +173,9 @@ export const firstAnswer =
 
 // ── The agent loop ──────────────────────────────────────────────────────────
 
-/** What `agentLoop` reads of a request. Every other field (`system`, `settings`, `shape`, etc.) forwards to `model` unchanged. */
-type Asked = {
-  messages: readonly AnyMessage[];
+/** Request shape read by `agentLoop()` and `agentWith()`. Every other field (`system`, `settings`, `shape`, etc.) forwards to `model` unchanged. */
+export type AgentLoopRequest = LoopRequest & {
   tools?: readonly ToolSpec[];
-  signal?: AbortSignal;
 };
 
 /** Returns the first duplicate tool name in `specs`, if any. */
@@ -198,7 +198,7 @@ const repeated = (specs: readonly ToolSpec[]) =>
  * the first stream read before `model` is invoked.
  */
 export const agentLoop = <
-  R extends Asked,
+  R extends AgentLoopRequest,
   C extends Part,
   const T extends readonly AnyTool[],
 >(
@@ -235,7 +235,7 @@ export const agentLoop = <
  * execution to `dispatch`.
  */
 export const agentWith = <
-  R extends Asked,
+  R extends AgentLoopRequest,
   C extends Part,
   const T extends readonly AnyTool[],
 >(

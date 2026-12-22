@@ -13,9 +13,7 @@ import {
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import type { Answer } from "./loop.ts";
-
-type Asked = { messages: readonly AnyMessage[]; signal?: AbortSignal };
+import type { Answer, LoopRequest } from "./loop.ts";
 
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
@@ -90,7 +88,7 @@ const activeSessions = new WeakSet<Session>();
  * the authoritative history owner until no handled tool calls remain.
  */
 export const loopWith =
-  <R extends Asked, C extends Part>(
+  <R extends LoopRequest, C extends Part>(
     model: (request: R) => AsyncIterable<C>,
     execute: Execute,
     session: Session,

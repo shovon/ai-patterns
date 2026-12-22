@@ -41,7 +41,10 @@ import {
   resultTool,
   sequential,
   tool,
+  type AgentLoopRequest,
   type Answer,
+  type AnyTool,
+  type LoopRequest,
   type ResultTool,
   type Session,
   type ToolOutcome,
@@ -1126,6 +1129,71 @@ test("`resultTool` shares `answerWith` error, schema, abort, context, duplicate-
   );
 });
 
+// ── Custom generic wrappers typed with public exports (#279) ────────────────
+
+test("a generic custom `agentLoop` wrapper typed with `AgentLoopRequest` and `AnyTool` runs mixed `tool` and `resultTool` arrays", async () => {
+  const customAgentLoop = <
+    R extends AgentLoopRequest,
+    C extends Part,
+    const T extends readonly AnyTool[],
+  >(
+    model: (request: R) => AsyncIterable<C>,
+    tools: T,
+  ): ((request: R) => AsyncIterable<C | ToolResult>) => {
+    const specs = tools.map((t) => t.spec);
+    const looped = loop(model, answerWith(tools));
+    return (request) =>
+      looped({
+        ...request,
+        tools: [...specs, ...(request.tools ?? [])],
+      });
+  };
+
+  const greet = tool(
+    {
+      name: "greet",
+      description: "Greet a person.",
+      schema: {
+        type: "object",
+        properties: { who: { type: "string" } },
+        required: ["who"],
+      },
+    },
+    async ({ who }) => [textPart(`hi ${who}`)],
+  );
+
+  const check = resultTool(
+    {
+      name: "check",
+      description: "Check a flag.",
+      schema: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+      },
+    },
+    async ({ ok }) => ({
+      content: [textPart(ok ? "passed" : "failed")],
+      error: !ok,
+    }),
+  );
+
+  const greetCall = calls("g1", "greet", { who: "Ada" });
+  const checkCall = calls("c1", "check", { ok: true });
+  const log: Asked[] = [];
+  const wrapped = customAgentLoop(calling([greetCall, checkCall], log), [
+    greet,
+    check,
+  ]);
+
+  const history = await run(wrapped, { messages: question, tools: [outside] });
+  assert.equal(textIn(history.at(-1)!.content), "hi Ada and passed");
+  assert.deepEqual(
+    log[0]!.tools?.map((t) => t.name),
+    ["greet", "check", "z"],
+  );
+});
+
 // ── By the compiler: none of what follows is called ─────────────────────────
 
 const weather = tool(
@@ -1232,4 +1300,33 @@ void (async (
     const reqId: string | null | undefined = turn.details?.anthropic?.request_id;
     void [stopSeq, reqId];
   }
+});
+
+// Generic wrappers constrained with `LoopRequest` / `AgentLoopRequest` and `AnyTool`
+// preserve provider-specific request and output types under `tsc --strict` (#279).
+void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
+  const customLoop = <R extends LoopRequest, C extends Part>(
+    model: (request: R) => AsyncIterable<C>,
+    answer: Answer,
+  ): ((request: R) => AsyncIterable<C | ToolResult>) => loop(model, answer);
+
+  const customAgent = <
+    R extends AgentLoopRequest,
+    C extends Part,
+    const T extends readonly AnyTool[],
+  >(
+    model: (request: R) => AsyncIterable<C>,
+    tools: T,
+  ): ((request: R) => AsyncIterable<C | ToolResult>) => {
+    const specs = tools.map((t) => t.spec);
+    const looped = customLoop(model, answerWith(tools));
+    return (request) =>
+      looped({ ...request, tools: [...specs, ...(request.tools ?? [])] });
+  };
+
+  const rich = resultTool(weather.spec, async ({ city }) => ({
+    content: [textPart(city)],
+  }));
+  const wrapped = customAgent(claude, [weather, rich]);
+  wrapped satisfies Takes<AnthropicRequest, AnthropicOut | ToolResult | End>;
 });

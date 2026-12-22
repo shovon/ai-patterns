@@ -95,12 +95,12 @@ The agent loop stream emits every chunk from every model turn and every `ToolRes
 Creates a provider that merges `tools` onto each request and loops `model` until no pending calls match `tools`.
 
 ```ts
+export type AgentLoopRequest = LoopRequest & {
+  tools?: readonly ToolSpec[];
+};
+
 export const agentLoop: <
-  R extends {
-    messages: readonly AnyMessage[];
-    tools?: readonly ToolSpec[];
-    signal?: AbortSignal;
-  },
+  R extends AgentLoopRequest,
   Out extends Part,
   const T extends readonly AnyTool[],
 >(
@@ -109,7 +109,7 @@ export const agentLoop: <
 ) => Takes<R, Out | ToolResult>;
 ```
 
-`agentLoop()` is a thin wrapper over the package's exported primitives (`answerWith()` and `loop()`). Apart from duplicate tool-name validation, its full implementation is:
+`agentLoop()` is a thin wrapper over the package's exported primitives (`answerWith()` and `loop()`). Apart from duplicate tool-name validation, its full implementation for a single provider is:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
@@ -146,6 +146,37 @@ const customLoop: typeof model = (request) =>
     ...request,
     tools: [...specs, ...(request.tools ?? [])],
   });
+```
+
+#### Generic Custom Wrapper (`AgentLoopRequest` & `AnyTool`)
+
+To write a reusable generic wrapper typed like `agentLoop()`—for example, one that applies a different tool-merging rule without duplicating `loop()`—constrain the request with `AgentLoopRequest` and the tool list with `readonly AnyTool[]`:
+
+```ts
+import type { Part, ToolResult } from "@ai-patterns/conversation";
+import {
+  answerWith,
+  loop,
+  type AgentLoopRequest,
+  type AnyTool,
+} from "@ai-patterns/agent-loop";
+
+export const customAgentLoop = <
+  R extends AgentLoopRequest,
+  C extends Part,
+  const T extends readonly AnyTool[],
+>(
+  model: (request: R) => AsyncIterable<C>,
+  tools: T,
+): ((request: R) => AsyncIterable<C | ToolResult>) => {
+  const specs = tools.map((t) => t.spec);
+  const looped = loop(model, answerWith(tools));
+  return (request) =>
+    looped({
+      ...request,
+      tools: [...specs, ...(request.tools ?? [])],
+    });
+};
 ```
 
 ### `tool(spec, run)`
@@ -265,15 +296,17 @@ const openPage = resultTool(
 Turns a provider into a looping provider driven by an `Answer` callback. `loop()` adds no system instructions and no tool specs to the request.
 
 ```ts
+export type LoopRequest = {
+  messages: readonly AnyMessage[];
+  signal?: AbortSignal;
+};
+
 export type Answer = (
   call: ToolCall,
   signal?: AbortSignal,
 ) => Promise<ToolResult | null> | ToolResult | null;
 
-export const loop: <
-  R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
-  Out extends Part,
->(
+export const loop: <R extends LoopRequest, Out extends Part>(
   model: Takes<R, Out | ToolResult>,
   answer: Answer,
 ) => Takes<R, Out | ToolResult>;
@@ -318,8 +351,23 @@ See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `loop()
 Builds the `Answer` function used by `agentLoop()`.
 
 ```ts
+export type AnyTool =
+  | {
+      spec: ToolSpec;
+      run: (input: never, context?: ToolContext) => Promise<Output>;
+    }
+  | {
+      spec: ToolSpec;
+      answer: (
+        input: never,
+        context?: ToolContext,
+      ) => Promise<ToolOutcome | null>;
+    };
+
 export const answerWith: (tools: readonly AnyTool[]) => Answer;
 ```
+
+Use `readonly AnyTool[]` (rather than `readonly Tool<ToolSpec>[]`) in custom helpers that accept mixed `tool()` and `resultTool()` arrays, because each runner is contravariant in its parsed `input` type.
 
 For each incoming `ToolCall`, `answerWith(tools)`:
 
@@ -408,10 +456,7 @@ export type Session = {
   ) => void | Promise<void>;
 };
 
-export const loopWith: <
-  R extends { messages: readonly AnyMessage[]; signal?: AbortSignal },
-  Out extends Part,
->(
+export const loopWith: <R extends LoopRequest, Out extends Part>(
   model: Takes<R, Out | ToolResult>,
   execute: Execute,
   session: Session,
@@ -432,11 +477,7 @@ Wraps `model`, `tools`, and `session` into a single `Provider` backed by `loopWi
 
 ```ts
 export const agentWith: <
-  R extends {
-    messages: readonly AnyMessage[];
-    tools?: readonly ToolSpec[];
-    signal?: AbortSignal;
-  },
+  R extends AgentLoopRequest,
   Out extends Part,
   const T extends readonly AnyTool[],
 >(
