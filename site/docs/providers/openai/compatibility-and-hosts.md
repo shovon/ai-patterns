@@ -95,7 +95,7 @@ const answer = await text(
 - **Literal vs. dynamic names:** String literals preserve strict typing for hints and `details`; dynamic `string` names relax those checks.
 - **One name per API dialect:** `cleaned()` matches `native` parts purely by namespace name. If a single vendor serves both Responses and another API dialect in one history, assign each dialect its own name.
 - **Cross-vendor history:** Pass `named("acme").cleaned(messages)` before calling `acme` and `cleaned(messages)` before calling `openai` so each strips the other's reasoning `native` parts while carrying forward text and tool calls.
-- **Responses API only:** Vendors that only serve Chat Completions require [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/).
+- **Responses API only:** Vendors that only serve Chat Completions require [`@ai-patterns/provider-chat-completions`](/providers/chat-completions/). For Alibaba Cloud Model Studio (Qwen), which serves all three dialects, see [Comparing Model Studio's Three API Endpoints](/providers/anthropic/#comparing-model-studios-three-api-endpoints) (its `/compatible-mode/v1/responses` endpoint accepts `instructions` and streams reasoning, but silently ignores `request.shape` and rejects tool-result round-trips on `qwen-plus`).
 
 ### Ollama (Local Responses Endpoint)
 
