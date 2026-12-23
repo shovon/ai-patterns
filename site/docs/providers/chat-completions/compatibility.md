@@ -68,6 +68,54 @@ During streaming, `read()` throws in four protocol-violation or failure cases:
 3. A tool call arrives without an `id`.
 4. Argument chunks arrive for an earlier tool call after a subsequent tool call has already started.
 
+## Cohere Compatibility API
+
+[Cohere](https://cohere.com) exposes an OpenAI-compatible Chat Completions endpoint at `https://api.cohere.ai/compatibility/v1` (`POST /compatibility/v1/chat/completions`) serving `command-a-plus-05-2026` and other Command A models:
+
+```ts
+import OpenAI from "openai";
+import { collect, textPart, user } from "@ai-patterns/conversation";
+import { named, type ChatCompletionsMessage } from "@ai-patterns/provider-chat-completions";
+
+const cohere = named("cohere");
+const model = cohere.provider(
+  new OpenAI({
+    baseURL: "https://api.cohere.ai/compatibility/v1",
+    apiKey: process.env.COHERE_API_KEY,
+  }),
+);
+
+const messages: ChatCompletionsMessage<"cohere">[] = [
+  user(textPart("What is 17 * 23? Answer with just the number.")),
+];
+messages.push(
+  ...(await collect(
+    model({
+      messages,
+      settings: {
+        model: "command-a-plus-05-2026",
+        stream_options: { include_usage: true },
+      },
+    }),
+  )),
+);
+```
+
+### Choosing an Access Path for Cohere Command A+
+
+| Capability | Direct Cohere Compatibility API (`@ai-patterns/provider-chat-completions`) | OpenRouter Responses (`@ai-patterns/provider-openai`, `cohere/command-a-plus`) | OpenRouter Anthropic (`@ai-patterns/provider-anthropic`, `cohere/command-a-plus`) |
+|---|---|---|---|
+| Base URL | `https://api.cohere.ai/compatibility/v1` | `https://openrouter.ai/api/v1` | `https://openrouter.ai/api` |
+| Reasoning | Captured in `details.cohere.unread.reasoning_content` (not streamed as `reasoning` parts or replayed) | Streamed `reasoning` + `native` reasoning item + `usage.reasoning` | Streamed `reasoning` + `native` thinking block + `usage.reasoning` |
+| Tools, PNG vision & strict `shape` | Supported (`<name>_<12alnum>` tool call IDs) | Supported | Supported |
+| Token usage & metadata | `usage.reasoning` & `usage.cacheRead` with `include_usage: true` | `usage.reasoning` + inline `cost` + `gen-...` `turn.id` | `usage.reasoning` + `details.openrouter.provider: "Cohere"` |
+| Cohere `documents` & inline `citations` | Not supported (`documents` silently ignored with `200 OK`; zero citations) | Not supported | Not supported |
+
+- **No Responses or Anthropic endpoints on Cohere:** `POST https://api.cohere.ai/compatibility/v1/responses` returns `403 forbidden`, and Cohere exposes no Anthropic-compatible `/v1/messages` endpoint (`404`).
+- **Streamed reasoning today:** Use [OpenRouter Responses](/providers/openai/compatibility-and-hosts#openrouter) or [OpenRouter Anthropic](/providers/anthropic/#openrouter) with `model: "cohere/command-a-plus"` when you want streamed `reasoning` parts and `native` reasoning items.
+- **Native RAG `documents` and citations:** Neither the Compatibility API nor OpenRouter exposes Cohere's `documents` parameter or inline `citation-start`/`citation-end` events (those require Cohere's native v2 Chat API via `cohere-ai`).
+- **Cross-door history:** When moving a `command-a-plus-05-2026` conversation between Cohere's Compatibility API (`"cohere"`) and OpenRouter (`"openrouter-responses"` or `"openrouter-anthropic"`), assign a distinct `named()` key per API dialect and apply `cleaned()` at the boundary.
+
 ## Custom SDK Call Wrappers (`params` & `read`)
 
 `named(vendor)` exports `params` and `read` so you can invoke the SDK directly, inspect raw chunks, set per-request timeouts/headers, or transform vendor extension fields into custom parts:
@@ -140,11 +188,11 @@ Tested live on 2026-12-04 against three Chat Completions endpoints:
 </details>
 
 <details>
-<summary>OpenRouter Chat Completions test log (2026-12-21)</summary>
+<summary>OpenRouter Chat Completions test log (2026-12-21 to 2026-12-22)</summary>
 
-- **Models tested (`https://openrouter.ai/api/v1/chat/completions`, `named("openrouter")`):** `anthropic/claude-haiku-5.5`, `openai/gpt-5.4-nano`, `google/gemini-3.1-flash-lite`, and `deepseek/deepseek-v4-flash`.
+- **Models tested (`https://openrouter.ai/api/v1/chat/completions`, `named("openrouter")`):** `anthropic/claude-haiku-5.5`, `openai/gpt-5.4-nano`, `google/gemini-3.1-flash-lite`, `deepseek/deepseek-v4-flash`, and `cohere/command-a-plus` (2026-12-22).
 - **Core features & metadata:** Verified plain replies with system prompts, streamed `tool_input` → `tool_call` + `tool_result` round-trips, PNG image bytes, PDF bytes (with `settings.openrouter.filename`), strict `shape` JSON outputs, `provider` routing, and `models` fallback (`anthropic/claude-haiku-5.5` → `openai/gpt-5.4-nano`). OpenRouter returned `gen-...` in `turn.id` (resolving on `/api/v1/generation?id=...`) and inline `usage.cost` / `cost_details` in `turn.details.openrouter.usage` automatically even without `stream_options: { include_usage: true }` or `usage: { include: true }`.
-- **Reasoning caveat:** OpenRouter streams `delta.reasoning_details` as an incremental array per chunk; because `unread` only retains the last non-string value and never replays turn-level `unread`, Chat Completions cannot round-trip OpenRouter `reasoning_details`. Use `@ai-patterns/provider-openai` (Responses) or `@ai-patterns/provider-anthropic` for OpenRouter reasoning workflows.
+- **Reasoning caveat:** OpenRouter streams `delta.reasoning_details` as an incremental array per chunk; because `unread` only retains the last non-string value and never replays turn-level `unread`, Chat Completions cannot round-trip OpenRouter `reasoning_details` (observed on `cohere/command-a-plus` as well, where full text landed in `unread.reasoning` while `unread.reasoning_details` kept only the final token fragment). Use `@ai-patterns/provider-openai` (Responses) or `@ai-patterns/provider-anthropic` for OpenRouter reasoning workflows.
 - **SSE keepalives & stream errors (offline SDK harness):** Verified `: OPENROUTER PROCESSING` SSE comments are ignored and mid-stream error chunks carrying a top-level `error` object throw inside the `openai` SDK.
 
 </details>
@@ -156,5 +204,16 @@ Tested live on 2026-12-04 against three Chat Completions endpoints:
 - **Core features & usage:** Verified plain replies with system prompts, streamed tool calls + `tool_result` round-trips, `request.shape` strict JSON schema (`city_info`), `max_tokens: 5` truncation (`end: "length"`), and Mistral-only settings forwarded via cast (`safe_prompt: true`, `random_seed: 42`, `tool_choice: "any"`). Mistral returns `usage` (including `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`) automatically even without `stream_options: { include_usage: true }` (`stream_options` is also accepted). Mistral's SSE obfuscation field `p` is captured in `details.mistral.unread.p`.
 - **Reasoning (`mistral-small-latest`, `reasoning_effort: "high"`):** Mistral streams thinking inside array-shaped `delta.content` chunks (`[{ type: "thinking", thinking: [{ type: "text", text }] }]`) and mixes `{ type: "thinking" }` with the first `{ type: "text" }` answer token in the transition chunk before switching to string `delta.content`. Verified `@ai-patterns/provider-chat-completions` preserves the complete answer text (`"391"`, `usage.reasoning: 69`) and collects the `{ type: "thinking" }` items in `details.mistral.unread.content`. Use [`@ai-patterns/provider-openai`](/providers/openai/compatibility-and-hosts#mistral) when you want streamed `reasoning` parts on Mistral.
 - **Tool call IDs & message ordering:** Raw Anthropic `toolu_01A09q90qw90lq917835lq9`, OpenAI `call_abc123def456`, 9-char non-alphanumeric `abcd_1234`, whitespace (`"call with space"`), and 70-char IDs were all accepted (`200 OK`) across tested models (`fitToolIds()` with `/^[a-zA-Z0-9]{9}$/` also verified for legacy/strict deployments). `user` directly after `tool` was accepted (`200 OK`); empty assistant turns were rejected (`400 code: 3240: Assistant message must have either content or tool_calls, but not none.`), and trailing assistant turns were rejected (`400 code: 3230`).
+
+</details>
+
+<details>
+<summary>Cohere Compatibility API test log (2026-12-22)</summary>
+
+- **Model & endpoint tested (`https://api.cohere.ai/compatibility/v1/chat/completions`, `named("cohere")`):** `command-a-plus-05-2026` (`GET /compatibility/v1/models` listed `command-a-plus-05-2026`, `command-a-03-2025`, `command-a-reasoning-08-2025`, `command-a-translate-08-2025`, and `command-a-vision-07-2025`).
+- **Core features & usage:** Verified plain replies with system prompts, `stream_options: { include_usage: true }` (`usage.reasoning` and `usage.cacheRead` populated), streamed `tool_input` → `tool_call` (`<name>_<12alnum>`, e.g., `get_weather_8b9s50y0raa5`) + `tool_result` round-trips, inline 32×32 PNG vision (`"red"`), and strict `shape` JSON schema (`capital_info` → `{"capital":"Bern","country":"Switzerland"}`).
+- **Reasoning (`delta.reasoning_content`):** `command-a-plus-05-2026` runs always-on reasoning and streams thinking tokens in `delta.reasoning_content`, which `@ai-patterns/provider-chat-completions` concatenates into `turn.details.cohere.unread.reasoning_content` without emitting `reasoning` parts or replaying it on follow-up turns.
+- **Unsupported native features & endpoints:** Passing `documents` in the JSON request body returned HTTP `200` while silently ignoring the documents (`"I don't have the specific opening hours..."`) and emitting zero citations; tool-result turns also emitted zero citations/annotations in raw SSE (compared to inline `citation-start` events on Cohere's native v2 API). `POST /compatibility/v1/responses` returned `403 forbidden`, and Bearer-authenticated `POST` probes to `/v1/messages`, `/anthropic/v1/messages`, and `/compatibility/v1/messages` returned `404`.
+- **Cross-door history:** Verified clean bidirectional handoffs using distinct `named()` keys + `cleaned()` across Cohere Compatibility API (`"cohere-chat"`), OpenRouter Responses (`"openrouter-responses"`), and OpenRouter Anthropic (`"openrouter-anthropic"`), including mid-tool-loop transfers.
 
 </details>

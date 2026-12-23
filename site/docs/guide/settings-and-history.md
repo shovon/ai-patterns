@@ -74,7 +74,7 @@ Each provider documents its exact cleanup steps (for example, Anthropic's `clean
 - **Non-mutating:** Returns a new array (or the original reference if no changes were needed) and leaves your stored history intact.
 - **Idempotent:** Calling `cleaned(cleaned(messages))` produces the same result as `cleaned(messages)`.
 - **Composable from primitives:** Built from `answerToolCalls()` and `fitToolIds()` exported by `@ai-patterns/conversation`, paired with each provider's `notRun`, `fitsId`, and `freshId` exports. To apply only one step, call it directly (e.g., `answerToolCalls(messages, notRun)`).
-- **Scoped for `named()` providers:** Providers created via `named("deepseek")` expose `named("deepseek").cleaned`, which preserves `"deepseek"` `native` parts and strips others.
+- **Scoped for `named()` providers (name the dialect, never the model):** Providers created via `named("deepseek")` expose `named("deepseek").cleaned`, which preserves `"deepseek"` `native` parts and strips others. A provider name identifies the API wire dialect and endpoint boundary, never the underlying model: even when the exact same model (such as Cohere's Command A+) answers behind two dialects—for example, OpenRouter's Responses API and OpenRouter's Anthropic Messages API, or OpenRouter and Cohere's Compatibility API—each dialect emits wire-specific `native` parts that the other rejects. Assign a distinct `named()` key per dialect/endpoint and apply `cleaned()` when crossing between them.
 - **Same pattern for custom transforms:** History trimming, windowing, or redaction follow the same shape—a pure function over `messages` placed in a closure in front of the provider.
 
 ## Stripping Vendor & Display Data (`stripped`)
