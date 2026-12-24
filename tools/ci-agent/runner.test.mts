@@ -401,7 +401,7 @@ test("publish: branch naming, marker matching, comment decoration, and GITHUB_OU
     prUrl: "https://github.com/org/repo/pull/99",
     runUrl: "https://github.com/org/repo/actions/runs/123",
   });
-  assert.match(decorated, /\*\*Draft PR:\*\* https:\/\/github\.com\/org\/repo\/pull\/99/);
+  assert.match(decorated, /\*\*PR:\*\* https:\/\/github\.com\/org\/repo\/pull\/99/);
   assert.match(decorated, /\[Workflow run & artifacts\]\(https:\/\/github\.com\/org\/repo\/actions\/runs\/123\)/);
 
   const triageOutputs = formatGitHubOutputs({

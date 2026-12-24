@@ -1,6 +1,6 @@
 name: Issue Agent
 
-# Proactive issue triage and low-hanging-fruit Draft PR workflow powered by
+# Proactive issue triage and low-hanging-fruit PR workflow powered by
 # `tools/ci-agent/` (`@ai-patterns/provider-gemini`, `@ai-patterns/agent-loop`,
 # `@ai-patterns/spans`, and the CI guard combinators).
 #
@@ -9,7 +9,7 @@ name: Issue Agent
 #   repo owner manually applies the `agent-ready` label.
 # - The agent step receives only `GEMINI_API_KEY` (never `GITHUB_TOKEN`), and
 #   every bash subprocess runs under `cleanCiEnv()` with all secrets stripped.
-# - Branch pushes and Draft PR creation happen only in the deterministic outer
+# - Branch pushes and PR creation happen only in the deterministic outer
 #   publish step (`tools/ci-agent/publish.ts`) after `runVerificationGate()`.
 # - Note: PRs opened with `GITHUB_TOKEN` trigger external GitHub Apps (such as
 #   Codex Auto-Review), while `runVerificationGate()` runs the repo checks
@@ -192,7 +192,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Publish Draft PR or blocker comment
+      - name: Publish PR or blocker comment
         id: publish
         if: always()
         env:

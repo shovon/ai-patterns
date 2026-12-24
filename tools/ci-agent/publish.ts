@@ -2,7 +2,7 @@
 // Deterministic outer publish step for GitHub Actions.
 // Runs OUTSIDE the LLM with scoped GITHUB_TOKEN: upserts issue comments, writes
 // step summaries/outputs, and (only when `status === "ready_for_pr"` and diff policy
-// re-verification passes) pushes `agent/issue-<N>` and opens/updates a Draft PR.
+// re-verification passes) pushes `agent/issue-<N>` and opens/updates a PR.
 
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -63,13 +63,13 @@ export const findExistingBotCommentId = (
   return undefined;
 };
 
-/** Appends a Draft PR link and/or Actions workflow run link cleanly to a comment. */
+/** Appends a PR link and/or Actions workflow run link cleanly to a comment. */
 export const decorateComment = (
   markdown: string,
   links: { readonly prUrl?: string; readonly runUrl?: string },
 ): string => {
   const extras: string[] = [];
-  if (links.prUrl) extras.push(`**Draft PR:** ${links.prUrl}`);
+  if (links.prUrl) extras.push(`**PR:** ${links.prUrl}`);
   if (links.runUrl) extras.push(`[Workflow run & artifacts](${links.runUrl})`);
   if (extras.length === 0) return markdown;
   return `${markdown.trimEnd()}\n\n${extras.join(" · ")}\n`;
@@ -156,15 +156,16 @@ const upsertIssueComment = async (
   }
 };
 
-const pushAndOpenDraftPr = async (opts: {
+const pushAndOpenPr = async (opts: {
   readonly cwd: string;
   readonly issueNumber: number;
   readonly baseBranch: string;
   readonly title: string;
   readonly body: string;
   readonly maxFiles: number;
+  readonly draft: boolean;
 }): Promise<string> => {
-  const { cwd, issueNumber, baseBranch, title, body, maxFiles } = opts;
+  const { cwd, issueNumber, baseBranch, title, body, maxFiles, draft } = opts;
 
   // Defense-in-depth: re-verify diff policy directly before staging/pushing.
   const porcelain = await runBin("git", ["status", "--porcelain", "-z"], cwd);
@@ -230,23 +231,20 @@ const pushAndOpenDraftPr = async (opts: {
     return existing[0].url;
   }
 
-  const created = await runBin(
-    "gh",
-    [
-      "pr",
-      "create",
-      "--draft",
-      "--base",
-      baseBranch,
-      "--head",
-      branch,
-      "--title",
-      title,
-      "--body",
-      body,
-    ],
-    cwd,
-  );
+  const createArgs = [
+    "pr",
+    "create",
+    ...(draft ? ["--draft"] : []),
+    "--base",
+    baseBranch,
+    "--head",
+    branch,
+    "--title",
+    title,
+    "--body",
+    body,
+  ];
+  const created = await runBin("gh", createArgs, cwd);
   return created.trim();
 };
 
@@ -260,6 +258,7 @@ async function main() {
       "base-branch": { type: "string", default: "main" },
       "run-url": { type: "string" },
       "max-files": { type: "string" },
+      draft: { type: "boolean", default: false },
     },
   });
 
@@ -301,13 +300,14 @@ async function main() {
     const prBody = runUrl
       ? `${manifest.prBody.trimEnd()}\n\n[Workflow run & artifacts](${runUrl})\n`
       : manifest.prBody;
-    prUrl = await pushAndOpenDraftPr({
+    prUrl = await pushAndOpenPr({
       cwd,
       issueNumber,
       baseBranch,
       title: manifest.prTitle,
       body: prBody,
       maxFiles,
+      draft: Boolean(values.draft),
     });
   }
 
