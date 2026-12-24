@@ -277,7 +277,8 @@ test("encodeResponse: maps text, sources, reasoning, usage, and files cleanly", 
       textPart("Check docs."),
       {
         type: "source",
-        span: 5,
+        span: 4,
+        inset: 1,
         title: "Docs",
         url: "https://example.com/docs",
       } as SourcePart,
@@ -309,6 +310,14 @@ test("encodeResponse: maps text, sources, reasoning, usage, and files cleanly", 
   assert.equal(res.output.length, 3);
   assert.equal(res.output[0]!.type, "reasoning");
   assert.equal(res.output[1]!.type, "message");
+  const msg = res.output[1] as { content: Array<{ annotations?: Array<{ start_index: number; end_index: number }> }> };
+  assert.deepEqual(msg.content[0]?.annotations?.[0], {
+    type: "url_citation",
+    url: "https://example.com/docs",
+    title: "Docs",
+    start_index: 6,
+    end_index: 10,
+  });
   assert.equal(res.output[2]!.type, "image_generation_call");
   assert.deepEqual(res.usage, {
     input_tokens: 100,

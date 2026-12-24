@@ -878,23 +878,35 @@ export const named = <Name extends string>(
   // yielded, and `skipped` is how many bytes of its step's text came before
   // that text: a file the model made stands between them, and Google counts
   // on across it. Google says where in the step's text a passage begins and
-  // ends. A source counts back from the end of the text before it. So its
-  // span reaches from where the passage begins to the end of what has been
-  // yielded. For a citation told after its text that is the passage and
-  // whatever came after it, and where the passage ends is in the details.
-  // For one told before its text, the text is cut where the passage ends,
-  // and the span is the passage. An annotation that names no place in the
-  // text has no span, and neither has one whose passage begins behind a file.
+  // ends, in UTF-8 bytes. `span` is the passage's UTF-16 length and `inset`
+  // excludes any trailing text already yielded after the passage ends (such as
+  // post-announced citations or a held overlapping citation emitted when the
+  // enclosing passage ends). For a citation told before its text, the text is
+  // cut where the passage ends, so `inset` is 0 and omitted. An annotation
+  // that names no place in the text has neither `span` nor `inset`, and
+  // neither has one whose passage begins behind a file.
   const cited = (
     annotation: Annotation,
     before: string,
     skipped: number,
   ): GeminiSource<Name> => {
     const from = begins(annotation);
-    const span =
+    const to = ends(annotation);
+    const start =
       from !== undefined && from >= skipped
-        ? before.length - offset(before, from - skipped)
-        : 0;
+        ? offset(before, from - skipped)
+        : undefined;
+    const end =
+      start !== undefined
+        ? to !== undefined && to >= from!
+          ? Math.min(
+              before.length,
+              Math.max(start, offset(before, to - skipped)),
+            )
+          : before.length
+        : undefined;
+    const span = start !== undefined && end !== undefined ? end - start : 0;
+    const inset = end !== undefined ? before.length - end : 0;
     const titled =
       "title" in annotation
         ? annotation.title
@@ -912,6 +924,7 @@ export const named = <Name extends string>(
     return {
       type: "source",
       ...(span > 0 && { span }),
+      ...(span > 0 && inset > 0 && { inset }),
       ...(typeof titled === "string" && { title: titled }),
       ...(typeof link === "string" && { url: link }),
       details: under(annotation),

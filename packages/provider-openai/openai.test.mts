@@ -1017,20 +1017,80 @@ test("a source is told when OpenAI tells of it, after the text so far, and says 
   assert.deepEqual(content.map((part) => part.type), ["text", "source", "text"]);
   assert.deepEqual(content[1], {
     type: "source",
-    span: 13,
+    span: 12,
+    inset: 1,
     title: "Node.js",
     url: "https://nodejs.org/",
     details: { openai: annotation },
   });
-  // The passage, and the line break that came in the same piece after it.
+  // `inset` excludes the line break that came in the same piece after the passage.
   assert.ok(isSource(content[1]!));
-  assert.equal(supported(content, 1), "(nodejs.org)\n");
+  assert.equal(supported(content, 1), "(nodejs.org)");
   // It was told once: the whole message, when it arrives, tells nothing again.
   // No source is sent back, and the text around it goes back as one message.
   assert.deepEqual(asked({ messages }).input[1], {
     type: "message",
     role: "assistant",
     content: pieces.join(""),
+  });
+});
+
+test("whole-message annotations with end_index set exact span and inset, including across non-BMP code points", async () => {
+  const whole = "🚀 Rocket Café opens at 07:30 daily, and espresso is 5.50 CHF.";
+  // OpenAI indices are Unicode code points: 🚀 is 1 code point (2 UTF-16 units).
+  const cpIndex = (needle: string) => [...whole.slice(0, whole.indexOf(needle))].length;
+  const cpLen = (s: string) => [...s].length;
+  const firstPhrase = "07:30 daily";
+  const secondPhrase = "5.50 CHF";
+  const a1 = {
+    type: "url_citation",
+    start_index: cpIndex(firstPhrase),
+    end_index: cpIndex(firstPhrase) + cpLen(firstPhrase),
+    title: "Hours",
+    url: "https://example.com/hours",
+  };
+  const a2 = {
+    type: "url_citation",
+    start_index: cpIndex(secondPhrase),
+    end_index: cpIndex(secondPhrase) + cpLen(secondPhrase),
+    title: "Menu",
+    url: "https://example.com/menu",
+  };
+  const reply = await collect(
+    read(
+      events(
+        {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: {
+            type: "message",
+            id: "msg_whole",
+            role: "assistant",
+            content: [{ type: "output_text", text: whole, annotations: [a1, a2] }],
+          },
+        },
+        finish(),
+      ),
+    ),
+  );
+  const content = reply[0]!.content;
+  assert.equal(supported(content, 1), firstPhrase);
+  assert.equal(supported(content, 2), secondPhrase);
+  assert.deepEqual(content[1], {
+    type: "source",
+    span: firstPhrase.length,
+    inset: whole.length - (whole.indexOf(firstPhrase) + firstPhrase.length),
+    title: "Hours",
+    url: "https://example.com/hours",
+    details: { openai: a1 },
+  });
+  assert.deepEqual(content[2], {
+    type: "source",
+    span: secondPhrase.length,
+    inset: 1,
+    title: "Menu",
+    url: "https://example.com/menu",
+    details: { openai: a2 },
   });
 });
 

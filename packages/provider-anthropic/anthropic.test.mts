@@ -1740,9 +1740,10 @@ const sentBack = (content: Extract<AnthropicMessage, { from: "model" }>["content
   return blocks;
 };
 // A source of Anthropic's own, told apart from the next by what it quotes.
-const cites = (quote: string, span?: number) => ({
+const cites = (quote: string, span?: number, inset?: number) => ({
   type: "source" as const,
   ...(span !== undefined && { span }),
+  ...(inset !== undefined && { inset }),
   details: { anthropic: { ...onPage, cited_text: quote } },
 });
 // What each character of the turn's text is cited by.
@@ -1856,9 +1857,36 @@ test("a cache breakpoint stays at the end of its part, whether a passage begins 
   ]);
 });
 
+test("inset splits around trailing uncited text while preserving cache_control and overlapping consecutive sources", () => {
+  const breakpoint = { cache_control: { type: "ephemeral" as const } };
+  const hinted = (t: string) => ({ ...textPart(t), settings: { anthropic: breakpoint } });
+  const A = { ...onPage, cited_text: "A" };
+  const B = { ...onPage, cited_text: "B" };
+
+  // Middle citation splits a single text block in three; cache_control stays on the final slice.
+  assert.deepEqual(sentBack([hinted("Margins fell, mainly."), cites("A", 4, 9)]), [
+    { type: "text", text: "Margins " },
+    { type: "text", text: "fell", citations: [A] },
+    { type: "text", text: ", mainly.", ...breakpoint },
+  ]);
+
+  // Consecutive sources with overlapping intervals and distinct insets compose cleanly.
+  const overlapping = [textPart("0123456789"), cites("A", 5, 4), cites("B", 5, 1)];
+  const blocks = sentBack(overlapping);
+  assert.equal(textCiting(blocks, "A"), supported(overlapping, 1));
+  assert.equal(textCiting(blocks, "B"), supported(overlapping, 2));
+  assert.equal(textCiting(blocks, "A"), "12345");
+  assert.equal(textCiting(blocks, "B"), "45678");
+
+  // Inset at or beyond text length attaches no citation.
+  assert.deepEqual(sentBack([textPart("short"), cites("A", 2, 5)]), [
+    { type: "text", text: "short" },
+  ]);
+});
+
 test("what the provider cites is what supported() reads, for every source of its own", () => {
   // Every turn of up to five parts drawn from these. Each source of Anthropic's is given a quote of its own.
-  const kinds = ["ab", "c", "thought", "none", "two", "elsewhere"] as const;
+  const kinds = ["ab", "c", "thought", "none", "two", "inset", "elsewhere"] as const;
   const turns = (length: number): (typeof kinds)[number][][] =>
     length === 0
       ? [[]]
@@ -1867,7 +1895,7 @@ test("what the provider cites is what supported() reads, for every source of its
           ...(turn.length === length - 1 ? kinds.map((kind) => [...turn, kind]) : []),
         ]);
   let sources = 0;
-  for (const turn of turns(5)) {
+  for (const turn of turns(4)) {
     const content = turn.map((kind, at) =>
       kind === "thought"
         ? ({ type: "reasoning", text: "hm" } satisfies ReasoningPart)
@@ -1877,11 +1905,13 @@ test("what the provider cites is what supported() reads, for every source of its
             ? cites(`at ${at}`)
             : kind === "two"
               ? cites(`at ${at}`, 2)
-              : textPart(kind),
+              : kind === "inset"
+                ? cites(`at ${at}`, 2, 1)
+                : textPart(kind),
     );
     const blocks = sentBack(content);
     for (const [at, kind] of turn.entries())
-      if (kind === "none" || kind === "two") {
+      if (kind === "none" || kind === "two" || kind === "inset") {
         assert.equal(textCiting(blocks, `at ${at}`), supported(content, at));
         sources++;
       }

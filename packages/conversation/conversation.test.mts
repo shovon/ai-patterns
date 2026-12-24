@@ -330,9 +330,10 @@ const supportedBy = (content: readonly Part[]) =>
   content.flatMap((part, at) =>
     isSource(part) ? [supported(content, at)] : [],
   );
-const from = (span?: number): SourcePart => ({
+const from = (span?: number, inset?: number): SourcePart => ({
   type: "source",
   ...(span !== undefined && { span }),
+  ...(inset !== undefined && { inset }),
 });
 const thought: ReasoningPart = { type: "reasoning", text: "hm" };
 // Every way to cut a text into parts, none of them empty.
@@ -374,6 +375,45 @@ test("supported() reads the text a source supports: the end of the text directly
   assert.equal(supported([textPart(a), thought, from()], 2), "");
   assert.equal(supported([textPart(a), textPart(b)], 1), "");
   assert.equal(supported([textPart(a)], 5), "");
+});
+
+test("supported() respects inset to exclude trailing text after a cited passage", () => {
+  const [a, b] = ["Margins fell, ", "mainly on freight.\n"];
+  const whole = a + b;
+  // Exact slice before trailing characters, whether the text is one part or two.
+  for (const [span, inset, expected] of [
+    [17, 2, "mainly on freight"],
+    [12, 21, "Margins fell"],
+    // Omitted, zero, or oversized span supports all text up to the inset.
+    [undefined, 2, "Margins fell, mainly on freight"],
+    [0, 2, "Margins fell, mainly on freight"],
+    [99, 2, "Margins fell, mainly on freight"],
+    // Zero or negative inset excludes nothing.
+    [19, 0, b],
+    [19, -3, b],
+    // Inset at or beyond text length supports nothing.
+    [5, whole.length, ""],
+    [undefined, whole.length, ""],
+    [5, whole.length + 10, ""],
+  ] as const) {
+    assert.equal(supported([textPart(whole), from(span, inset)], 1), expected);
+    assert.equal(supported([textPart(a), textPart(b), from(span, inset)], 2), expected);
+  }
+  // Consecutive sources share the same preceding text run with independent insets.
+  assert.deepEqual(
+    supportedBy([textPart(whole), from(12, 21), from(7, 2), from(undefined, 2)]),
+    ["Margins fell", "freight", "Margins fell, mainly on freight"],
+  );
+  // Chunking law holds with inset as well.
+  const short = "abcdefg";
+  for (const inset of [0, 1, 2, 7, 9]) {
+    for (const span of [undefined, 0, 2, 5, 9]) {
+      const [expected] = supportedBy([textPart(short), from(span, inset)]);
+      for (const pieces of cuts(short)) {
+        assert.deepEqual(supportedBy([...pieces.map(textPart), from(span, inset)]), [expected]);
+      }
+    }
+  }
 });
 
 test("supported() keeps a law: however the text before a source is cut into parts, it supports the same text", () => {
@@ -2911,6 +2951,23 @@ test("parseMessages validates built-in part shapes and role restrictions", () =>
         },
       ]),
     /duplicate tool_call id "c1"/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "source", inset: "1" }] }]),
+    /source\.inset must be a finite number/,
+  );
+  assert.throws(
+    () => parseMessages([{ from: "model", content: [{ type: "source", inset: Number.NaN }] }]),
+    /source\.inset must be a finite number/,
+  );
+  assert.deepEqual(
+    parseMessages([
+      {
+        from: "model",
+        content: [textPart("Hello,"), { type: "source", span: 5, inset: 1 }],
+      },
+    ])[0]?.content[1],
+    { type: "source", span: 5, inset: 1 },
   );
   assert.throws(
     () => parseMessages([{ from: "model", content: [{ type: "native", provider: "anthropic" }] }]),
