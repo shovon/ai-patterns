@@ -18,6 +18,7 @@ Every `Provider` in `@ai-patterns/conversation` is a plain function that accepts
 | [Tracing Providers](/patterns/tracing) | Observes every request, chunk, and stream termination (`finished`, `failed`, or `left`) without altering output. |
 | [OpenTelemetry & Production Observability](/patterns/opentelemetry) | Exports nested `gen_ai.*` OpenTelemetry spans across agents, turns, tools, and sub-agents to Datadog, Grafana Tempo, Honeycomb, Langfuse, and any OTLP backend. |
 | [Durable Workflows](/patterns/durable-workflows) | Integrates `loop()`, `collect()`, `answerWith()`, and `pendingToolCalls()` with Temporal, Cloudflare Workflows, Restate, Inngest, DBOS, and Vercel Workflow DevKit—plus zero-orchestrator human approvals. |
+| [Effect-ts Integration](/patterns/effect) | Integrates `@ai-patterns/conversation`, `provider-*`, and `endpoint-*` natively with Effect `Stream`, `Layer`, `effect/Schema`, structured concurrency, and `Effect.withSpan` without adding `effect` to core packages. |
 | [Evaluation & Regression Testing](/patterns/evaluation) | Composes plain-JSON `AnyMessage[]` replay (`parseMessages`, `cleaned`), model/prompt matrices (`pass^k`), record/replay cassettes, `@ai-patterns/spans` trajectory assertions, `Provider`-based LLM judges, headless `AskChannel` HITL, and external HTTP/OTLP eval platforms. |
 | [Freehand Agent Harness](/patterns/freehand/) | Seven-part walkthrough building a disk-backed, model-editable `bash` harness with boundary validation, HTTP `400` rollback, and a paired resource meter. |
 

@@ -149,6 +149,7 @@ export default defineConfig({
           { text: "Tracing Providers", link: "/patterns/tracing" },
           { text: "OpenTelemetry & Observability", link: "/patterns/opentelemetry" },
           { text: "Durable Workflows", link: "/patterns/durable-workflows" },
+          { text: "Effect-ts Integration", link: "/patterns/effect" },
           { text: "Evaluation & Regression Testing", link: "/patterns/evaluation" },
           {
             text: "Freehand Agent Harness",
