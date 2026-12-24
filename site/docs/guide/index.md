@@ -43,7 +43,7 @@ Every part has a `type` discriminator and optional provider-scoped `settings` (i
 | `"tool_call"` | `ToolCall` | A completed tool call (`id`, `name`, `input`). |
 | `"tool_input"` | `ToolInputPart` | Incremental JSON chunks of a tool call while streaming. Replaced by the final `ToolCall`; never sent back. |
 | `"tool_result"` | `ToolResult` | Result of executing a tool call (`id`, `content`, optional `error`). |
-| `"source"` | `SourcePart` | Citation (`span`, `quote`, `title`, `url`) attached to the immediately preceding text. |
+| `"source"` | `SourcePart` | Citation (`span`, `inset`, `quote`, `title`, `url`) attached to the immediately preceding text. |
 | `"native"` | `NativePart` | Opaque vendor-specific data (`provider`, `value`), such as server-side tool steps or reasoning signatures. |
 | `"end"` | `End` | Stream chunk closing a model turn (`reason`, `usage`, `id`, `model`, `details`). |
 

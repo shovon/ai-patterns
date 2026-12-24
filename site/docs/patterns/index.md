@@ -28,12 +28,13 @@ Two properties hold across every pattern:
 
 ## Reference Packages
 
-Three patterns ship as dedicated packages whose source code is also shown inline on their respective pages so you can import them directly or copy and modify them:
+Four patterns ship as dedicated packages. The guides for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, and `@ai-patterns/fallback` embed the package source inline so you can import them directly or copy and modify the implementation; [Nested Agents & Span Trees](/patterns/nested-agents) pairs `@ai-patterns/spans` with self-contained usage examples and leaf-invariant helper recipes:
 
 | Package | Exports | Pattern Guides |
 |---|---|---|
 | [`@ai-patterns/agent-loop`](/packages/agent-loop) | `agentLoop`, `agentWith`, `loop`, `loopWith`, `tool`, `resultTool`, `answerWith`, `firstAnswer`, `parallel`, `sequential`, `attachTurn` | [Custom Agent Loop](/patterns/agent-loop), [Sharing Agents as Plain Data](/patterns/sharing-an-agent) |
 | [`@ai-patterns/observer`](/packages/observer) | `traced` | [Tracing Providers](/patterns/tracing), [Observing Sub-Agents](/patterns/observing-sub-agents) |
+| [`@ai-patterns/spans`](/packages/spans) | `createSpans`, `foldSpan`, `toRoseTree`, `createAskChannel`, `askSchema`, `agentDepth`, `breadcrumb`, `nodeAmbient` (`@ai-patterns/spans/node`) | [Nested Agents & Span Trees](/patterns/nested-agents) |
 | [`@ai-patterns/fallback`](/packages/fallback) | `fallback` | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
 
 The remaining patterns are small self-contained functions designed to be copied and adapted directly in application code. Every example across these pages runs as part of the test suite.
