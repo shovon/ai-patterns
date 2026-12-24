@@ -1,0 +1,213 @@
+name: Issue Agent
+
+# Proactive issue triage and low-hanging-fruit Draft PR workflow powered by
+# `tools/ci-agent/` (`@ai-patterns/provider-gemini`, `@ai-patterns/agent-loop`,
+# `@ai-patterns/spans`, and the CI guard combinators).
+#
+# Security boundaries:
+# - Automatic runs fire ONLY on issues opened by the repo owner, or when the
+#   repo owner manually applies the `agent-ready` label.
+# - The agent step receives only `GEMINI_API_KEY` (never `GITHUB_TOKEN`), and
+#   every bash subprocess runs under `cleanCiEnv()` with all secrets stripped.
+# - Branch pushes and Draft PR creation happen only in the deterministic outer
+#   publish step (`tools/ci-agent/publish.ts`) after `runVerificationGate()`.
+# - Note: PRs opened with `GITHUB_TOKEN` trigger external GitHub Apps (such as
+#   Codex Auto-Review), while `runVerificationGate()` runs the repo checks
+#   before pushing.
+#
+# Required GitHub Environment: `GEMINI_API_KEY` (with secret `GEMINI_API_KEY`).
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "GitHub issue number to process"
+        required: true
+        type: string
+      mode:
+        description: "Agent mode to run"
+        required: true
+        default: "triage"
+        type: choice
+        options:
+          - triage
+          - implement
+      max_files:
+        description: "Max changed files cap (implement mode only)"
+        required: false
+        default: "5"
+        type: string
+
+# Each job asks for what it needs and no more.
+permissions: {}
+
+# Serialize runs per issue so edits/labels never race on the same branch.
+concurrency:
+  group: issue-agent-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Triage issue
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      (
+        (github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.author_association == 'OWNER') ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'triage')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: GEMINI_API_KEY
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      low_hanging_fruit: ${{ steps.publish.outputs.low_hanging_fruit }}
+      status: ${{ steps.publish.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Install workspace package dependencies
+        run: npm ci --workspace packages
+
+      - name: Fetch issue payload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          OUT_FILE: ${{ runner.temp }}/issue.json
+        run: |
+          gh issue view "$ISSUE_NUMBER" \
+            --json number,title,body,labels,author,url \
+            > "$OUT_FILE"
+
+      - name: Run read-only triage agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_FILE: ${{ runner.temp }}/issue.json
+          OUT_DIR: ${{ runner.temp }}/triage-out
+        run: |
+          node -C @ai-patterns/source tools/ci-agent/run.ts \
+            --mode triage \
+            --issue-file "$ISSUE_FILE" \
+            --out-dir "$OUT_DIR"
+
+      - name: Upload triage artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue-agent-triage-${{ github.event.issue.number || inputs.issue_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/triage-out
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish triage comment and outputs
+        id: publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          OUT_DIR: ${{ runner.temp }}/triage-out
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -f "$OUT_DIR/result.json" ]; then
+            echo "[ci-agent:publish] no result.json produced; skipping publish."
+            exit 0
+          fi
+          node -C @ai-patterns/source tools/ci-agent/publish.ts \
+            --out-dir "$OUT_DIR" \
+            --issue "$ISSUE_NUMBER" \
+            --run-url "$RUN_URL"
+
+  implement:
+    name: Implement low-hanging fruit
+    needs: [triage]
+    if: >-
+      always() &&
+      github.actor != 'github-actions[bot]' &&
+      (
+        (github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.author_association == 'OWNER' && needs.triage.result == 'success' && needs.triage.outputs.low_hanging_fruit == 'true') ||
+        (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'agent-ready' && github.event.sender.login == github.repository_owner) ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'implement')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: GEMINI_API_KEY
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Install repository dependencies
+        run: |
+          npm ci
+          npm --prefix site ci
+
+      - name: Fetch issue payload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          OUT_FILE: ${{ runner.temp }}/issue.json
+        run: |
+          gh issue view "$ISSUE_NUMBER" \
+            --json number,title,body,labels,author,url \
+            > "$OUT_FILE"
+
+      - name: Run implement agent and deterministic exit gate
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_FILE: ${{ runner.temp }}/issue.json
+          OUT_DIR: ${{ runner.temp }}/implement-out
+          MAX_FILES: ${{ inputs.max_files || '5' }}
+        run: |
+          node -C @ai-patterns/source tools/ci-agent/run.ts \
+            --mode implement \
+            --in-place \
+            --issue-file "$ISSUE_FILE" \
+            --out-dir "$OUT_DIR" \
+            --max-files "$MAX_FILES"
+
+      - name: Upload implementation artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue-agent-implement-${{ github.event.issue.number || inputs.issue_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/implement-out
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish Draft PR or blocker comment
+        id: publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          OUT_DIR: ${{ runner.temp }}/implement-out
+          MAX_FILES: ${{ inputs.max_files || '5' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -f "$OUT_DIR/result.json" ]; then
+            echo "[ci-agent:publish] no result.json produced; skipping publish."
+            exit 0
+          fi
+          node -C @ai-patterns/source tools/ci-agent/publish.ts \
+            --out-dir "$OUT_DIR" \
+            --issue "$ISSUE_NUMBER" \
+            --max-files "$MAX_FILES" \
+            --run-url "$RUN_URL"

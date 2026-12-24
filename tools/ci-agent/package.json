@@ -1,0 +1,9 @@
+{
+  "name": "ai-patterns-ci-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node -C @ai-patterns/source --test \"*.test.mts\" \"guards/*.test.mts\"",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
