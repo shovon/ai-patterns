@@ -1,0 +1,41 @@
+# @ai-patterns/provider-cohere
+
+## 0.1.0
+
+### Minor Changes
+
+- 0bc97d1: Add `@ai-patterns/provider-cohere`, a provider for Cohere's v2 Chat API using the official `cohere-ai` SDK (`CohereClientV2`).
+  
+  - Supports structured `documents` grounding (`settings.cohere.documents`) and inline streaming citations (`SourcePart` with `span` and `inset`).
+  - Supports tools, tool-result citations, reasoning/thinking (`thinking`), vision, structured outputs (`shape`), and `cleaned()` cross-vendor history cleanup.
+  - Exports `cohere`, `named`, `params`, `read`, and `cleaned`.
+
+### Patch Changes
+
+- Updated dependencies [5d773f0]
+- Updated dependencies [bf60ed9]
+- Updated dependencies [a351f9d]
+- Updated dependencies [d1e5762]
+- Updated dependencies [85da5bb]
+- Updated dependencies [ee1d561]
+- Updated dependencies [d5a58b1]
+- Updated dependencies [987f301]
+- Updated dependencies [cfa3496]
+- Updated dependencies [ecda1d8]
+- Updated dependencies [58cbded]
+- Updated dependencies [a5c95d8]
+- Updated dependencies [0f212ae]
+- Updated dependencies [a0610fb]
+- Updated dependencies [3593cdc]
+- Updated dependencies [d52ba10]
+- Updated dependencies [964d22f]
+- Updated dependencies [acb1f88]
+- Updated dependencies [230df6c]
+- Updated dependencies [6c7f01b]
+- Updated dependencies [885b12d]
+- Updated dependencies [e3571d3]
+- Updated dependencies [7b48993]
+- Updated dependencies [642e8e4]
+- Updated dependencies [a4f6213]
+- Updated dependencies [df1590e]
+  - @ai-patterns/conversation@0.1.0

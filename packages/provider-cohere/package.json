@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/provider-cohere",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Cohere's v2 Chat API as a provider for @ai-patterns/conversation: native documents grounding, inline streaming citations, reasoning, tools, and vision behind the library's one port. The SDK is yours to install.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -32,7 +32,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.0.0"
+    "@ai-patterns/conversation": "^0.1.0"
   },
   "peerDependencies": {
     "cohere-ai": "^8.3.1"
