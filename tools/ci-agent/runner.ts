@@ -269,7 +269,7 @@ const formatImplementComment = (
   const lines: string[] = ["<!-- ai-patterns-ci:implement -->"];
   if (status === "ready_for_pr" && gate) {
     lines.push(
-      `### Draft PR Prepared for #${issue.number}`,
+      `### PR Prepared for #${issue.number}`,
       "",
       report?.summary || fallbackText || "Implemented fix and passed all verification checks.",
       "",
