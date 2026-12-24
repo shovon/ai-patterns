@@ -1,0 +1,50 @@
+{
+  "name": "@ai-patterns/provider-cohere",
+  "version": "0.0.0",
+  "description": "Cohere's v2 Chat API as a provider for @ai-patterns/conversation: native documents grounding, inline streaming citations, reasoning, tools, and vision behind the library's one port. The SDK is yours to install.",
+  "license": "MIT",
+  "homepage": "https://shovon.github.io/ai-patterns/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shovon/ai-patterns.git",
+    "directory": "packages/provider-cohere"
+  },
+  "type": "module",
+  "types": "./dist/cohere.d.ts",
+  "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
+  "exports": {
+    ".": {
+      "@ai-patterns/source": "./cohere.ts",
+      "types": "./dist/cohere.d.ts",
+      "default": "./dist/cohere.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node --eval \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node -C @ai-patterns/source --test \"*.test.mts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-patterns/conversation": "^0.2.0"
+  },
+  "peerDependencies": {
+    "cohere-ai": "^8.3.1"
+  },
+  "devDependencies": {
+    "@ai-patterns/provider-anthropic": "*",
+    "@ai-patterns/provider-chat-completions": "*",
+    "@ai-patterns/provider-openai": "*",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@types/node": "^26.6.6",
+    "cohere-ai": "^8.3.1",
+    "openai": "^7.69.0",
+    "typescript": "^7.0.2"
+  }
+}
