@@ -78,11 +78,18 @@ export type ToolInputPart = Open & {
  * to the first part that is not text. Several sources in a row all support
  * that same text, and text after a source belongs to the sources after it.
  *
- * `span` says how much of that text: its last `span` characters, counted as a
- * string's `length` counts them, across those parts. With no `span` it is all
- * of that text, and so it is with a `span` of 0 or one longer than the text.
- * Text arrives in pieces and joins whatever text came before, so the span is
- * what keeps a source to its own passage. `supported` reads the text out.
+ * `inset` says how many trailing characters of that text (counted as a string's
+ * `length` counts them) lie after the supported passage—for example, trailing
+ * punctuation or a line break streamed before the citation arrived. With no
+ * `inset` or one of 0 or less, the passage ends at the end of that text; with
+ * an `inset` at least as long as the text, it supports nothing.
+ *
+ * `span` says how much of the remaining text up to that end: its last `span`
+ * characters, counted as a string's `length` counts them, across those parts.
+ * With no `span` it is all of that text up to the inset, and so it is with a
+ * `span` of 0 or one longer than that text. Text arrives in pieces and joins
+ * whatever text came before, so `span` and `inset` are what keep a source to
+ * its own passage. `supported` reads the text out.
  *
  * `quote` is the passage relied on, `title` what it is from, and `url` where
  * that is. Whatever else a provider knows of a source is in `details`, under
@@ -92,6 +99,7 @@ export type ToolInputPart = Open & {
 export type SourcePart = Open & {
   type: "source";
   span?: number;
+  inset?: number;
   quote?: string;
   title?: string;
   url?: string;
@@ -715,9 +723,11 @@ export const text = async (stream: AsyncIterable<Part>): Promise<string> => {
  *
  * It is the text directly before the source: every text part in a row there,
  * joined, back to the first part that is not text. Sources in a row share it.
- * A source's `span` keeps it to the end of that text: its last `span`
- * characters. With no `span`, a `span` of 0 or one longer than the text, it is
- * all of it.
+ * A source's `inset` excludes that many trailing characters from the end of
+ * that text (0 or less excludes none; at least the text's length supports
+ * nothing). Its `span` keeps it to the last `span` characters ending there.
+ * With no `span`, a `span` of 0, or one longer than the remaining text, it is
+ * all of that text up to the inset.
  *
  * - However that text is cut into parts, the answer is the same.
  * - Leaving a part out of a turn's chunks before they are folded, or out of
@@ -738,10 +748,13 @@ export const supported = (content: readonly Part[], at: number): string => {
     .filter(isText)
     .map((part) => part.text)
     .join("");
-  const { span } = source;
-  return span !== undefined && span > 0 && span < text.length
-    ? text.slice(-span)
-    : text;
+  const { span, inset } = source;
+  const tail = inset !== undefined && inset > 0 ? inset : 0;
+  const finish = Math.max(0, text.length - tail);
+  if (finish === 0) return "";
+  const begin =
+    span !== undefined && span > 0 && span < finish ? finish - span : 0;
+  return text.slice(begin, finish);
 };
 
 /**
@@ -1224,6 +1237,9 @@ const checkPart = (
     case "source":
       if (part.span !== undefined && !isFiniteNumber(part.span)) {
         throw new Error(`${at}: source.span must be a finite number`);
+      }
+      if (part.inset !== undefined && !isFiniteNumber(part.inset)) {
+        throw new Error(`${at}: source.inset must be a finite number`);
       }
       for (const field of ["quote", "title", "url"] as const) {
         if (part[field] !== undefined && typeof part[field] !== "string") {

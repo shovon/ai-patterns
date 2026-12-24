@@ -364,33 +364,43 @@ type TextBlock = Anthropic.Beta.BetaTextBlockParam;
 const cite = (
   text: readonly TextBlock[],
   span: number | undefined,
+  inset: number | undefined,
   citation: Anthropic.Beta.BetaTextCitationParam,
 ): TextBlock[] => {
   const all = text.reduce((sum, block) => sum + block.text.length, 0);
-  const passage = span !== undefined && span > 0 && span < all ? span : all;
-  // From the last block back, with how much of the passage is still to cover.
-  return text.reduceRight<{ blocks: TextBlock[]; left: number }>(
-    ({ blocks, left }, one) => {
-      if (left <= 0) return { blocks: [one, ...blocks], left };
+  const tail = inset !== undefined && inset > 0 ? inset : 0;
+  const end = Math.max(0, all - tail);
+  if (end === 0) return [...text];
+  const start = span !== undefined && span > 0 && span < end ? end - span : 0;
+  const blocks: TextBlock[] = [];
+  let pos = 0;
+  for (const one of text) {
+    const blockEnd = pos + one.text.length;
+    const ovStart = Math.max(pos, start);
+    const ovEnd = Math.min(blockEnd, end);
+    if (ovStart >= ovEnd) {
+      blocks.push(one);
+    } else {
+      const relStart = ovStart - pos;
+      const relEnd = ovEnd - pos;
       const citations = [...(one.citations ?? []), citation];
-      if (one.text.length <= left)
-        return {
-          blocks: [{ ...one, citations }, ...blocks],
-          left: left - one.text.length,
-        };
       // A cache breakpoint is up to and including its part, so it stays on the end.
       const { cache_control, ...uncited } = one;
-      return {
-        blocks: [
-          { ...uncited, text: one.text.slice(0, -left) },
-          { ...one, citations, text: one.text.slice(-left) },
-          ...blocks,
-        ],
-        left: 0,
-      };
-    },
-    { blocks: [], left: passage },
-  ).blocks;
+      if (relStart > 0) {
+        blocks.push({ ...uncited, text: one.text.slice(0, relStart) });
+      }
+      blocks.push({
+        ...(relEnd === one.text.length ? one : uncited),
+        citations,
+        text: one.text.slice(relStart, relEnd),
+      });
+      if (relEnd < one.text.length) {
+        blocks.push({ ...one, text: one.text.slice(relEnd) });
+      }
+    }
+    pos = blockEnd;
+  }
+  return blocks;
 };
 
 // ── What `cleaned` is made of ───────────────────────────────────────────────
@@ -823,7 +833,7 @@ export const named = <
           const citation = entry<Anthropic.Beta.BetaTextCitation>(part.details);
           return {
             sent,
-            text: citation ? cite(text, part.span, citation) : text,
+            text: citation ? cite(text, part.span, part.inset, citation) : text,
             sourced: true,
           };
         }

@@ -282,9 +282,9 @@ Enabling `{ type: "image_generation" }` in `request.settings.tools` allows the m
 
 Citations from web search or file search arrive as `source` parts:
 
-- **Web search citations:** OpenAI reports citations after streaming their passage. The provider emits each `source` part at that point, with `span` reaching from the start of the cited passage to the end of the text yielded so far (which may include trailing characters such as a line break received in the same chunk).
-- **Index encoding:** `source.details.openai` preserves OpenAI's raw annotation indices (counted in Unicode code points), whereas `source.span` is converted to JavaScript UTF-16 `string.length` units for use with `supported()`.
-- **File search citations:** File citations specify a single position rather than a passage range, so they carry `title` (the filename) and no `span`. The offset is stored in `source.details.openai.index`.
+- **Web search citations:** OpenAI reports citations after streaming their passage (or at `response.output_item.done` for whole messages). The provider emits each `source` part with `span` set to the passage's UTF-16 length and `inset` set to any trailing UTF-16 characters already yielded after `end_index` (such as a line break in the same chunk or later sentences), so `supported()` extracts the exact cited passage.
+- **Index encoding:** `source.details.openai` preserves OpenAI's raw annotation indices (counted in Unicode code points), whereas `source.span` and `source.inset` are converted to JavaScript UTF-16 `string.length` units for use with `supported()`.
+- **File search citations:** File citations specify a single position rather than a passage range, so they carry `title` (the filename) and neither `span` nor `inset`. The offset is stored in `source.details.openai.index`.
 - **Outbound serialization:** `source` parts are never sent back to OpenAI; model turns serialize as plain text.
 
 ## Reasoning & Server-Side Storage

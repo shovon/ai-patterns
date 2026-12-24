@@ -1224,16 +1224,19 @@ const toAnnotation = (
   const native = entryOf(source.details, providerName);
   if (isRecord(native) && typeof native.type === "string") return native;
   if (typeof source.url === "string") {
+    const tail =
+      source.inset !== undefined && source.inset > 0 ? source.inset : 0;
+    const end = Math.max(0, textLength - tail);
     const start =
-      source.span !== undefined && source.span > 0 && source.span < textLength
-        ? textLength - source.span
+      source.span !== undefined && source.span > 0 && source.span < end
+        ? end - source.span
         : 0;
     return {
       type: "url_citation",
       url: source.url,
       title: source.title ?? source.url,
       start_index: start,
-      end_index: textLength,
+      end_index: end,
     };
   }
   return undefined;

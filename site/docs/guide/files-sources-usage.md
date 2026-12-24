@@ -121,9 +121,10 @@ if (turn?.from === "model") {
 ### How `SourcePart` Spans Work
 
 - **Attachment rule:** A `SourcePart` applies to the contiguous run of `TextPart`s immediately preceding it (stopping at the first non-text part). Multiple consecutive `SourcePart`s apply to that same preceding text run.
-- **`span`:** The trailing `span` UTF-16 code units (matching `string.length`) of that preceding text run. If `span` is omitted, `0`, or exceeds the run length, the source applies to the entire run.
-- **`supported(content, index)`:** Extracts the exact supported substring for the `SourcePart` at `index`, regardless of how the preceding text was split across `TextPart` chunks. Returns `""` if no text immediately precedes the source.
-- **Metadata fields:** Shared fields are `quote`, `title`, and `url`. Vendor-specific citation payloads (such as Anthropic page numbers) live in `part.details.<provider>`.
+- **`inset`:** Optional count of trailing UTF-16 code units (matching `string.length`) after the cited passage and before the `SourcePart`—for example, trailing punctuation or a newline streamed before the citation arrived, or later text in a post-announced batch. When omitted or `<= 0`, the passage ends at the end of the preceding text run; when `>= text.length`, the source supports `""`.
+- **`span`:** The length in UTF-16 code units of the cited passage ending `inset` code units before the end of the preceding text run. If `span` is omitted, `0`, or exceeds the remaining text before `inset`, the source applies to all text up to `inset`.
+- **`supported(content, index)`:** Extracts the exact supported substring for the `SourcePart` at `index`, regardless of how the preceding text was split across `TextPart` chunks. Returns `""` if no text immediately precedes the source or `inset >= text.length`.
+- **Metadata fields:** Shared fields are `quote`, `title`, and `url`. Vendor-specific citation payloads (such as Anthropic page numbers or raw vendor byte/code-point offsets) live in `part.details.<provider>`.
 - **Excluded from `text()`:** `text()` ignores `SourcePart`s.
 - **Round-tripping:** Providers forward their own sources back if supported by their API and ignore other providers' sources.
 

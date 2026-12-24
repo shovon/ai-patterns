@@ -1096,20 +1096,32 @@ export const named = <Name extends string>(
   // OpenAI's own annotation in its `details`, under this provider's name.
   //
   // `before` is the text of the annotation's message as far as it has been
-  // yielded. OpenAI says where in that text a passage begins and ends, and
-  // tells of the passage once it is written. A source counts back from the
-  // end of the text before it. So its span reaches from where the passage
-  // begins to the end of what has been yielded, which is the passage and
-  // whatever came in the same piece after it. Where the passage ends is in
-  // the details. An annotation that names a place and no passage has no span.
+  // yielded. OpenAI says where in that text a passage begins and ends, in
+  // Unicode code points. `span` is the passage's UTF-16 length and `inset`
+  // excludes any trailing text already yielded after the passage ends (for
+  // example, a line break in the same piece, or later text when annotations
+  // arrive at `output_item.done`). An annotation that names a place and no
+  // passage has neither `span` nor `inset`.
   const cited = (annotation: Annotation, before: string): OpenAISource<Name> => {
-    const span =
+    const start =
       "start_index" in annotation
-        ? before.length - offset(before, annotation.start_index)
-        : 0;
+        ? offset(before, annotation.start_index)
+        : undefined;
+    const end =
+      start !== undefined
+        ? "end_index" in annotation && typeof annotation.end_index === "number"
+          ? Math.min(
+              before.length,
+              Math.max(start, offset(before, annotation.end_index)),
+            )
+          : before.length
+        : undefined;
+    const span = start !== undefined && end !== undefined ? end - start : 0;
+    const inset = end !== undefined ? before.length - end : 0;
     return {
       type: "source",
       ...(span > 0 && { span }),
+      ...(span > 0 && inset > 0 && { inset }),
       ...("title" in annotation && { title: annotation.title }),
       ...("filename" in annotation && { title: annotation.filename }),
       ...("url" in annotation && { url: annotation.url }),

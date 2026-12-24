@@ -1885,20 +1885,22 @@ test("a source is told when Google tells of it, after the text so far; Google co
     part.type === "source" ? [part] : [],
   );
   assert.deepEqual(
-    sources.map((source) => [source.title, source.url, source.span]),
+    sources.map((source) => [source.title, source.url, source.span, source.inset]),
     [
-      // A passage from the start of the text reaches back over all of it.
-      ["a.test", "https://a.test", whole.length],
-      ["b.test", "https://b.test", whole.length],
+      // Each passage stops before its sentence's full stop: `span` is the
+      // passage's UTF-16 length and `inset` excludes the trailing text.
+      ["a.test", "https://a.test", first.length - 1, whole.length - (first.length - 1)],
+      ["b.test", "https://b.test", first.length - 1, whole.length - (first.length - 1)],
       // The emoji is four bytes and two of a string's characters, and each
-      // accent two bytes and one: the span is counted as a string counts.
-      ["b.test", "https://b.test", second.length],
+      // accent two bytes and one: both span and inset count as a string counts.
+      ["b.test", "https://b.test", second.length - 1, 1],
     ],
   );
   // Google's own account is kept as it came, with where the passage ends.
   assert.deepEqual(sources[2]?.details, { gemini: citations[2] });
-  const at = turn.content.findLastIndex(isSource);
-  assert.equal(supported(turn.content, at), second);
+  const sourceIndexes = turn.content.flatMap((part, idx) => (isSource(part) ? [idx] : []));
+  assert.equal(supported(turn.content, sourceIndexes[0]!), first.slice(0, -1));
+  assert.equal(supported(turn.content, sourceIndexes[2]!), second.slice(0, -1));
   // No source is sent back: the text goes as text alone.
   assert.deepEqual(asked({ messages: [...hi, turn] }).input[1], {
     type: "model_output",
@@ -1944,7 +1946,7 @@ test("a source told of once other parts have come after its text has no span: it
       ),
     ),
   );
-  assert.deepEqual(close?.content.at(-1), { type: "source", span: 5, title: "a.test", url: "https://a.test", details: { gemini: citation } });
+  assert.deepEqual(close?.content.at(-1), { type: "source", span: 4, inset: 1, title: "a.test", url: "https://a.test", details: { gemini: citation } });
 });
 
 test("a citation told of before its text is told where its passage ends, and the text is cut there; an agent's reply, as Google sent one", async () => {
@@ -1995,19 +1997,23 @@ test("a citation told of before its text is told where its passage ends, and the
   assert.ok(turn?.from === "model");
   assert.deepEqual(
     turn.content.map((part) =>
-      part.type === "source" ? `${part.url} ${part.span}` : part.type === "text" ? part.text : part.type,
+      part.type === "source"
+        ? `${part.url} ${part.span}${part.inset !== undefined ? `+${part.inset}` : ""}`
+        : part.type === "text"
+          ? part.text
+          : part.type,
     ),
     [
       "reasoning",
       "native",
       first,
-      // Told of after their text: each reaches from its marker to the end of
-      // the text so far.
-      `https://a.test ${first.length - first.indexOf("[cite: 1]")}`,
-      `https://b.test ${first.length - first.indexOf("[cite: 2]")}`,
+      // Told of after their text: `span` is the marker and `inset` excludes
+      // what came after it in `first`.
+      `https://a.test ${"[cite: 1]".length}+${first.length - (first.indexOf("[cite: 1]") + "[cite: 1]".length)}`,
+      `https://b.test ${"[cite: 2]".length}+${first.length - (first.indexOf("[cite: 2]") + "[cite: 2]".length)}`,
       "file",
       // Told of before its text: the text is cut where its marker ends, and
-      // its span is the marker.
+      // its span is the marker with no inset.
       "Whitehouse's voltage burnt it out [cite: 3]",
       `https://c.test ${"[cite: 3]".length}`,
       ".\n",
@@ -2023,9 +2029,10 @@ test("a citation told of before its text is told where its passage ends, and the
     provider: "gemini",
     value: { type: "thought", summary: [{ type: "text", text: "Planning." }] },
   });
-  // What each is said to support is in its own text, from its marker on.
+  // What each is said to support is its exact marker.
   const sources = turn.content.flatMap((part, index) => (part.type === "source" ? [index] : []));
-  assert.equal(supported(turn.content, sources[1]!), "[cite: 2].\n\n");
+  assert.equal(supported(turn.content, sources[0]!), "[cite: 1]");
+  assert.equal(supported(turn.content, sources[1]!), "[cite: 2]");
   assert.equal(supported(turn.content, sources[2]!), "[cite: 3]");
   // Google's own numbers are kept as they came.
   assert.deepEqual((turn.content[sources[2]!] as { details: object }).details, { gemini: citations[2] });
@@ -2147,8 +2154,12 @@ test("no source is put inside a waiting citation's passage: one that ends there 
   const cite = (start_index: number, end_index: number, url: string) => ({ type: "url_citation", start_index, end_index, url });
   const shown = (content: readonly { type: string }[]) =>
     content.map((part) => {
-      const one = part as { type: string; text?: string; url?: string; span?: number };
-      return one.type === "source" ? `${one.url} ${one.span}` : one.type === "text" ? one.text : one.type;
+      const one = part as { type: string; text?: string; url?: string; span?: number; inset?: number };
+      return one.type === "source"
+        ? `${one.url} ${one.span}${one.inset !== undefined ? `+${one.inset}` : ""}`
+        : one.type === "text"
+          ? one.text
+          : one.type;
     });
   // The second passage begins inside the first and ends after it.
   const [turn] = await collect(
@@ -2169,14 +2180,15 @@ test("no source is put inside a waiting citation's passage: one that ends there 
   assert.deepEqual(shown(turn.content), [
     // No source at 10, where the first passage ends inside the second, and
     // none at 13, where the first piece stops inside it too. Both are at the
-    // second passage's end, and the first reaches past its own.
+    // second passage's end, and `inset` keeps the first to its own passage.
     "0123456789abcdefghij",
-    "https://a.test 20",
+    "https://a.test 10+10",
     "https://b.test 15",
     "KLMNOP",
     "https://c.test 6",
     " rest",
   ]);
+  assert.equal(supported(turn.content, 1), "0123456789");
   assert.equal(supported(turn.content, 2), "56789abcdefghij");
   // A citation told of after its text waits as well, while the text so far
   // stops inside a passage that is still to end.
@@ -2194,7 +2206,8 @@ test("no source is put inside a waiting citation's passage: one that ends there 
       ),
     ),
   );
-  assert.deepEqual(shown(late?.content ?? []), ["0123456789", "https://a.test 10", "https://b.test 5", " rest"]);
+  assert.deepEqual(shown(late?.content ?? []), ["0123456789", "https://a.test 3+7", "https://b.test 5", " rest"]);
+  assert.equal(supported(late?.content ?? [], 1), "012");
   // A file ends the text. A citation whose passage has come is told before
   // it, and one whose passage began before it has no span after it.
   const [filed] = await collect(
@@ -2212,15 +2225,19 @@ test("no source is put inside a waiting citation's passage: one that ends there 
       ),
     ),
   );
-  assert.deepEqual(shown(filed?.content ?? []), ["abcdef", "https://a.test 6", "file", "ghijkl", "https://b.test undefined"]);
+  assert.deepEqual(shown(filed?.content ?? []), ["abcdef", "https://a.test 4+2", "file", "ghijkl", "https://b.test undefined"]);
 });
 
 test("a citation told again as its passage grows is a source each time; a later one supports only the text since the one before, and lines of the caller's own keep the last of each", async () => {
   const cite = (start_index: number, end_index: number, url: string) => ({ type: "url_citation", start_index, end_index, url });
   const shown = (content: readonly Part[]) =>
     content.map((part) => {
-      const one = part as { type: string; text?: string; url?: string; span?: number };
-      return one.type === "source" ? `${one.url} ${one.span}` : one.type === "text" ? one.text : one.type;
+      const one = part as { type: string; text?: string; url?: string; span?: number; inset?: number };
+      return one.type === "source"
+        ? `${one.url} ${one.span}${one.inset !== undefined ? `+${one.inset}` : ""}`
+        : one.type === "text"
+          ? one.text
+          : one.type;
     });
   // As Google sent it once, with no tool asked for: after each piece of
   // text the same citation again, from the same beginning to a later end.
@@ -2247,20 +2264,20 @@ test("a citation told again as its passage grows is a source each time; a later 
   // Every telling is a source, as Google keeps every one.
   assert.deepEqual(shown(turn.content), [
     "0123456789",
-    "https://a.test 8",
+    "https://a.test 6+2",
     "abcde",
-    "https://a.test 13",
+    "https://a.test 12+1",
     "fghij",
-    "https://b.test 8",
+    "https://b.test 7+1",
     " rest",
   ]);
-  // The first supports its passage, and what came after it up to the telling.
-  assert.equal(supported(turn.content, 1), "23456789");
+  // The first supports its exact passage (excluding the 2 bytes after end=8).
+  assert.equal(supported(turn.content, 1), "234567");
   // The second reaches back to the same beginning, and the first stands in
-  // its way: it supports the text since. The place Google said is kept.
-  assert.equal(supported(turn.content, 3), "abcde");
+  // its way: it supports the text since up to its inset. The place Google said is kept.
+  assert.equal(supported(turn.content, 3), "abcd");
   assert.deepEqual(turn.content[3]?.details, { gemini: cite(2, 14, "https://a.test") });
-  assert.equal(supported(turn.content, 5), "fghij");
+  assert.equal(supported(turn.content, 5), "fghi");
 
   // The README's lines: the last telling of each citation, and none before.
   const place = (part: Part) => {
@@ -2274,11 +2291,11 @@ test("a citation told again as its passage grows is a source each time; a later 
         !content.slice(at + 1).some((later) => isSource(later) && place(later) === place(part)),
     );
   const kept = lastOfEach(turn.content);
-  assert.deepEqual(shown(kept), ["0123456789", "abcde", "https://a.test 13", "fghij", "https://b.test 8", " rest"]);
-  // The one left supports its whole passage, and the byte after it.
-  assert.equal(supported(kept, 2), "23456789abcde");
+  assert.deepEqual(shown(kept), ["0123456789", "abcde", "https://a.test 12+1", "fghij", "https://b.test 7+1", " rest"]);
+  // The one left supports its exact passage [2..14).
+  assert.equal(supported(kept, 2), "23456789abcd");
   // Two passages that overlap: the later source still stops at the earlier.
-  assert.equal(supported(kept, 4), "fghij");
+  assert.equal(supported(kept, 4), "fghi");
   // The text is what Google sent, with or without them.
   const words = (content: readonly Part[]) => content.flatMap((part) => (isText(part) ? [part.text] : [])).join("");
   assert.equal(words(turn.content), "0123456789abcdefghij rest");
@@ -2315,7 +2332,8 @@ test("a source of a file or a place has its name and link, and one with no place
     { type: "text", text: "Lima." },
     {
       type: "source",
-      span: 5,
+      span: 4,
+      inset: 1,
       title: "peru.pdf",
       url: "gs://b/peru.pdf",
       details: { gemini: { type: "file_citation", file_name: "peru.pdf", document_uri: "gs://b/peru.pdf", page_number: 3, start_index: 0, end_index: 4 } },
@@ -2518,7 +2536,7 @@ test("under another name the provider is the same but for the name: in what it y
     { type: "reasoning", text: "" },
     { type: "native", provider: "other", value: { type: "thought", signature: "sealed" } },
     { type: "text", text: "Lima." },
-    { type: "source", span: 5, url: "https://a.test", details: { other: { type: "url_citation", url: "https://a.test", start_index: 0, end_index: 4 } } },
+    { type: "source", span: 4, inset: 1, url: "https://a.test", details: { other: { type: "url_citation", url: "https://a.test", start_index: 0, end_index: 4 } } },
     { type: "file", mediaType: "image/png", data: "aGk=", details: { other: { type: "image" } } },
   ]);
   assert.deepEqual(turn.details, { other: interaction() });
