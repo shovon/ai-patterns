@@ -98,6 +98,13 @@ export default defineConfig({
               { text: "Vertex AI, Hosts & Compatibility", link: "/providers/gemini/vertex-and-compatibility" },
             ],
           },
+          {
+            text: "Cohere",
+            collapsed: true,
+            items: [
+              { text: "Overview & Capabilities", link: "/providers/cohere/" },
+            ],
+          },
         ],
       },
       {

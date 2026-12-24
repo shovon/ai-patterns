@@ -61,7 +61,7 @@ Messages use `from: "user" | "model" | "tool"` (not `role` or `"assistant"`) and
 | `"tool_call"` | `id: string`, `name: string`, `input: unknown` | Yield whole immediately after its `tool_input` chunks. |
 | `"tool_result"` | `id: string`, `content: readonly (TextPart \| FilePart)[]`, `error?: boolean` | Lives inside `from: "tool"` messages. Uses `error` (not `isError`) and has no `name` field. |
 | `"file"` | `mediaType: string`, `bytes?: Uint8Array`, `url?: URL` | Yield whole; store vendor file IDs/metadata in `details.<provider>`. |
-| `"source"` | `span: number`, `url?: string`, `title?: string`, `quote?: string` | Yield whole immediately after the text it supports (`span` in UTF-16 code units). |
+| `"source"` | `span?: number`, `inset?: number`, `url?: string`, `title?: string`, `quote?: string` | Yield whole immediately after the text it supports (`span` and `inset` in UTF-16 code units). |
 | `"native"` | `provider: string`, `value: unknown` | Yield whole; forward only entries where `part.provider === name` unchanged and ignore other providers' entries. |
 | `"end"` | `reason: Reason`, `id?`, `model?`, `usage?`, `details?` | Yield once at stream completion after trailing usage chunks arrive. |
 

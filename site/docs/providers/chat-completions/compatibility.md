@@ -113,7 +113,7 @@ messages.push(
 
 - **No Responses or Anthropic endpoints on Cohere:** `POST https://api.cohere.ai/compatibility/v1/responses` returns `403 forbidden`, and Cohere exposes no Anthropic-compatible `/v1/messages` endpoint (`404`).
 - **Streamed reasoning today:** Use [OpenRouter Responses](/providers/openai/compatibility-and-hosts#openrouter) or [OpenRouter Anthropic](/providers/anthropic/#openrouter) with `model: "cohere/command-a-plus"` when you want streamed `reasoning` parts and `native` reasoning items.
-- **Native RAG `documents` and citations:** Neither the Compatibility API nor OpenRouter exposes Cohere's `documents` parameter or inline `citation-start`/`citation-end` events (those require Cohere's native v2 Chat API via `cohere-ai`).
+- **Native RAG `documents` and citations:** Neither the Compatibility API nor OpenRouter exposes Cohere's `documents` parameter or inline `citation-start`/`citation-end` events—use [`@ai-patterns/provider-cohere`](/providers/cohere/) on Cohere's native v2 Chat API (`cohere-ai`) when you need grounded documents and citations.
 - **Cross-door history:** When moving a `command-a-plus-05-2026` conversation between Cohere's Compatibility API (`"cohere"`) and OpenRouter (`"openrouter-responses"` or `"openrouter-anthropic"`), assign a distinct `named()` key per API dialect and apply `cleaned()` at the boundary.
 
 ## Custom SDK Call Wrappers (`params` & `read`)
