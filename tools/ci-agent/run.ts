@@ -13,6 +13,7 @@ import type { AnyMessage, Part, Provider } from "@ai-patterns/conversation";
 import { gemini, type GeminiSettings } from "@ai-patterns/provider-gemini";
 import { withTempWorktree } from "./gate.ts";
 import { priceForModel } from "./meter.ts";
+import { startOtel } from "./otel.ts";
 import {
   implementIssue,
   triageIssue,
@@ -235,58 +236,93 @@ async function main() {
   const deadlineMin = parseOptNumber(values["deadline-min"]);
   const maxFiles = parseOptNumber(values["max-files"]);
 
-  const common = {
-    model,
-    price,
-    spillDir,
-    ...(maxTurns !== undefined && { maxTurns }),
-    ...(maxDollars !== undefined && { maxDollars }),
-    ...(deadlineMin !== undefined && { budgetMs: deadlineMin * 60_000 }),
-  };
-
-  const result =
-    values.mode === "triage"
-      ? await triageIssue(issue, { ...common, repoDir })
-      : values["in-place"]
-        ? await implementIssue(issue, {
-            ...common,
-            repoDir,
-            ...(maxFiles !== undefined && { maxFiles }),
-          })
-        : await withTempWorktree(repoDir, (wtDir) =>
-            implementIssue(issue, {
-              ...common,
-              repoDir: wtDir,
-              ...(maxFiles !== undefined && { maxFiles }),
-            }),
-          );
-
-  writeArtifactBundle(outDir, result, {
-    secrets: [apiKey, process.env.GITHUB_TOKEN],
+  const otel = startOtel({
+    resourceAttributes: {
+      "ci_agent.mode": values.mode,
+      ...(process.env.GITHUB_REPOSITORY
+        ? { "github.repository": process.env.GITHUB_REPOSITORY }
+        : {}),
+    },
   });
-
-  process.stdout.write(
-    [
-      `[ci-agent] mode=${result.mode} issue=#${issue.number} model=${modelId} status=${result.status} dryRun=${values["dry-run"]}`,
-      `[ci-agent] artifacts: ${outDir}`,
-      "",
-      result.commentMarkdown,
-      "",
-    ].join("\n"),
-  );
-
-  if (result.mode === "implement" && result.status === "ready_for_pr") {
+  if (otel.enabled) {
     process.stdout.write(
-      `[ci-agent] PR ready: "${result.prTitle}" (${result.gate?.changedFiles.length ?? 0} files; diff saved to ${join(outDir, "patch.diff")})\n`,
+      `[ci-agent] otel enabled: backend=${otel.backend} endpoint=${otel.endpoint}${otel.parent ? ` parent=${otel.parent}` : ""}\n`,
     );
   }
 
-  if (result.error) {
-    process.stderr.write(`[ci-agent] error: ${result.error}\n`);
-  }
+  const controller = new AbortController();
+  const onSignal = (sig: NodeJS.Signals) => {
+    controller.abort(new Error(`received ${sig}`));
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
 
-  if (result.status === "error") {
-    process.exitCode = 1;
+  try {
+    const common = {
+      model,
+      modelId,
+      price,
+      spillDir,
+      tracer: otel.tracer,
+      signal: controller.signal,
+      ...(maxTurns !== undefined && { maxTurns }),
+      ...(maxDollars !== undefined && { maxDollars }),
+      ...(deadlineMin !== undefined && { budgetMs: deadlineMin * 60_000 }),
+    };
+
+    const result =
+      values.mode === "triage"
+        ? await triageIssue(issue, { ...common, repoDir })
+        : values["in-place"]
+          ? await implementIssue(issue, {
+              ...common,
+              repoDir,
+              ...(maxFiles !== undefined && { maxFiles }),
+            })
+          : await withTempWorktree(repoDir, (wtDir) =>
+              implementIssue(issue, {
+                ...common,
+                repoDir: wtDir,
+                ...(maxFiles !== undefined && { maxFiles }),
+              }),
+            );
+
+    writeArtifactBundle(outDir, result, {
+      secrets: [
+        apiKey,
+        process.env.GITHUB_TOKEN,
+        process.env.BRAINTRUST_API_KEY,
+        process.env.OTEL_EXPORTER_OTLP_HEADERS,
+      ],
+    });
+
+    process.stdout.write(
+      [
+        `[ci-agent] mode=${result.mode} issue=#${issue.number} model=${modelId} status=${result.status} dryRun=${values["dry-run"]}`,
+        `[ci-agent] artifacts: ${outDir}`,
+        "",
+        result.commentMarkdown,
+        "",
+      ].join("\n"),
+    );
+
+    if (result.mode === "implement" && result.status === "ready_for_pr") {
+      process.stdout.write(
+        `[ci-agent] PR ready: "${result.prTitle}" (${result.gate?.changedFiles.length ?? 0} files; diff saved to ${join(outDir, "patch.diff")})\n`,
+      );
+    }
+
+    if (result.error) {
+      process.stderr.write(`[ci-agent] error: ${result.error}\n`);
+    }
+
+    if (result.status === "error") {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGINT", onSignal);
+    await otel.shutdown();
   }
 }
 

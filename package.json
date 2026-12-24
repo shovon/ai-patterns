@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "packages/*",
-    "demos/*"
+    "demos/*",
+    "tools/*"
   ],
   "scripts": {
     "start": "npm start --workspace ai-agent-library-app",

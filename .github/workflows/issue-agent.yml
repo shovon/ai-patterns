@@ -7,15 +7,18 @@ name: Issue Agent
 # Security boundaries:
 # - Automatic runs fire ONLY on issues opened by the repo owner, or when the
 #   repo owner manually applies the `agent-ready` label.
-# - The agent step receives only `GEMINI_API_KEY` (never `GITHUB_TOKEN`), and
-#   every bash subprocess runs under `cleanCiEnv()` with all secrets stripped.
+# - The agent step receives only `GEMINI_API_KEY` (and optional `BRAINTRUST_API_KEY`
+#   for live OTLP trace export — never `GITHUB_TOKEN`), and every bash subprocess
+#   runs under `cleanCiEnv()` with all secrets stripped.
 # - Branch pushes and PR creation happen only in the deterministic outer
 #   publish step (`tools/ci-agent/publish.ts`) after `runVerificationGate()`.
 # - Note: PRs opened with `GITHUB_TOKEN` trigger external GitHub Apps (such as
 #   Codex Auto-Review), while `runVerificationGate()` runs the repo checks
 #   before pushing.
 #
-# Required GitHub Environment: `GEMINI_API_KEY` (with secret `GEMINI_API_KEY`).
+# Required GitHub Environment: `Issue Coding Agent` (with secret `GEMINI_API_KEY`,
+# optional secret `BRAINTRUST_API_KEY`, and optional vars `BRAINTRUST_PARENT` /
+# `BRAINTRUST_PROJECT_NAME`).
 on:
   issues:
     types: [opened, labeled]
@@ -58,7 +61,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    environment: GEMINI_API_KEY
+    environment: "Issue Coding Agent"
     permissions:
       contents: read
       issues: write
@@ -76,7 +79,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install workspace package dependencies
-        run: npm ci --workspace packages
+        run: npm ci --workspace packages --workspace tools/ci-agent
 
       - name: Fetch issue payload
         env:
@@ -91,6 +94,10 @@ jobs:
       - name: Run read-only triage agent
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BRAINTRUST_API_KEY: ${{ secrets.BRAINTRUST_API_KEY }}
+          BRAINTRUST_PARENT: ${{ vars.BRAINTRUST_PARENT }}
+          BRAINTRUST_PROJECT_NAME: ${{ vars.BRAINTRUST_PROJECT_NAME }}
+          OTEL_CAPTURE_CONTENT: ${{ vars.OTEL_CAPTURE_CONTENT }}
           ISSUE_FILE: ${{ runner.temp }}/issue.json
           OUT_DIR: ${{ runner.temp }}/triage-out
         run: |
@@ -139,7 +146,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: GEMINI_API_KEY
+    environment: "Issue Coding Agent"
     permissions:
       contents: write
       issues: write
@@ -172,6 +179,10 @@ jobs:
       - name: Run implement agent and deterministic exit gate
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BRAINTRUST_API_KEY: ${{ secrets.BRAINTRUST_API_KEY }}
+          BRAINTRUST_PARENT: ${{ vars.BRAINTRUST_PARENT }}
+          BRAINTRUST_PROJECT_NAME: ${{ vars.BRAINTRUST_PROJECT_NAME }}
+          OTEL_CAPTURE_CONTENT: ${{ vars.OTEL_CAPTURE_CONTENT }}
           ISSUE_FILE: ${{ runner.temp }}/issue.json
           OUT_DIR: ${{ runner.temp }}/implement-out
           MAX_FILES: ${{ inputs.max_files || '5' }}
