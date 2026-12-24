@@ -28,7 +28,7 @@ Two properties hold across every pattern:
 
 ## Reference Packages
 
-Four patterns ship as dedicated packages whose source code is also shown inline on their respective pages so you can import them directly or copy and modify them:
+Four patterns ship as dedicated packages. The guides for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, and `@ai-patterns/fallback` embed the package source inline so you can import them directly or copy and modify the implementation; [Nested Agents & Span Trees](/patterns/nested-agents) pairs `@ai-patterns/spans` with self-contained usage examples and leaf-invariant helper recipes:
 
 | Package | Exports | Pattern Guides |
 |---|---|---|
