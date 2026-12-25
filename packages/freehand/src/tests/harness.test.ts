@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,6 +18,10 @@ import {
   loadCatalogConfig,
   type ProtocolFactory,
 } from "../catalog.ts";
+import {
+  assertSupportedPlatform,
+  loadDotEnvIfPresent,
+} from "../cli.ts";
 import {
   cwdSlug,
   latestSession,
@@ -238,6 +242,47 @@ test("XDG store isolates sessions per cwd and lists newest first", async () => {
     assert.equal(latestSession(cwdA, paths)?.file, f2);
     assert.equal(listSessions(cwdB, paths).length, 0);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("assertSupportedPlatform rejects native Windows with a WSL message and allows macOS/Linux", () => {
+  let err = "";
+  const sink = {
+    write(chunk: string | Uint8Array): boolean {
+      err += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      return true;
+    },
+  };
+
+  assert.equal(assertSupportedPlatform("darwin", sink), true);
+  assert.equal(assertSupportedPlatform("linux", sink), true);
+  assert.equal(err, "");
+
+  assert.equal(assertSupportedPlatform("win32", sink), false);
+  assert.match(err, /WSL/i);
+  assert.match(err, /Windows/i);
+});
+
+test("loadDotEnvIfPresent loads only cwd/.env and ignores parent directories", () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-dotenv-"));
+  const childDir = join(dir, "child");
+  const parentKey = "FREEHAND_TEST_PARENT_ONLY_KEY";
+  const cwdKey = "FREEHAND_TEST_CWD_ONLY_KEY";
+  delete process.env[parentKey];
+  delete process.env[cwdKey];
+  try {
+    mkdirSync(childDir, { recursive: true });
+    writeFileSync(join(dir, ".env"), `${parentKey}=from-parent\n`);
+    writeFileSync(join(childDir, ".env"), `${cwdKey}=from-cwd\n`);
+
+    loadDotEnvIfPresent(childDir);
+
+    assert.equal(process.env[cwdKey], "from-cwd");
+    assert.equal(process.env[parentKey], undefined);
+  } finally {
+    delete process.env[parentKey];
+    delete process.env[cwdKey];
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,64 @@
+{
+  "name": "@ai-patterns/freehand",
+  "version": "0.1.0",
+  "description": "Interactive terminal UI, headless CLI (-p), and ACP v1 stdio server wrapping the Freehand harness on @ai-patterns/* and @earendil-works/pi-tui.",
+  "license": "MIT",
+  "homepage": "https://shovon.github.io/ai-patterns/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shovon/ai-patterns.git",
+    "directory": "packages/freehand"
+  },
+  "type": "module",
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "freehand": "./dist/bin.js"
+  },
+  "types": "./dist/cli.d.ts",
+  "//": "Inside this workspace the package is run as source, through the `@ai-patterns/source` condition, so nothing here needs a build. What is published is `dist/`, built by `prepack`.",
+  "exports": {
+    ".": {
+      "@ai-patterns/source": "./src/cli.ts",
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist",
+    "AGENTS.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "start": "node -C @ai-patterns/source src/bin.ts",
+    "build": "node --eval \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node -C @ai-patterns/source --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.15.0",
+    "@ai-patterns/agent-loop": "^0.2.0",
+    "@ai-patterns/conversation": "^0.2.0",
+    "@ai-patterns/provider-anthropic": "^0.2.0",
+    "@ai-patterns/provider-chat-completions": "^0.2.0",
+    "@ai-patterns/provider-openai": "^0.2.0",
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.10.0",
+    "chalk": "^5.4.1",
+    "openai": "^7.69.0"
+  },
+  "devDependencies": {
+    "@ai-patterns/endpoint-anthropic": "*",
+    "@ai-patterns/observer": "*",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

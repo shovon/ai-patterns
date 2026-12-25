@@ -66,7 +66,7 @@ See [`benchmarks/freehand-vs-vercel/RESULTS.md`](benchmarks/freehand-vs-vercel/R
 
 ## Packages
 
-All fourteen packages are published on npm and compile to ES2022 ES modules with TypeScript declarations (compatible with Node LTS, browsers, and Web Fetch runtimes).
+All fifteen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/freehand` targets Node 24+ on macOS/Linux/WSL).
 
 | Package | Description | Docs | npm |
 | --- | --- | --- | --- |
@@ -84,6 +84,7 @@ All fourteen packages are published on npm and compile to ES2022 ES modules with
 | [`@ai-patterns/endpoint-openai`](packages/endpoint-openai/README.md) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/openai/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-openai) |
 | [`@ai-patterns/endpoint-chat-completions`](packages/endpoint-chat-completions/README.md) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/chat-completions/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-chat-completions) |
 | [`@ai-patterns/endpoint-vercel-ui`](packages/endpoint-vercel-ui/README.md) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/vercel-ui/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-vercel-ui) |
+| [`@ai-patterns/freehand`](packages/freehand/README.md) | `npx @ai-patterns/freehand` — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server wrapping the Freehand harness (Node 24+, macOS/Linux/WSL). | [Walkthrough](https://shovon.github.io/ai-patterns/patterns/freehand/) | [npm](https://www.npmjs.com/package/@ai-patterns/freehand) |
 
 ## Development
 
@@ -116,7 +117,6 @@ npm run build    # production build + dead-link check
 - Add a changeset (`npx changeset`) for any pull request affecting a published package (see [.changeset/README.md](.changeset/README.md)).
 - [`demos/`](demos) contains unpublished reference apps:
   - [`demos/desktop-app`](demos/desktop-app) — Electron chat app with SQLite branching history and an imperative thread runner over `@ai-patterns/conversation`, `@ai-patterns/provider-anthropic`, and `@ai-patterns/agent-loop`.
-  - [`demos/freehand-tui`](demos/freehand-tui) — Multi-provider CLI (`-p`), interactive TUI, and ACP v1 stdio server composing `agentWith()` via `pipe()` (preserving `Provider` closure), scoped call-process handles, mid-session model switching (`cleaned()`), editable disk `transcript.json`, and bash approvals.
   - [`demos/flow-studio`](demos/flow-studio) — Visual drag-and-drop web app for wiring multi-vendor LLMs, tools, fallbacks, tracers, and nested agent loops and exposing the composed `Provider` live via `@ai-patterns/endpoint-anthropic` (`/v1/messages`).
   - [`demos/deep-research`](demos/deep-research) — Vendor-agnostic Deep Research `Provider` (CLI and React/Vite Studio) combining depth routing (`request.shape`), multi-vendor model tiering (`cleaned()`), live `@ai-patterns/spans` Rose Trees, interactive `AskChannel` plan approval, fallback search, and verified `SourcePart` citations.
 
