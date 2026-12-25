@@ -150,16 +150,31 @@ export const resultTool = <
  *
  * - A call to any other tool (or a `resultTool` returning `null`) returns
  *   `null` and stays pending.
- * - A runner that throws returns a `toolFailure` for the model to read.
- * - A schema error (`isSchemaError`) or cancelled `signal` is rethrown.
+ * - Invalid model input (`parse()` validation error) returns a `toolFailure`
+ *   for the model to self-correct, even when `rethrow` is provided.
+ * - A runner that throws returns a `toolFailure` unless `rethrow?.(error)`
+ *   returns `true`.
+ * - A schema error (`isSchemaError`) or cancelled `signal` is always rethrown.
  */
 export const answerWith =
-  (tools: readonly AnyTool[]): Answer =>
+  (
+    tools: readonly AnyTool[],
+    rethrow?: (error: unknown) => boolean,
+  ): Answer =>
   async (call, signal) => {
     const found = tools.find((known) => known.spec.name === call.name);
     if (!found) return null;
+
+    let input: never;
     try {
-      const input = parse(found.spec.schema, call.input) as never;
+      input = parse(found.spec.schema, call.input) as never;
+    } catch (error) {
+      if (isSchemaError(error)) throw error;
+      signal?.throwIfAborted();
+      return toolFailure(call, error);
+    }
+
+    try {
       const context: ToolContext = signal ? { call, signal } : { call };
       if ("answer" in found) {
         const outcome = await found.answer(input, context);
@@ -171,7 +186,7 @@ export const answerWith =
       }
       return toolResult(call, await found.run(input, context));
     } catch (error) {
-      if (isSchemaError(error)) throw error;
+      if (isSchemaError(error) || rethrow?.(error)) throw error;
       signal?.throwIfAborted();
       return toolFailure(call, error);
     }
@@ -212,6 +227,53 @@ const repeated = (specs: readonly ToolSpec[]) =>
     .find((name, at, names) => names.indexOf(name) !== at);
 
 /**
+ * Wraps `provider` so `tools` (`AnyTool` values or bare `ToolSpec`s) are
+ * prepended onto `request.tools` on every invocation.
+ *
+ * Enforces unique tool names across `tools` (synchronously at creation) and
+ * against caller-supplied `request.tools` (on the first stream read before
+ * invoking `provider`). Pair with `loop()` or `loopWith()` when customizing
+ * `answerWith(tools, rethrow)`, `spans.answer()`, `firstAnswer()`, or
+ * `durableAnswer()` without losing `agentLoop()`'s tool-merging and
+ * collision-check invariants.
+ *
+ * @example
+ * ```ts
+ * const agent = withTools(
+ *   loop(model, answerWith(tools, isFatal)),
+ *   tools,
+ * );
+ * ```
+ */
+export const withTools = <
+  R extends AgentLoopRequest,
+  C extends Part,
+  const T extends readonly (AnyTool | ToolSpec)[],
+>(
+  provider: (request: R) => AsyncIterable<C>,
+  tools: T,
+): ((request: R) => AsyncIterable<C>) => {
+  const specs = tools.map((known) => ("spec" in known ? known.spec : known));
+  const twice = repeated(specs);
+  if (twice !== undefined)
+    throw new Error(
+      `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
+    );
+  const own = new Set(specs.map((known) => known.name));
+  return async function* (request) {
+    const shared = request.tools?.find((known) => own.has(known.name));
+    if (shared)
+      throw new Error(
+        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
+      );
+    yield* provider({
+      ...request,
+      tools: [...specs, ...(request.tools ?? [])],
+    });
+  };
+};
+
+/**
  * Wraps `model` and `tools` into a single stateless `Provider`. Repeatedly
  * invokes `model` and answers calls to `tools` until no owned calls remain.
  *
@@ -246,27 +308,8 @@ export const agentLoop = <
 >(
   model: (request: R) => AsyncIterable<C>,
   tools: T,
-): ((request: R) => AsyncIterable<C | ToolResult>) => {
-  const specs = tools.map((known) => known.spec);
-  const twice = repeated(specs);
-  if (twice !== undefined)
-    throw new Error(
-      `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
-    );
-  const looped = loop(model, answerWith(tools));
-  const own = new Set(specs.map((known) => known.name));
-  return async function* (request) {
-    const shared = request.tools?.find((known) => own.has(known.name));
-    if (shared)
-      throw new Error(
-        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
-      );
-    yield* looped({
-      ...request,
-      tools: [...specs, ...(request.tools ?? [])],
-    });
-  };
-};
+): ((request: R) => AsyncIterable<C | ToolResult>) =>
+  withTools(loop(model, answerWith(tools)), tools);
 
 /**
  * Wraps `model`, `tools`, and `session` into a single `Provider` backed by
@@ -294,24 +337,5 @@ export const agentWith = <
   tools: T,
   session: Session,
   dispatch: (answer: Answer) => Execute = parallel,
-): ((request: R) => AsyncIterable<C | ToolResult>) => {
-  const specs = tools.map((known) => known.spec);
-  const twice = repeated(specs);
-  if (twice !== undefined)
-    throw new Error(
-      `two tools are named ${twice}: each tool in an agent loop needs a name of its own`,
-    );
-  const looped = loopWith(model, dispatch(answerWith(tools)), session);
-  const own = new Set(specs.map((known) => known.name));
-  return async function* (request) {
-    const shared = request.tools?.find((known) => own.has(known.name));
-    if (shared)
-      throw new Error(
-        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
-      );
-    yield* looped({
-      ...request,
-      tools: [...specs, ...(request.tools ?? [])],
-    });
-  };
-};
+): ((request: R) => AsyncIterable<C | ToolResult>) =>
+  withTools(loopWith(model, dispatch(answerWith(tools)), session), tools);

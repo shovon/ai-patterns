@@ -358,9 +358,9 @@ Execution order inside `loop(model, answer)`:
 
 See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `loop()` and examples of modifying it directly.
 
-### `answerWith(tools)`
+### `answerWith(tools, rethrow?)`
 
-Builds the `Answer` function used by `agentLoop()`.
+Builds the `Answer` function used by `agentLoop()` and `agentWith()`.
 
 ```ts
 export type AnyTool =
@@ -376,21 +376,79 @@ export type AnyTool =
       ) => Promise<ToolOutcome | null>;
     };
 
-export const answerWith: (tools: readonly AnyTool[]) => Answer;
+export const answerWith: (
+  tools: readonly AnyTool[],
+  rethrow?: (error: unknown) => boolean,
+) => Answer;
 ```
 
 Use `readonly AnyTool[]` (rather than `readonly Tool<ToolSpec>[]`) in custom helpers that accept mixed `tool()` and `resultTool()` arrays, because each runner is contravariant in its parsed `input` type.
 
-For each incoming `ToolCall`, `answerWith(tools)`:
+For each incoming `ToolCall`, `answerWith(tools, rethrow?)`:
 
 1. Finds the matching tool in `tools` by `known.spec.name === call.name`. If none matches, returns `null` (leaving the call pending).
-2. Validates `call.input` with `parse(found.spec.schema, call.input)` and invokes the tool with `signal ? { call, signal } : { call }`:
+2. Validates `call.input` with `parse(found.spec.schema, call.input)`:
+   - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are never sent to the model).
+   - If `signal` is aborted, rethrows via `signal.throwIfAborted()`.
+   - Otherwise, invalid model input returns `toolFailure(call, error)` so the model can self-correct—even when `rethrow` is provided.
+3. Invokes the matching tool with `signal ? { call, signal } : { call }`:
    - For a `tool()`: awaits `found.run(parsed, context)` and wraps the returned `Output` with `toolResult(call, output)`.
    - For a `resultTool()`: awaits `found.answer(parsed, context)`. If `null`, returns `null`; otherwise constructs `toolResult(call, outcome.content, { error: outcome.error })` and attaches `outcome.settings` when defined.
-3. On thrown errors:
-   - If `isSchemaError(error)` is true, rethrows `error` (schema bugs are not sent to the model).
+4. On errors thrown by the runner:
+   - If `isSchemaError(error)` or `rethrow?.(error)` is true, rethrows `error` directly (useful for fatal harness errors such as `BudgetExceededError`, retryable workflow activity errors, or programmer bugs).
    - Calls `signal?.throwIfAborted()` so request cancellations propagate instead of becoming tool failures.
    - Otherwise returns `toolFailure(call, error)` so the model can read and recover from the failure.
+
+### `withTools(provider, tools)`
+
+Wraps a `Provider` so `tools` (`AnyTool` values or bare `ToolSpec`s) are prepended onto `request.tools` on every call, enforcing unique tool names across `tools` (synchronously at creation) and against caller-supplied `request.tools` (on the first stream read before invoking `provider`).
+
+```ts
+export const withTools: <
+  R extends AgentLoopRequest,
+  C extends Part,
+  const T extends readonly (AnyTool | ToolSpec)[],
+>(
+  provider: (request: R) => AsyncIterable<C>,
+  tools: T,
+) => (request: R) => AsyncIterable<C>;
+```
+
+`agentLoop()` and `agentWith()` are thin wrappers over `withTools()`. Use `withTools()` directly with `loop()` or `loopWith()` whenever you customize `answerWith(tools, rethrow)`, `spans.answer()`, `firstAnswer()`, or `durableAnswer()` without repeating duplicate-name checks or `request.tools` merging:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import { textPart } from "@ai-patterns/conversation";
+import { answerWith, loop, tool, withTools } from "@ai-patterns/agent-loop";
+
+class BudgetExceededError extends Error {}
+
+const claude = anthropic(new Anthropic());
+const model = (request: Omit<AnthropicRequest, "settings">) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const ping = tool(
+  {
+    name: "ping",
+    description: "Check connectivity.",
+    schema: { type: "object", properties: {} },
+  },
+  async () => [textPart("pong")],
+);
+
+const tools = [ping];
+const agent = withTools(
+  loop(model, answerWith(tools, (err) => err instanceof BudgetExceededError)),
+  tools,
+);
+```
 
 ### `firstAnswer(...answers)`
 

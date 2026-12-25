@@ -6,12 +6,9 @@ import { test } from "node:test";
 import {
   append,
   isEnd,
-  isSchemaError,
   parse,
   text,
   textPart,
-  toolFailure,
-  toolResult,
   user,
   type AnyMessage,
   type End,
@@ -21,15 +18,17 @@ import {
 } from "@ai-patterns/conversation";
 import {
   agentWith,
+  answerWith,
   attachTurn,
+  loopWith,
   parallel,
   resultTool,
   tool,
+  withTools,
   type Answer,
   type AnyTool,
   type Execute,
   type Session,
-  type ToolContext,
 } from "@ai-patterns/agent-loop";
 import { calls, lastAsked, standIn, textIn, toldSince, type Model } from "./stand-ins.ts";
 
@@ -341,37 +340,15 @@ export const withGlobalBudget =
     };
 
 /**
- * Like `answerWith()`, but rethrows fatal harness errors (`BudgetExceededError`,
- * cancelled `AbortSignal`, or custom `isFatal` matches) instead of converting
- * them into model-readable `toolFailure` results.
+ * Builds an `Answer` callback via `answerWith()` that rethrows fatal harness
+ * errors (`BudgetExceededError`, cancelled `AbortSignal`, or custom `isFatal`
+ * matches) instead of converting them into model-readable `toolFailure` results.
  */
-export const answerFatalAware =
-  (
-    tools: readonly AnyTool[],
-    isFatal: (err: unknown) => boolean = (err) =>
-      err instanceof BudgetExceededError,
-  ): Answer =>
-  async (call, signal) => {
-    const found = tools.find((known) => known.spec.name === call.name);
-    if (!found) return null;
-    try {
-      const input = parse(found.spec.schema, call.input) as never;
-      const context: ToolContext = signal ? { call, signal } : { call };
-      if ("answer" in found) {
-        const outcome = await found.answer(input, context);
-        if (outcome === null) return null;
-        return {
-          ...toolResult(call, outcome.content, { error: outcome.error }),
-          ...(outcome.settings !== undefined && { settings: outcome.settings }),
-        };
-      }
-      return toolResult(call, await found.run(input, context));
-    } catch (error) {
-      if (isSchemaError(error) || isFatal(error)) throw error;
-      signal?.throwIfAborted();
-      return toolFailure(call, error);
-    }
-  };
+export const answerFatalAware = (
+  tools: readonly AnyTool[],
+  isFatal: (err: unknown) => boolean = (err) =>
+    err instanceof BudgetExceededError,
+): Answer => answerWith(tools, isFatal);
 
 /**
  * Structured-concurrency parallel dispatcher: if any call in a batch throws a
@@ -812,9 +789,10 @@ test("global leaf budget + answerFatalAware halts entire tree instead of swallow
     async () => [textPart("ok")],
   );
 
-  // Child uses bare `agentWith` with no `capped()` wrapper, yet inherits `budget` via `leafModel`.
-  const child = agentWith(leafModel, [noop], memorySession(), () =>
-    parallel(answerFatalAware([noop])),
+  // Child uses `withTools` + `loopWith` with no `capped()` wrapper, yet inherits `budget` via `leafModel`.
+  const child = withTools(
+    loopWith(leafModel, parallel(answerFatalAware([noop])), memorySession()),
+    [noop],
   );
 
   const delegate = tool(
@@ -836,12 +814,10 @@ test("global leaf budget + answerFatalAware halts entire tree instead of swallow
     ),
   );
 
-  // Parent uses `answerFatalAware` directly via `loopWith`-style dispatch (`parallel(answerFatalAware(...))`).
-  const lead = agentWith(
-    leadModel,
+  // Parent composes `withTools` + `loopWith` directly with `answerFatalAware`.
+  const lead = withTools(
+    loopWith(leadModel, parallel(answerFatalAware([delegate])), memorySession()),
     [delegate],
-    memorySession(),
-    () => parallel(answerFatalAware([delegate])),
   );
 
   await assert.rejects(
@@ -1111,8 +1087,13 @@ test("failFastParallel aborts sibling branches when one branch hits global Budge
   const spawnWorker = () =>
     tree.scope(
       "worker",
-      agentWith(workerModel, [slowTool], memorySession(), () =>
-        failFastParallel(tree.answer(answerFatalAware([slowTool]))),
+      withTools(
+        loopWith(
+          workerModel,
+          failFastParallel(tree.answer(answerFatalAware([slowTool]))),
+          memorySession(),
+        ),
+        [slowTool],
       ),
     );
 
@@ -1136,8 +1117,13 @@ test("failFastParallel aborts sibling branches when one branch hits global Budge
 
   const lead = tree.scope(
     "lead",
-    agentWith(leadModel, [delegate], memorySession(), () =>
-      failFastParallel(tree.answer(answerFatalAware([delegate]))),
+    withTools(
+      loopWith(
+        leadModel,
+        failFastParallel(tree.answer(answerFatalAware([delegate]))),
+        memorySession(),
+      ),
+      [delegate],
     ),
   );
 

@@ -2,7 +2,17 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resultTool } from "@ai-patterns/agent-loop";
+import {
+  toolResult,
+  type Infer,
+  type ToolSpec,
+} from "@ai-patterns/conversation";
+import {
+  resultTool,
+  tool,
+  withTools,
+  type Tool,
+} from "@ai-patterns/agent-loop";
 import { calls, standIn, toldSince, type Model } from "./stand-ins.ts";
 
 // #region step-adapter
@@ -74,20 +84,7 @@ export const durableAnswer =
 // #endregion step-adapter
 
 // #region transient-errors
-import {
-  isSchemaError,
-  parse,
-  toolFailure,
-  toolResult,
-  type Infer,
-  type ToolSpec,
-} from "@ai-patterns/conversation";
-import {
-  tool,
-  type AnyTool,
-  type Tool,
-  type ToolContext,
-} from "@ai-patterns/agent-loop";
+import { answerWith, type AnyTool } from "@ai-patterns/agent-loop";
 
 export class RetryableToolError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -97,37 +94,15 @@ export class RetryableToolError extends Error {
 }
 
 /**
- * Like `answerWith()`, but rethrows transient infrastructure errors so a
+ * Configures `answerWith()` to rethrow transient infrastructure errors so a
  * durable workflow engine retries the activity with backoff, while converting
  * domain errors into `toolFailure` results for the model to read.
  */
-export const answerForWorkflow =
-  (
-    tools: readonly AnyTool[],
-    isTransient: (error: unknown) => boolean = (err) =>
-      err instanceof RetryableToolError,
-  ): Answer =>
-  async (call, signal) => {
-    const found = tools.find((known) => known.spec.name === call.name);
-    if (!found) return null;
-    try {
-      const input = parse(found.spec.schema, call.input) as never;
-      const context: ToolContext = signal ? { call, signal } : { call };
-      if ("answer" in found) {
-        const outcome = await found.answer(input, context);
-        if (outcome === null) return null;
-        return {
-          ...toolResult(call, outcome.content, { error: outcome.error }),
-          ...(outcome.settings !== undefined && { settings: outcome.settings }),
-        };
-      }
-      return toolResult(call, await found.run(input, context));
-    } catch (error) {
-      if (isSchemaError(error) || isTransient(error)) throw error;
-      signal?.throwIfAborted();
-      return toolFailure(call, error);
-    }
-  };
+export const answerForWorkflow = (
+  tools: readonly AnyTool[],
+  isTransient: (error: unknown) => boolean = (err) =>
+    err instanceof RetryableToolError,
+): Answer => answerWith(tools, isTransient);
 // #endregion transient-errors
 
 // #region sideband-streaming
@@ -813,13 +788,15 @@ export function startDurableCodingWorkflow(opts: {
         ? [readFileTool, bashTool, deployTool, delegateTool]
         : [readFileTool, bashTool];
 
-      const specs = tools.map((t) => t.spec);
-      const agent = loop(
-        inner.provider("chat", durableModel(opts.activities.model, scopedStep)),
-        inner.answer(answerForWorkflow(tools)),
+      const agent = withTools(
+        loop(
+          inner.provider("chat", durableModel(opts.activities.model, scopedStep)),
+          inner.answer(answerForWorkflow(tools)),
+        ),
+        tools,
       );
 
-      yield* agent({ ...request, tools: specs });
+      yield* agent(request);
     });
   };
 

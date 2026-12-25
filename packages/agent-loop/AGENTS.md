@@ -5,7 +5,7 @@ You are writing application or agent code with `@ai-patterns/agent-loop` (not mo
 ## Key Exports
 
 - **Tools:** `tool(spec, run)`, `resultTool(spec, answer)`, `ToolContext`, `ToolOutcome`, `AnyTool`.
-- **Dispatch & composition:** `answerWith(tools)`, `firstAnswer(...answers)`, `parallel`, `sequential`, `Execute`, `Answer`.
+- **Dispatch & composition:** `answerWith(tools, rethrow?)`, `firstAnswer(...answers)`, `withTools(provider, tools)`, `parallel`, `sequential`, `Execute`, `Answer`.
 - **Loops:** `loop(model, answer)`, `agentLoop(model, tools)`, `loopWith(model, execute, session)`, `agentWith(model, tools, session, dispatch?)`.
 - **Session history:** `Session`, `attachTurn(base, reply, results)`.
 
@@ -47,5 +47,6 @@ const answer = await text(agent({ messages: [user(textPart("Capital of Peru?"))]
 - **Always use `attachTurn()` inside `Session.commitTurn`:** It handles both fresh turns and resumed partial `ToolMessage`s without duplicating messages.
 - **No concurrent runs on one `Session`:** `loopWith()` / `agentWith()` throws immediately if two active runs share a `Session`. Use one `Session` per concurrent run or a single-flight registry.
 - **Use `resultTool()` when a tool needs to pause for approval or return outbound `settings`:** Returning `null` leaves the call pending and stops the loop cleanly for caller-driven resume.
+- **Use `answerWith(tools, rethrow)` + `withTools()` for custom error classification or `Answer` wrappers:** Pass a `rethrow` predicate to propagate fatal harness errors or retryable workflow errors past `toolFailure` conversion (invalid model input from `parse()` still becomes `toolFailure`). Pair with `withTools(loop(model, answer), tools)` or `withTools(loopWith(model, execute, session), tools)` when composing `spans.answer()`, `firstAnswer()`, or `rethrow` without losing duplicate-name checks or `request.tools` merging.
 - **Duplicate tool names throw:** Keep names unique across `tools` and `request.tools` (sub-agents invoked inside a `tool()` runner have isolated namespaces and may reuse names).
 - **Never write to `process.stdout` inside `run()`:** Inject an out-of-band sink or keyed `context.call?.id` handle via closure.

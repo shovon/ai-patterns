@@ -41,6 +41,7 @@ import {
   resultTool,
   sequential,
   tool,
+  withTools,
   type AgentLoopRequest,
   type Answer,
   type AnyTool,
@@ -1194,6 +1195,157 @@ test("a generic custom `agentLoop` wrapper typed with `AgentLoopRequest` and `An
   );
 });
 
+// ── `answerWith(tools, rethrow)` & `withTools()` (#326) ─────────────────────
+
+test("`answerWith(tools, rethrow)` rethrows matching runner errors while isolating `parse()` and `SchemaError`", async () => {
+  class FatalError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "FatalError";
+    }
+  }
+  class RecoverableError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "RecoverableError";
+    }
+  }
+
+  const strictInput = {
+    type: "object",
+    properties: { mode: { type: "string" } },
+    required: ["mode"],
+  } as const;
+
+  const plain = tool(
+    { name: "plain", description: "plain", schema: strictInput },
+    async ({ mode }) => {
+      if (mode === "fatal") throw new FatalError("budget blown");
+      if (mode === "recoverable") throw new RecoverableError("file missing");
+      return [textPart("ok")];
+    },
+  );
+
+  const rich = resultTool(
+    { name: "rich", description: "rich", schema: strictInput },
+    async ({ mode }) => {
+      if (mode === "fatal") throw new FatalError("rich fatal");
+      if (mode === "recoverable") throw new RecoverableError("rich missing");
+      return { content: [textPart("ok")] };
+    },
+  );
+
+  const isFatal = (err: unknown) => err instanceof FatalError;
+  const answer = answerWith([plain, rich], isFatal);
+
+  // Matching runner errors rethrow for both `tool()` and `resultTool()`.
+  await assert.rejects(
+    async () => answer(calls("1", "plain", { mode: "fatal" })),
+    FatalError,
+  );
+  await assert.rejects(
+    async () => answer(calls("2", "rich", { mode: "fatal" })),
+    FatalError,
+  );
+
+  // Non-matching runner errors become `toolFailure`.
+  const plainFail = await answer(calls("3", "plain", { mode: "recoverable" }));
+  assert.ok(plainFail !== null && plainFail.error === true);
+  assert.equal(textIn(plainFail.content), "file missing");
+
+  const richFail = await answer(calls("4", "rich", { mode: "recoverable" }));
+  assert.ok(richFail !== null && richFail.error === true);
+  assert.equal(textIn(richFail.content), "rich missing");
+
+  // Even `rethrow: () => true` keeps invalid model input from `parse()` as `toolFailure`.
+  const rethrowAll = answerWith([plain, rich], () => true);
+  const badPlain = await rethrowAll(calls("5", "plain", { mode: 123 }));
+  assert.ok(badPlain !== null && badPlain.error === true);
+  const badRich = await rethrowAll(calls("6", "rich", {}));
+  assert.ok(badRich !== null && badRich.error === true);
+
+  // `rethrow: () => false` still rethrows `SchemaError` and aborted `signal`.
+  const brokenSchema = tool(
+    {
+      name: "broken",
+      description: "broken",
+      schema: {
+        type: "object",
+        properties: { a: { type: "string", pattern: "^a" } },
+      },
+    },
+    async () => [textPart("ok")],
+  );
+  await assert.rejects(
+    async () => answerWith([brokenSchema], () => false)(calls("7", "broken", { a: "a" })),
+    isSchemaError,
+  );
+
+  const ac = new AbortController();
+  const aborter = tool(
+    { name: "aborter", description: "aborter", schema: none },
+    async () => {
+      ac.abort(new Error("user cancelled"));
+      throw new Error("ignored");
+    },
+  );
+  await assert.rejects(
+    async () => answerWith([aborter], () => false)(calls("8", "aborter", {}), ac.signal),
+    /user cancelled/,
+  );
+
+  // When both `rethrow(error)` is true AND `signal` is aborted, the originating error wins.
+  const ac2 = new AbortController();
+  const fatalAndAbort = tool(
+    { name: "fatal_abort", description: "fatal_abort", schema: none },
+    async () => {
+      const err = new FatalError("originating fatal");
+      ac2.abort(new Error("sibling abort"));
+      throw err;
+    },
+  );
+  await assert.rejects(
+    async () => answerWith([fatalAndAbort], isFatal)(calls("9", "fatal_abort", {}), ac2.signal),
+    (err) => err instanceof FatalError && err.message === "originating fatal",
+  );
+});
+
+test("`withTools()` merges AnyTool and ToolSpec entries, validates duplicates/collisions, and composes with `loop()`", async () => {
+  const extraSpec: ToolSpec = {
+    name: "extra",
+    description: "External spec.",
+    schema: none,
+  };
+  const log: Asked[] = [];
+  const xTool = named("x", "from x");
+  const wrapped = withTools(
+    loop(calling([x], log), answerWith([xTool])),
+    [xTool, extraSpec],
+  );
+
+  const history = await run(wrapped, { messages: question, tools: [outside] });
+  assert.equal(textIn(history.at(-1)!.content), "from x");
+  assert.deepEqual(
+    log[0]!.tools?.map((t) => t.name),
+    ["x", "extra", "z"],
+  );
+
+  // Duplicate names throw synchronously on creation (across tools and specs).
+  assert.throws(
+    () => withTools(calling([]), [xTool, { name: "x", description: "dup", schema: none }]),
+    /two tools are named x/,
+  );
+
+  // Collision with `request.tools` throws on first stream read before calling provider.
+  const hitLog: Asked[] = [];
+  const colliding = withTools(calling([], hitLog), [xTool]);
+  await assert.rejects(
+    async () => run(colliding, { messages: question, tools: [xTool.spec] }),
+    /the request has a tool named x/,
+  );
+  assert.equal(hitLog.length, 0);
+});
+
 // ── By the compiler: none of what follows is called ─────────────────────────
 
 const weather = tool(
@@ -1328,5 +1480,13 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
     content: [textPart(city)],
   }));
   const wrapped = customAgent(claude, [weather, rich]);
+  const withToolsWrapped = withTools(
+    loop(claude, answerWith([weather, rich], () => false)),
+    [weather, rich, outside],
+  );
+  withToolsWrapped satisfies Takes<
+    AnthropicRequest,
+    AnthropicOut | ToolResult | End
+  >;
   wrapped satisfies Takes<AnthropicRequest, AnthropicOut | ToolResult | End>;
 });
