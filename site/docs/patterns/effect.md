@@ -98,7 +98,7 @@ You do not need to re-port `@ai-patterns/agent-loop`'s `Session`, `@ai-patterns/
 
 | Concern | Plain-TS `ai-patterns` | Effect-ts Equivalent | Shared Architectural Invariant |
 |---|---|---|---|
-| Parallel dispatch & fail-fast | `parallel()` / `failFastParallel()` | `Effect.forEach(..., { concurrency })` | Sibling cancellation on fatal errors |
+| Parallel dispatch & fail-fast | `parallel()` | `Effect.forEach(..., { concurrency })` | Sibling cancellation on fatal errors |
 | Session mutual exclusion | `loopWith()` `activeSessions` guard | `Effect.Semaphore.make(1)` / `SynchronizedRef` | Persist non-tool replies *before* emitting `End`; merge resumed tool results via `attachTurn()` semantics |
 | Global spend / turn budgets | `withGlobalBudget()` | Shared `Ref` / `SynchronizedRef` service | **Leaf-level placement:** wrap the shared leaf `EffectProvider` `Layer`, not individual agent loops, so parallel sub-agents cannot bypass the cap |
 | Cousin resource locking | `createRWLock()` | `Effect.Semaphore` / `STM` `TReentrantLock` | **Resource-level placement:** `concurrency: 1` only serializes siblings; put locks on the shared workspace/DB `Layer` |
@@ -122,7 +122,7 @@ You do not need to re-port `@ai-patterns/agent-loop`'s `Session`, `@ai-patterns/
 If you keep `@ai-patterns/agent-loop` as the outer loop and run Effect code inside tool runners via `Runtime.runPromiseExit(runtime)(effect, { signal: ctx.signal })`:
 
 - **Shallow leaf tools work**, provided you inspect `Exit` explicitly so expected domain errors become `toolFailure()`, while `Cause.Die` defects, interruptions, and fatal errors rethrow past `answerWith()` (otherwise `answerWith()` converts thrown `FiberFailure`s into model-readable tool errors).
-- **Parallel sibling cancellation** is not automatic under plain `parallel()` (`Promise.all`); use a fail-fast `Execute` wrapper (`failFastParallel` in [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents#global-budget-circuit-breaker-fatal-error-rethrow-fail-fast-cancellation)) so sibling fibers receive an aborted `signal`.
+- **Parallel sibling cancellation** is built into `@ai-patterns/agent-loop`'s `parallel()` dispatcher: when a tool throws a fatal error (re-thrown past `answerWith(tools, rethrow)`), `parallel()` aborts sibling calls via a linked per-batch `AbortSignal` and awaits teardown (`Promise.allSettled`) so sibling Effect fibers interrupt cleanly when they forward `ctx.signal`.
 - **Nested Effect sub-agents lose Effect context across `Provider` hops:** Crossing `Effect -> AsyncIterable -> Effect` strips `R`, `E`, `Scope`, `FiberRef`, and parent `Effect.withSpan` unless each tool re-captures `Effect.runtime()` and constructs a fresh child `Provider`. Switch to `effectLoop()` as soon as sub-agents are Effect code.
 
 ## Related Pages

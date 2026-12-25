@@ -15,12 +15,11 @@ import {
 } from "@ai-patterns/conversation";
 import {
   agentWith,
-  attachTurn,
+  memorySession,
   sequential,
   tool,
   type Answer,
   type Execute,
-  type Session,
 } from "@ai-patterns/agent-loop";
 import {
   createSpans,
@@ -183,19 +182,6 @@ export type ImplementOptions = CommonRunOptions & {
 };
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
-
-const memorySession = (): Session => {
-  let live: readonly AnyMessage[] = [];
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
 
 const formatUntrustedIssue = (issue: IssueInput): string =>
   [

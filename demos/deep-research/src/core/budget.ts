@@ -1,7 +1,7 @@
 // Leaf invariants for Deep Research trees (from the Nested Agents pattern):
 // - GlobalBudget: shared call / token / dollar circuit breaker across all nested depths
 // - isFatalError: rethrow predicate for `answerWith(tools, isFatalError)` (BudgetExceededError, AbortError)
-// - failFastParallel: aborts sibling branches immediately on first fatal error without leaking promises
+// - failFastMap: aborts sibling branches immediately on first fatal error without leaking promises
 
 import {
   isEnd,
@@ -10,7 +10,6 @@ import {
   type Provider,
   type Request,
 } from "@ai-patterns/conversation";
-import type { Answer, Execute } from "@ai-patterns/agent-loop";
 import type { BudgetConfig, BudgetSnapshot } from "../shared/protocol.ts";
 
 export class BudgetExceededError extends Error {
@@ -140,45 +139,8 @@ export function createGlobalBudget(
 }
 
 /**
- * Parallel tool-batch executor factory (`Execute`) that cancels sibling branches
- * immediately on the first fatal error and awaits settlement so zero zombie promises leak.
- */
-export const failFastParallel =
-  (answer: Answer): Execute =>
-  async function* (calls, signal) {
-    const batchAc = new AbortController();
-    const combined = signal
-      ? AbortSignal.any([signal, batchAc.signal])
-      : batchAc.signal;
-    let firstFatal: unknown;
-    let hasFatal = false;
-
-    const settled = await Promise.allSettled(
-      calls.map(async (call) => {
-        try {
-          return await answer(call, combined);
-        } catch (error) {
-          if (!hasFatal) {
-            hasFatal = true;
-            firstFatal = error;
-            batchAc.abort(error);
-          }
-          throw error;
-        }
-      }),
-    );
-
-    if (hasFatal) throw firstFatal;
-
-    for (const item of settled) {
-      if (item.status === "rejected") throw item.reason;
-      if (item.value !== null) yield item.value;
-    }
-  };
-
-/**
- * Utility for fanning out arbitrary async tasks with the same fail-fast sibling
- * cancellation guarantee used by `failFastParallel`.
+ * Utility for fanning out arbitrary async tasks with fail-fast sibling
+ * cancellation (mirroring `@ai-patterns/agent-loop`'s fail-fast `parallel()`).
  */
 export async function failFastMap<T, R>(
   items: readonly T[],

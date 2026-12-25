@@ -6,8 +6,8 @@ You are writing application or agent code with `@ai-patterns/agent-loop` (not mo
 
 - **Tools:** `tool(spec, run)`, `resultTool(spec, answer)`, `ToolContext`, `ToolOutcome`, `AnyTool`.
 - **Dispatch & composition:** `answerWith(tools, rethrow?)`, `firstAnswer(...answers)`, `withTools(provider, tools)`, `parallel`, `sequential`, `Execute`, `Answer`.
-- **Loops:** `loop(model, answer)`, `agentLoop(model, tools)`, `loopWith(model, execute, session)`, `agentWith(model, tools, session, dispatch?)`.
-- **Session history:** `Session`, `attachTurn(base, reply, results)`.
+- **Loops:** `loop(model, answer, dispatch?)`, `agentLoop(model, tools, dispatch?)`, `loopWith(model, execute, session)`, `agentWith(model, tools, session, dispatch?)`.
+- **Session history:** `Session`, `attachTurn(base, reply, results)`, `memorySession(initial?)`.
 
 ## Canonical Patterns
 
@@ -45,7 +45,9 @@ const answer = await text(agent({ messages: [user(textPart("Capital of Peru?"))]
 
 - **Do not stack `Execute` decorators:** Higher-order `(answer: Answer) => Execute` wrappers are contravariant—syntactic outer runs *after* syntactic inner (`withLifecycle(withApproval(sequential))` runs `withApproval` first). Keep `Execute` decorators to at most one wrapper, or use keyed `context.call?.id` handles / an imperative turn loop.
 - **Always use `attachTurn()` inside `Session.commitTurn`:** It handles both fresh turns and resumed partial `ToolMessage`s without duplicating messages.
-- **No concurrent runs on one `Session`:** `loopWith()` / `agentWith()` throws immediately if two active runs share a `Session`. Use one `Session` per concurrent run or a single-flight registry.
+- **Use `memorySession()` or stateless `dispatch`:** Use `loop(model, answer, sequential)` / `agentLoop(model, tools, sequential)` when you need custom `Execute` dispatch without a `Session` (stays safely re-entrant across concurrent sub-agent runs). Use `memorySession()` when you need an in-memory `Session` for `loopWith()` / `agentWith()` or wrappers like `compactingSession()`.
+- **`parallel()` is fail-fast by default:** Multi-call batches abort sibling calls via a linked `AbortSignal` and await `Promise.allSettled()` teardown on fatal throw (single-call turns forward `signal` directly).
+- **No concurrent runs on one `Session`:** `loopWith()` / `agentWith()` throws immediately if two active runs share a `Session`. Use one `Session` per concurrent run, a single-flight registry, or stateless `loop()` / `agentLoop()`.
 - **Use `resultTool()` when a tool needs to pause for approval or return outbound `settings`:** Returning `null` leaves the call pending and stops the loop cleanly for caller-driven resume.
 - **Use `answerWith(tools, rethrow)` + `withTools()` for custom error classification or `Answer` wrappers:** Pass a `rethrow` predicate to propagate fatal harness errors or retryable workflow errors past `toolFailure` conversion (invalid model input from `parse()` still becomes `toolFailure`). Pair with `withTools(loop(model, answer), tools)` or `withTools(loopWith(model, execute, session), tools)` when composing `spans.answer()`, `firstAnswer()`, or `rethrow` without losing duplicate-name checks or `request.tools` merging.
 - **Duplicate tool names throw:** Keep names unique across `tools` and `request.tools` (sub-agents invoked inside a `tool()` runner have isolated namespaces and may reuse names).

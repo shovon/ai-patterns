@@ -11,7 +11,7 @@ Solve both without changing `@ai-patterns/conversation`, `@ai-patterns/agent-loo
 - **Move execution visibility and interactive `ask()` into an ambient `SpanTree`:** One flat `Map<string, SpanNode>` linked via `parentId` and propagated through Node's `AsyncLocalStorage`.
 - **Enforce global invariants on shared leaf capabilities:** Put global budgets on the leaf `model` `Provider`, rethrow fatal errors past tool-error conversion, and put concurrency locks on the shared resource rather than on individual agent loops.
 
-The core Rose Tree span instrumentor and bi-directional prompt channel ship as a standalone package in [`@ai-patterns/spans`](/packages/spans) (`createSpans`, `foldSpan`, `toRoseTree`, `createAskChannel`, `askSchema`, and `@ai-patterns/spans/node`). Install `@ai-patterns/spans`, or copy and modify the self-contained inline recipes and leaf-invariant helpers below (`withGlobalBudget`, `answerFatalAware`, `failFastParallel`, `createRWLock`, `createPromptQueue`). All runnable examples on this page are verified by `site/docs/patterns/nested-agents.test.ts`.
+The core Rose Tree span instrumentor and bi-directional prompt channel ship as a standalone package in [`@ai-patterns/spans`](/packages/spans) (`createSpans`, `foldSpan`, `toRoseTree`, `createAskChannel`, `askSchema`, and `@ai-patterns/spans/node`). Install `@ai-patterns/spans`, or copy and modify the self-contained inline recipes and leaf-invariant helpers below (`withGlobalBudget`, `answerFatalAware`, `createRWLock`, `createPromptQueue`). All runnable examples on this page are verified by `site/docs/patterns/nested-agents.test.ts`.
 
 ## Span Tree (`createSpanTree`)
 
@@ -70,8 +70,8 @@ Caller-side decorators (`capped()`, `sequential`) protect one agent loop. In mul
 
 Wrap the shared leaf `model` `Provider` with `withGlobalBudget(budget)` so every model turn across every depth shares one call/token/dollar counter. Pair it with two companion guards:
 
-- **`answerFatalAware()`:** A one-line wrapper over `answerWith(tools, isFatal)` that rethrows fatal harness errors (`BudgetExceededError`, `AbortError`) straight out of the tree instead of converting them into model-readable `toolFailure` results. Compose with `withTools(loopWith(model, failFastParallel(tree.answer(answerFatalAware(tools))), session), tools)`.
-- **`failFastParallel()`:** Plain `Promise.all()` rejects immediately on one branch while leaving sibling branches running as uncancelled zombies. `failFastParallel()` links a per-batch `AbortController` (`AbortSignal.any([signal, batchAc.signal])`), aborts all siblings on first fatal error, and awaits `Promise.allSettled()` before rethrowing so zero running spans or parked `ask()` prompts leak.
+- **`answerFatalAware()`:** A one-line wrapper over `answerWith(tools, isFatal)` that rethrows fatal harness errors (`BudgetExceededError`, `AbortError`) straight out of the tree instead of converting them into model-readable `toolFailure` results. Compose with `withTools(loopWith(model, parallel(tree.answer(answerFatalAware(tools))), session), tools)` (or stateless `withTools(loop(model, tree.answer(answerFatalAware(tools))), tools)`).
+- **Fail-fast `parallel()` (built into `@ai-patterns/agent-loop`):** `parallel()` links a per-batch `AbortController` to the parent `signal`, aborts all siblings on first fatal error, and awaits `Promise.allSettled()` before rethrowing so zero running spans or parked `ask()` prompts leak.
 
 <<< ./nested-agents.test.ts#leaf-invariants
 

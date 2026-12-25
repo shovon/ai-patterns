@@ -90,9 +90,9 @@ The agent loop stream emits every chunk from every model turn and every `ToolRes
 
 ## API
 
-### `agentLoop(model, tools)`
+### `agentLoop(model, tools, dispatch?)`
 
-Creates a provider that merges `tools` onto each request and loops `model` until no pending calls match `tools`.
+Creates a stateless provider that merges `tools` onto each request and loops `model` until no pending calls match `tools`. Defaults to fail-fast `parallel` dispatch; pass `sequential` or a custom `(answer: Answer) => Execute` dispatcher to change batch execution without needing a `Session`.
 
 ```ts
 export type AgentLoopRequest = LoopRequest & {
@@ -106,6 +106,7 @@ export const agentLoop: <
 >(
   model: Takes<R, Out | ToolResult>,
   tools: T,
+  dispatch?: (answer: Answer) => Execute,
 ) => Takes<R, Out | ToolResult>;
 ```
 
@@ -303,9 +304,9 @@ Both `tool()` and `resultTool()` pass a single `ToolContext` object (`{ signal?,
   - **Conversation history (`messages`):** Excluded so tool execution stays scoped to the individual call rather than branching on prior transcript state.
 - **Middleware forwarding:** Wrappers around `Tool<S>` or `ResultTool<S>` must pass `context` through intact (`known.run(input, context)` / `known.answer(input, context)`) rather than destructuring and rebuilding individual fields, so any future `ToolContext` additions propagate without breaking middleware.
 
-### `loop(model, answer)`
+### `loop(model, answer, dispatch?)`
 
-Turns a provider into a looping provider driven by an `Answer` callback. `loop()` adds no system instructions and no tool specs to the request.
+Turns a provider into a stateless looping provider driven by an `Answer` callback and an optional tool-batch dispatcher (`dispatch`, defaulting to fail-fast `parallel`). `loop()` adds no system instructions and no tool specs to the request.
 
 ```ts
 export type LoopRequest = {
@@ -321,6 +322,7 @@ export type Answer = (
 export const loop: <R extends LoopRequest, Out extends Part>(
   model: Takes<R, Out | ToolResult>,
   answer: Answer,
+  dispatch?: (answer: Answer) => Execute,
 ) => Takes<R, Out | ToolResult>;
 ```
 
@@ -348,13 +350,12 @@ const answerClock: Answer = (call) =>
 const withClock = loop(model, answerClock);
 ```
 
-Execution order inside `loop(model, answer)`:
+Execution order inside `loop(model, answer, dispatch?)`:
 
-1. Inspect `pendingToolCalls(request.messages)`. If calls are already waiting, resolve them concurrently via `Promise.all(calls.map((call) => answer(call, signal)))`.
-2. Yield each non-`null` `ToolResult` and append it to `messages`.
-3. If any pending call returned `null`, return immediately so the caller can handle the remaining pending calls.
-4. Invoke `model({ ...request, messages })`, streaming and appending every chunk. If the model turn ends with `end === "pause"`, re-invoke `model` with the updated `messages` until the turn is no longer paused.
-5. Recompute `pendingToolCalls(messages)`. If none remain, return; otherwise repeat from step 1.
+1. Inspect `pendingToolCalls(request.messages)`. If `calls.length > 0`, run `dispatch(answer)(calls, signal)` (skipping `dispatch` when no calls are pending), yielding and appending each returned `ToolResult`.
+2. Recompute `pendingToolCalls(messages)`. If any call remains unanswered (including unowned `null` calls or mismatched `ToolResult.id`s), return immediately so the caller can handle the remaining pending calls.
+3. Invoke `model({ ...request, messages })`, streaming and appending every chunk. If the model turn ends with `end === "pause"`, re-invoke `model` with the updated `messages` until the turn is no longer paused.
+4. Recompute `pendingToolCalls(messages)`. If none remain, return; otherwise repeat from step 1.
 
 See [Custom Agent Loop](/patterns/agent-loop) for the complete source of `loop()` and examples of modifying it directly.
 
@@ -614,11 +615,12 @@ const history = [...(await session.messages()), user(textPart("Say hi"))];
 const answer = await text(agent({ messages: history }));
 ```
 
-### `parallel(answer)`, `sequential(answer)`, and `attachTurn(base, reply, results)`
+### `parallel(answer)`, `sequential(answer)`, `attachTurn(base, reply, results)`, and `memorySession(initial?)`
 
-- **`parallel(answer)`:** Runs all `calls` concurrently via `Promise.all` and yields non-`null` `ToolResult`s once the batch settles (matching `loop()`).
+- **`parallel(answer)`:** Runs all `calls` concurrently and yields non-`null` `ToolResult`s in call order once the batch settles. On the first thrown error, aborts all sibling calls via a linked per-batch `AbortController` and awaits `Promise.allSettled()` teardown before rethrowing (skipping the `AbortController` wrapper on single-call turns).
 - **`sequential(answer)`:** Runs `calls` one at a time in order, yielding each non-`null` `ToolResult` as soon as it finishes (ideal for stateful tools such as `bash`).
 - **`attachTurn(base, reply, results)`:** Folds `[...base, ...reply]` and each `ToolResult` using `append()`, handling both fresh turns (`reply = [modelTurn]`) and resumed partial turns (`reply = []`, merging new results into an existing trailing `ToolMessage`).
+- **`memorySession(initial?)`:** Creates an in-memory `Session` backed by `attachTurn()`, defensively cloning `initial` and `set()` arrays. Use it for tests, prototypes, or as the inner store for wrappers such as `compactingSession(memorySession(), ...)`. For concurrent runs without shared session state, prefer stateless `loop()` / `agentLoop()` (with optional `dispatch`) or construct a fresh `memorySession()` per run.
 
 ## Request Forwarding, System Prompts & Tool Merging
 

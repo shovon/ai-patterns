@@ -18,13 +18,18 @@ import {
   type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
-import { loop, type Answer, type LoopRequest } from "./loop.ts";
+import {
+  loop,
+  parallel,
+  sequential,
+  type Answer,
+  type Execute,
+  type LoopRequest,
+} from "./loop.ts";
 import {
   attachTurn,
   loopWith,
-  parallel,
-  sequential,
-  type Execute,
+  memorySession,
   type Session,
 } from "./session.ts";
 
@@ -32,6 +37,7 @@ export {
   attachTurn,
   loop,
   loopWith,
+  memorySession,
   parallel,
   sequential,
   type Answer,
@@ -308,8 +314,9 @@ export const agentLoop = <
 >(
   model: (request: R) => AsyncIterable<C>,
   tools: T,
+  dispatch: (answer: Answer) => Execute = parallel,
 ): ((request: R) => AsyncIterable<C | ToolResult>) =>
-  withTools(loop(model, answerWith(tools)), tools);
+  withTools(loop(model, answerWith(tools), dispatch), tools);
 
 /**
  * Wraps `model`, `tools`, and `session` into a single `Provider` backed by

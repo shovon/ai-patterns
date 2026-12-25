@@ -12,7 +12,7 @@ import {
   type TextPart,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import { agentWith, attachTurn, parallel, tool, type Session } from "@ai-patterns/agent-loop";
+import { agentWith, memorySession, parallel, tool } from "@ai-patterns/agent-loop";
 import {
   agentDepth,
   askSchema,
@@ -66,19 +66,6 @@ const standIn = (
     const stop: End = { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
     yield stop;
   };
-
-const memorySession = (): Session => {
-  let live: readonly AnyMessage[] = [];
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
 
 test("multi-level parallel scope/provider/answer builds Rose Tree with zero scope chunk echo and survives JSON round-trip", async () => {
   const wireEvents: SpanEvent<string>[] = [];

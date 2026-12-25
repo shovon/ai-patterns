@@ -220,7 +220,7 @@ export function askSchema<const S extends object>(
 
 ## Related Pages
 
-- [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Complete runnable harness combining span trees with leaf global budgets (`withGlobalBudget`), `answerFatalAware()`, `failFastParallel()`, and cousin resource locks (`createRWLock()`).
+- [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents) — Complete runnable harness combining span trees with leaf global budgets (`withGlobalBudget`), `answerFatalAware()`, fail-fast `parallel()`, and cousin resource locks (`createRWLock()`).
 - [Mathematical Model & Architecture](/foundations/mathematical-model) — Formal two-plane model (Kleisli endomorphisms, Rose Trees, Interaction Trees, and polynomial functors).
 - [Durable Workflows — Durable Span Trees & Mid-Tool HITL](/patterns/durable-workflows#durable-span-trees-mid-tool-hitl) — Running `@ai-patterns/spans` inside Temporal's deterministic workflow sandbox with `syncAmbient`, path-derived `makeId` hooks, Temporal Queries/Signals, and multi-day mid-tool `askSchema()` resumption.
 - [`@ai-patterns/observer`](/packages/observer) — Minimal flat one-way `traced()` wrapper when you do not need hierarchical spans or bi-directional prompts.
