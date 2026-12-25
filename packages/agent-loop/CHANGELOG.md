@@ -1,5 +1,20 @@
 # @ai-patterns/agent-loop
 
+## 0.3.0
+
+### Minor Changes
+
+- e307434: Add optional `rethrow` predicate to `answerWith()` and export `withTools()` (#326):
+  
+  - **`answerWith(tools, rethrow?)`:** Accepts an optional `rethrow?: (error: unknown) => boolean` predicate to propagate fatal harness errors (such as `BudgetExceededError`), retryable workflow activity errors, or programmer errors instead of converting them into `toolFailure()`. Input validation via `parse()` runs in its own `try/catch` so invalid model arguments still become `toolFailure()` even when `rethrow` returns `true`, while `SchemaError` and aborted `signal`s continue to rethrow.
+  - **`withTools(provider, tools)`:** Extracts the duplicate-name check, `request.tools` collision check, and tool-spec prepending shared by `agentLoop()` and `agentWith()` into an exported `Provider -> Provider` combinator accepting `readonly (AnyTool | ToolSpec)[]`. Pair with `loop()` or `loopWith()` when customizing `answerWith(tools, rethrow)`, `spans.answer()`, `firstAnswer()`, or `durableAnswer()`.
+  - **`agentLoop()` & `agentWith()`:** Implemented directly over `withTools()` with unchanged signatures and behavior.
+- 885111c: Make `parallel()` fail-fast by default, add optional `dispatch` to `loop()` / `agentLoop()`, and export `memorySession()` (#329):
+  
+  - **Fail-fast `parallel()`:** Multi-call batches now link a per-batch `AbortController` to the parent `signal`, abort sibling calls immediately on the first thrown error, and await `Promise.allSettled()` teardown before rethrowing—preventing leaked spans, locks, fetches, and parked `ask()` prompts while remaining ES2022-compatible (no `AbortSignal.any` required). Single-call turns skip `AbortController` allocation and forward `signal` directly; normal runs and `toolFailure` results preserve deterministic call order.
+  - **Stateless `dispatch` on `loop()` & `agentLoop()`:** Both now accept an optional third parameter `dispatch: (answer: Answer) => Execute = parallel`, allowing `sequential` or custom `Execute` dispatchers without needing a `Session` (staying safely re-entrant across concurrent sub-agent runs). `loop()` also skips calling `execute` when `calls.length === 0` on entry and checks `pendingToolCalls(messages)` for single-source-of-truth validation of mismatched or duplicate `ToolResult.id`s.
+  - **`memorySession(initial?)`:** Exported minimal in-memory `Session` factory backed by `attachTurn()` with defensive array cloning on `initial` and `set()`.
+
 ## 0.2.0
 
 ### Minor Changes
