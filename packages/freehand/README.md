@@ -91,6 +91,6 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components and interactive frontend composing `agentWith()` behind `createThread()` and latching onto call handles on `ToolCall`.
 - `src/cli.ts` & `src/bin.ts` — Argument parsing, cwd `.env` loading, POSIX/WSL platform check, lazy dispatch to `startAcp(...)` / `startTui(...)`, and headless `-p` print mode.
 
-## Using With Coding Agents
+## For Coding Agents
 
 This package ships an `AGENTS.md` file inside its npm tarball. For building custom harnesses on `@ai-patterns/*`, point your coding agent at `node_modules/@ai-patterns/conversation/AGENTS.md` or install the repository skill with `npx skills add shovon/ai-patterns`.
