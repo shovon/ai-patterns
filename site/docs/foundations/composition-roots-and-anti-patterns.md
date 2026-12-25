@@ -1,6 +1,6 @@
 # Composition Roots & Anti-Patterns
 
-`ai-patterns` keeps its library primitives open—plain `Provider` functions, plain JSON `AnyMessage[]` values, and small loop helpers—so you never get stuck waiting for an SDK to add a new option flag. Keeping library boundaries open gives applications two clean, first-class ways to structure real harnesses: **piped `Provider` combinators with scoped call handles** (when you want the whole agent to stay a composable `Provider`), or a **plain imperative `for` / `for await` runner** (when you want all control flow in one linear function).
+`ai-patterns` keeps its library primitives open—plain `Provider` functions, plain JSON `AnyMessage[]` values, and small loop helpers—so you never get stuck waiting for an SDK to add a new option flag. Because `Provider` (`Request -> AsyncIterable<Part | End>`) is the universal boundary, applications default to two code-first harness shapes—**piped `Provider` combinators with scoped call handles** (preserving `Provider` closure) or a **plain imperative `for` / `for await` runner** (linear control flow in one function)—and can also compile a **data-driven graph or streaming workflow DSL** into a `Provider` when workflows themselves must be authored or hot-reloaded as data.
 
 > [!IMPORTANT]
 > **Library Invariants vs. Application Choices**
@@ -13,6 +13,7 @@
 > **Choose pragmatically inside your application:**
 > - **Keep the outer agent a `Provider` (`demos/freehand-tui`):** Factor cohesive `Provider -> Provider` pipelines with `pipe()` (e.g. `resilient`, `capped`, `withPromptGuard`), compose `agentWith()` in ~10 flat lines per entrypoint, route live tool output & approvals through a **scoped call-handle registry** keyed by `call.id`, and pass one typed `NoticeSink` callback for non-tool telemetry.
 > - **Use a plain imperative runner (`demos/desktop-app`):** When you don't need outer `Provider` closure and prefer reading every retry, cap, approval, and lifecycle step top-to-bottom in one function, drive `model` and `answerWith(tools)` inside a plain `for` / `for await` loop emitting one app-level `HarnessEvent` union.
+- **Compile a declarative graph or workflow DSL to `Provider` (`demos/flow-studio`):** Only when workflows themselves must be authored visually, stored in a database, or hot-reloaded as data without code deploys. Interpret the DSL into a canonical `Provider<AnyMessage, Part>` so the DSL never leaks past the boundary; do not build a DSL engine for ordinary code-time control flow.
 
 ## Library Boundaries vs. Application Code
 
@@ -22,12 +23,12 @@ Closed options bags (`createAgent({ maxSteps, onError, beforeTool, approve, ... 
 |---|---|---|---|
 | **Reusable library or shared package** | Stay open to callers without upstream flags. | Plain `{ system, tools }` data, small `Provider -> Provider` or `Tool` helpers, canonical `Part | End` streams. | Closed `createAgent(opts)` options bag hiding `agentLoop()` / `agentWith()`. |
 | **Provider wire contract** | Compose with `append()`, `Session`, `cleaned()`, `traced()`, and `endpoint-*`. | Strictly `AsyncIterable<Part | End>` with out-of-band tool handles (`context.call?.id`) or callbacks. | Synthetic progress chunks yielded on a `Provider` stream, or `process.stdout.write` inside tools. |
-| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Either named `Provider -> Provider` combinators composed with `pipe()` + `agentWith()` (`demos/freehand-tui`), **or** a shared imperative runner (`demos/desktop-app`). | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls and ad-hoc cap lambdas across entrypoints until limits diverge. |
+| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Default to named `Provider -> Provider` combinators composed with `pipe()` + `agentWith()` (`demos/freehand-tui`), **or** a shared imperative runner (`demos/desktop-app`). Compile a declarative graph/DSL to `Provider` (`demos/flow-studio`) only when workflows must be data. | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls across entrypoints until limits drift, or inventing a workflow DSL for fixed code-time logic. |
 | **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | Scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`, **or** one app-level `HarnessEvent` union from an imperative runner. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
 
-## Choosing Between Piped Combinators and Imperative Loops
+## Harness Shapes: Combinators, Imperative Loops, and Data-Driven DSLs
 
-Because `Provider`, `Session`, `answerWith()`, `append()`, and `pendingToolCalls()` are plain functions over plain data, both styles share the exact same provider adapters, `cleaned()` switching, and plain-JSON transcripts—and you can move between them without changing any storage or vendor code.
+Because `Provider`, `Session`, `answerWith()`, `append()`, and `pendingToolCalls()` are plain functions over plain data, every harness shape shares the exact same provider adapters, `cleaned()` switching, and plain-JSON transcripts—and you can mix or move between them without changing any storage or vendor code.
 
 ### 1. Flat Composition for Simple Stacks
 
@@ -59,12 +60,19 @@ When you do **not** need the outer application harness itself to be a `Provider`
 
 This is the same boundary used by `packages/agent-loop/loop.ts` (designed to be read, copied, and modified) and `demos/desktop-app/src/main/features/threads/threads.ts`.
 
-| Criterion | Piped `Provider` Combinators + Scoped Handles (`demos/freehand-tui`) | Plain Imperative Runner (`demos/desktop-app`) |
-|---|---|---|
-| **Outer agent is a `Provider`** | Yes — plugs directly into `createThread()`, `traced()`, `fallback()`, `endpoint-*`. | No — returns `Promise` / emits app-specific `HarnessEvent`. |
-| **Entrypoint customization (`--yolo`, dynamic model, custom caps)** | Swap `dispatch`, `model`, or `capped()` inline in ~10 lines with zero factory flags. | Pass options/callbacks to your app-local runner function. |
-| **Control-flow locality** | Split into small, independently testable `Provider -> Provider` layers composed via `pipe()`. | Everything reads sequentially inside one `for` / `for await` body. |
-| **Tool progress & approvals** | Published by `call.id` into `createHandleRegistry()`; clients call `scope.watch(call.id, fn)`. | Emitted directly onto the runner's `HarnessEvent` union. |
+### 4. Data-Driven Graphs & Streaming Workflow DSLs (`demos/flow-studio`)
+
+By default, keep control flow in plain TypeScript (shapes 1–3 above) rather than building a JSON or YAML workflow engine for logic that is known at code time. Reach for a declarative workflow DSL or node graph only when the workflow itself needs to be **data**—for example, edited on a visual canvas, stored in a database, authored by end users, or hot-reloaded without redeploying the binary.
+
+When a workflow is data, make `Provider<AnyMessage, Part>` the compilation target of the interpreter (as in `demos/flow-studio`, which compiles a visual graph of LLM, tool, `agentLoop`, `fallback`, and `traced` nodes into a single `Provider` served live over `@ai-patterns/endpoint-anthropic`). Because the compiled engine emits only canonical `Part | End` chunks and honors `request.signal`, downstream callers—imperative loops, sub-agent tools, HTTP endpoints, and TUI/ACP hosts—compose with the DSL-backed agent without adopting the DSL runtime.
+
+| Criterion | Piped `Provider` Combinators + Scoped Handles (`demos/freehand-tui`) | Plain Imperative Runner (`demos/desktop-app`) | Declarative Graph / Workflow DSL Compiled to `Provider` (`demos/flow-studio`) |
+|---|---|---|---|
+| **When to choose** | Default when you want reusable, composable `Provider` closure in TypeScript. | Default when you want all control flow in one linear TypeScript function. | Only when workflows must be authored, stored, or hot-reloaded as data. |
+| **Outer agent is a `Provider`** | Yes — plugs directly into `createThread()`, `traced()`, `fallback()`, `endpoint-*`. | No — returns `Promise` / emits app-specific `HarnessEvent`. | Yes — interpreter compiles the graph/DSL into a canonical `Provider`. |
+| **Entrypoint customization (`--yolo`, dynamic model, custom caps)** | Swap `dispatch`, `model`, or `capped()` inline in ~10 lines with zero factory flags. | Pass options/callbacks to your app-local runner function. | Edit graph/DSL data at runtime and recompile into a new `Provider`. |
+| **Control-flow locality** | Split into small, independently testable `Provider -> Provider` layers composed via `pipe()`. | Everything reads sequentially inside one `for` / `for await` body. | Declarative graph/DSL schema backed by a small compiler over `ai-patterns` primitives. |
+| **Tool progress & approvals** | Published by `call.id` into `createHandleRegistry()`; clients call `scope.watch(call.id, fn)`. | Emitted directly onto the runner's `HarnessEvent` union. | Emitted via `@ai-patterns/spans` / `traced()` or out-of-band handles while keeping the outer stream pure. |
 
 ## Contravariant Wrapper Order (`Execute` & `Answer`)
 
