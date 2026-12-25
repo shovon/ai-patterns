@@ -1425,6 +1425,54 @@ test("`parallel()` aborts sibling calls and awaits teardown on fatal throw, whil
     signal: ac.signal,
   });
   assert.equal(singleCallSignal, ac.signal);
+
+  // Multi-call batch forwards both pre-aborted and in-flight parent `signal.reason`
+  // without relying on `AbortSignal.any`.
+  const preAborted = new AbortController();
+  preAborted.abort(new Error("already cancelled"));
+  const seenReasons: unknown[] = [];
+  const checkSignal = tool(
+    { name: "x", description: "x", schema: none },
+    async (_input, { signal }) => {
+      seenReasons.push(signal?.reason);
+      signal?.throwIfAborted();
+      return [textPart("ok")];
+    },
+  );
+  const checkSignalY = tool(
+    { name: "y", description: "y", schema: none },
+    async (_input, { signal }) => {
+      seenReasons.push(signal?.reason);
+      signal?.throwIfAborted();
+      return [textPart("ok")];
+    },
+  );
+  await assert.rejects(
+    async () =>
+      run(agentLoop(calling([x, y]), [checkSignal, checkSignalY]), {
+        messages: question,
+        signal: preAborted.signal,
+      }),
+    /already cancelled/,
+  );
+  assert.equal(seenReasons.length, 2);
+  assert.ok(seenReasons.every((r) => r instanceof Error && r.message === "already cancelled"));
+
+  const inFlight = new AbortController();
+  const waitAbort = (name: string) =>
+    tool({ name, description: name, schema: none }, async (_input, { signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+    );
+  const running = run(
+    agentLoop(calling([x, y]), [waitAbort("x"), waitAbort("y")]),
+    { messages: question, signal: inFlight.signal },
+  );
+  setTimeout(() => inFlight.abort(new Error("parent cancelled mid-batch")), 5);
+  await assert.rejects(running, /parent cancelled mid-batch/);
 });
 
 test("`loop()` and `agentLoop()` accept stateless `dispatch` (sequential, concurrent re-entry, empty-batch skip, and mismatched ID detection)", async () => {

@@ -617,7 +617,7 @@ const answer = await text(agent({ messages: history }));
 
 ### `parallel(answer)`, `sequential(answer)`, `attachTurn(base, reply, results)`, and `memorySession(initial?)`
 
-- **`parallel(answer)`:** Runs all `calls` concurrently and yields non-`null` `ToolResult`s in call order once the batch settles. On the first thrown error, aborts all sibling calls via a linked per-batch `AbortController` (`AbortSignal.any([signal, batchAc.signal])`) and awaits `Promise.allSettled()` teardown before rethrowing (skipping the `AbortController` wrapper on single-call turns).
+- **`parallel(answer)`:** Runs all `calls` concurrently and yields non-`null` `ToolResult`s in call order once the batch settles. On the first thrown error, aborts all sibling calls via a linked per-batch `AbortController` and awaits `Promise.allSettled()` teardown before rethrowing (skipping the `AbortController` wrapper on single-call turns).
 - **`sequential(answer)`:** Runs `calls` one at a time in order, yielding each non-`null` `ToolResult` as soon as it finishes (ideal for stateful tools such as `bash`).
 - **`attachTurn(base, reply, results)`:** Folds `[...base, ...reply]` and each `ToolResult` using `append()`, handling both fresh turns (`reply = [modelTurn]`) and resumed partial turns (`reply = []`, merging new results into an existing trailing `ToolMessage`).
 - **`memorySession(initial?)`:** Creates an in-memory `Session` backed by `attachTurn()`, defensively cloning `initial` and `set()` arrays. Use it for tests, prototypes, or as the inner store for wrappers such as `compactingSession(memorySession(), ...)`. For concurrent runs without shared session state, prefer stateless `loop()` / `agentLoop()` (with optional `dispatch`) or construct a fresh `memorySession()` per run.

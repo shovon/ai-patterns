@@ -55,11 +55,13 @@ export const parallel =
     }
 
     const batchAc = new AbortController();
-    const combined = signal
-      ? AbortSignal.any([signal, batchAc.signal])
-      : batchAc.signal;
+    const onParentAbort = () => batchAc.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) batchAc.abort(signal.reason);
+      else signal.addEventListener("abort", onParentAbort, { once: true });
+    }
     const promises = calls.map((call) =>
-      Promise.resolve().then(() => answer(call, combined)),
+      Promise.resolve().then(() => answer(call, batchAc.signal)),
     );
 
     try {
@@ -71,6 +73,8 @@ export const parallel =
       batchAc.abort(err);
       await Promise.allSettled(promises);
       throw err;
+    } finally {
+      signal?.removeEventListener("abort", onParentAbort);
     }
   };
 
