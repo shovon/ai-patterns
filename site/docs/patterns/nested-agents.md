@@ -70,7 +70,7 @@ Caller-side decorators (`capped()`, `sequential`) protect one agent loop. In mul
 
 Wrap the shared leaf `model` `Provider` with `withGlobalBudget(budget)` so every model turn across every depth shares one call/token/dollar counter. Pair it with two companion guards:
 
-- **`answerFatalAware()`:** Rethrows fatal harness errors (`BudgetExceededError`, `AbortError`) straight out of the tree instead of converting them into model-readable `toolFailure` results.
+- **`answerFatalAware()`:** A one-line wrapper over `answerWith(tools, isFatal)` that rethrows fatal harness errors (`BudgetExceededError`, `AbortError`) straight out of the tree instead of converting them into model-readable `toolFailure` results. Compose with `withTools(loopWith(model, failFastParallel(tree.answer(answerFatalAware(tools))), session), tools)`.
 - **`failFastParallel()`:** Plain `Promise.all()` rejects immediately on one branch while leaving sibling branches running as uncancelled zombies. `failFastParallel()` links a per-batch `AbortController` (`AbortSignal.any([signal, batchAc.signal])`), aborts all siblings on first fatal error, and awaits `Promise.allSettled()` before rethrowing so zero running spans or parked `ask()` prompts leak.
 
 <<< ./nested-agents.test.ts#leaf-invariants

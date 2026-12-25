@@ -21,7 +21,7 @@ import {
   type Request,
   type Usage,
 } from "@ai-patterns/conversation";
-import { answerWith, loop, tool } from "@ai-patterns/agent-loop";
+import { answerWith, loop, tool, withTools } from "@ai-patterns/agent-loop";
 import type { AskChannel, SpanScope } from "@ai-patterns/spans";
 import type {
   BudgetConfig,
@@ -37,9 +37,9 @@ import type {
   ResearchTrack,
 } from "../shared/protocol.ts";
 import {
-  answerFatalAware,
   createGlobalBudget,
   failFastMap,
+  isFatalError,
   type GlobalBudget,
 } from "./budget.ts";
 import { EvidenceLedger, streamWithVerifiedCitations } from "./evidence.ts";
@@ -327,10 +327,10 @@ export function createDeepResearchProvider(
     };
 
     const workerTools = [webSearchTool, fetchPageTool, recordFindingTool];
-    const workerAnswer = spans.answer(answerFatalAware(answerWith(workerTools)));
+    const workerAnswer = spans.answer(answerWith(workerTools, isFatalError));
     const workerAgent = spans.scope(
       `researcher: ${track.title}`,
-      loop(boundedWorkerModel, workerAnswer),
+      withTools(loop(boundedWorkerModel, workerAnswer), workerTools),
     );
 
     const workerSystem = [
@@ -363,7 +363,6 @@ export function createDeepResearchProvider(
       workerAgent({
         system: workerSystem,
         messages: [user(textPart(workerPrompt))],
-        tools: workerTools.map((t) => t.spec),
         signal,
       }),
     );

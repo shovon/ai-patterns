@@ -1,6 +1,6 @@
 // Leaf invariants for Deep Research trees (from the Nested Agents pattern):
 // - GlobalBudget: shared call / token / dollar circuit breaker across all nested depths
-// - answerFatalAware: rethrows fatal errors (BudgetExceededError, AbortError) instead of converting to toolFailure
+// - isFatalError: rethrow predicate for `answerWith(tools, isFatalError)` (BudgetExceededError, AbortError)
 // - failFastParallel: aborts sibling branches immediately on first fatal error without leaking promises
 
 import {
@@ -138,22 +138,6 @@ export function createGlobalBudget(
 
   return { snapshot, checkBeforeCall, recordUsage, wrap };
 }
-
-/**
- * Wraps an `Answer` callback so fatal harness errors (budget exceeded, abort)
- * propagate straight out instead of being converted into a model-readable `toolFailure`.
- */
-export const answerFatalAware =
-  (inner: Answer): Answer =>
-  async (call, signal) => {
-    signal?.throwIfAborted();
-    try {
-      return await inner(call, signal);
-    } catch (error) {
-      if (isFatalError(error) || signal?.aborted) throw error;
-      throw error;
-    }
-  };
 
 /**
  * Parallel tool-batch executor factory (`Execute`) that cancels sibling branches

@@ -17,7 +17,7 @@ import {
   type Part,
   type Provider,
 } from "@ai-patterns/conversation";
-import { answerWith, loop } from "@ai-patterns/agent-loop";
+import { answerWith, loop, withTools } from "@ai-patterns/agent-loop";
 import {
   anthropicEndpoint,
   type AnthropicEndpointOptions,
@@ -592,19 +592,11 @@ export function compileGraph(
             if (innerModel && errors.length === 0) {
               const maxTurns = Math.max(1, Math.min(node.config.maxTurns || 8, 30));
               const loopSystem = node.config.systemPrompt.trim();
-              const ownSpecs = tools.map((t) => t.spec);
-              const ownNames = new Set(ownSpecs.map((s) => s.name));
               // Wrap answerWith(tools) in spans.answer() so every tool invocation
               // (including nested Sub-Agent Tools!) becomes a child node in the Rose Tree.
               const spannedAnswer = spans.answer(answerWith(tools));
 
-              const loopedProvider: Provider<AnyMessage, Part> = async function* (request) {
-                const shared = request.tools?.find((t) => ownNames.has(t.name));
-                if (shared) {
-                  throw new Error(
-                    `the request has a tool named ${shared.name}, and so does the agent loop`,
-                  );
-                }
+              const perRequestLoop: Provider<AnyMessage, Part> = async function* (request) {
                 let turn = 0;
                 const cappedModel: Provider<AnyMessage, Part> = async function* (req) {
                   turn++;
@@ -625,10 +617,10 @@ export function compileGraph(
 
                 yield* composed({
                   ...request,
-                  tools: [...ownSpecs, ...(request.tools ?? [])],
                   ...(mergedSystem ? { system: mergedSystem } : {}),
                 });
               };
+              const loopedProvider = withTools(perRequestLoop, tools);
               built = instrumentProvider(node, loopedProvider);
             }
           }

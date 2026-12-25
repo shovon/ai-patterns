@@ -219,11 +219,11 @@ Workflow activities and steps return once finished, so `collect()` does not stre
 
 <<< ./durable-workflows.test.ts#sideband-streaming
 
-### Transient vs. Model-Readable Tool Errors (`answerForWorkflow`)
+### Transient vs. Model-Readable Tool Errors (`answerWith(tools, rethrow)`)
 
-`answerWith()` in `@ai-patterns/agent-loop` catches non-schema, non-abort errors thrown by tool runners and returns a `toolFailure` `ToolResult` so the model can read the error and recover. Inside a durable workflow, returning `toolFailure` looks like a successful activity return, so the workflow engine will not retry transient outages (such as upstream HTTP `503` or connection resets).
+By default, `answerWith()` in `@ai-patterns/agent-loop` catches non-schema, non-abort errors thrown by tool runners and returns a `toolFailure` `ToolResult` so the model can read the error and recover. Inside a durable workflow, returning `toolFailure` looks like a successful activity return, so the workflow engine will not retry transient outages (such as upstream HTTP `503` or connection resets).
 
-Use `answerForWorkflow()` to rethrow transient infrastructure errors for engine-managed exponential backoff while still converting domain errors (such as missing files or rejected inputs) into model-readable `toolFailure` results:
+Pass a `rethrow` predicate to `answerWith()` (wrapped below as `answerForWorkflow()`) so transient infrastructure errors propagate for engine-managed exponential backoff while domain errors (such as missing files or rejected inputs) still convert into model-readable `toolFailure` results:
 
 <<< ./durable-workflows.test.ts#transient-errors
 
