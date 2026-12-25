@@ -1,5 +1,20 @@
 # @ai-patterns/provider-cohere
 
+## 0.2.0
+
+### Minor Changes
+
+- 3e37240: Add coding-agent guidance and zero-discovery guardrails across all packages:
+  
+  - Ship version-locked `AGENTS.md` files inside every npm package tarball (`packages/*/package.json` `"files"`), including the canonical guide and focused `agents/` slices in `@ai-patterns/conversation`, plus 1-line discovery pointers in every package `README.md`.
+  - Upgrade JSDoc with `@example` blocks and explicit anti-pattern warnings on core `@ai-patterns/conversation` and `@ai-patterns/agent-loop` exports so compiled `.d.ts` files guide agents automatically.
+  - Make `SchemaError` messages in `@ai-patterns/conversation` self-correcting by listing the enforced JSON Schema keyword subset and recommending runner-side validation for extra constraints.
+
+### Patch Changes
+
+- Updated dependencies [3e37240]
+  - @ai-patterns/conversation@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes

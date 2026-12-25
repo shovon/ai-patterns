@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/agent-loop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Composable tool-execution loops for @ai-patterns/conversation: stateless `loop()` / `agentLoop()` and session-backed `loopWith()` / `agentWith()` with typed `tool()`, `resultTool()`, `answerWith()`, `firstAnswer()`, and `Execute` dispatchers.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -33,7 +33,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.1.0"
+    "@ai-patterns/conversation": "^0.2.0"
   },
   "devDependencies": {
     "@ai-patterns/provider-anthropic": "*",
