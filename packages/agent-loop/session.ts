@@ -10,27 +10,19 @@ import {
   pendingToolCalls,
   type AnyMessage,
   type Part,
-  type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import type { Answer, LoopRequest } from "./loop.ts";
+import {
+  parallel,
+  sequential,
+  type Execute,
+  type LoopRequest,
+} from "./loop.ts";
+
+export { parallel, sequential, type Execute };
 
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
-
-/**
- * Executes a batch of tool calls and yields each completed `ToolResult`.
- *
- * Higher-order `(answer: Answer) => Execute` wrappers are contravariant
- * (syntactic outer wrappers run *after* syntactic inner wrappers). Keep
- * `Execute` decorators to at most one wrapper; publish tool progress and
- * approval states out-of-band via keyed `call.id` handles or use an imperative
- * turn loop when multiple ordered steps are needed.
- */
-export type Execute = (
-  calls: readonly ToolCall[],
-  signal?: AbortSignal,
-) => AsyncIterable<ToolResult>;
 
 /**
  * Owns conversation history across turns of `loopWith`.
@@ -81,27 +73,28 @@ export const attachTurn = (
   return [...next];
 };
 
-/** Runs all calls concurrently and yields results once the batch settles (matches `loop()`). */
-export const parallel =
-  (answer: Answer): Execute =>
-  async function* (calls, signal) {
-    const answered = await Promise.all(
-      calls.map((call) => answer(call, signal)),
-    );
-    for (const res of answered) {
-      if (res !== null) yield res;
-    }
+/**
+ * Creates an in-memory `Session` backed by `attachTurn()`.
+ *
+ * Useful for tests, single-process prototypes, or as the inner store for
+ * wrappers such as `compactingSession(memorySession(), ...)`. Because a
+ * `Session` supports one active run at a time, use stateless `loop()` /
+ * `agentLoop()` (or a fresh `memorySession()` per run) for concurrent runs.
+ */
+export const memorySession = (
+  initial: readonly AnyMessage[] = [],
+): Session => {
+  let history: AnyMessage[] = [...initial];
+  return {
+    messages: () => history,
+    set: (next) => {
+      history = [...next];
+    },
+    commitTurn: (reply, results) => {
+      history = attachTurn(history, reply, results);
+    },
   };
-
-/** Runs calls one at a time, yielding each `ToolResult` as soon as it finishes. */
-export const sequential =
-  (answer: Answer): Execute =>
-  async function* (calls, signal) {
-    for (const call of calls) {
-      const res = await answer(call, signal);
-      if (res !== null) yield res;
-    }
-  };
+};
 
 const activeSessions = new WeakSet<Session>();
 

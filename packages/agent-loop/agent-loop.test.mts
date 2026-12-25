@@ -44,6 +44,7 @@ import {
   withTools,
   type AgentLoopRequest,
   type Answer,
+  type Execute,
   type AnyTool,
   type LoopRequest,
   type ResultTool,
@@ -934,7 +935,8 @@ test("`resultTool` returns rich failures (error: true with FilePart) and outboun
     },
     async ({ url }, { call, signal }) => {
       assert.equal(call?.name, "open_page");
-      assert.equal(signal, undefined);
+      // Multi-call parallel batch provides a non-aborted per-batch AbortSignal.
+      assert.equal(signal?.aborted, false);
       if (url.includes("broken")) {
         return {
           content: [textPart(`Failed to load ${url}`), file("image/png", png)],
@@ -1346,6 +1348,146 @@ test("`withTools()` merges AnyTool and ToolSpec entries, validates duplicates/co
   assert.equal(hitLog.length, 0);
 });
 
+// ── Fail-fast `parallel()` & stateless `dispatch` on `loop()` / `agentLoop()` (#329) ──
+
+test("`parallel()` aborts sibling calls and awaits teardown on fatal throw, while skipping AbortController on single-call turns", async () => {
+  class FatalError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "FatalError";
+    }
+  }
+
+  let siblingAborted = false;
+  let siblingCleanedUp = false;
+  let singleCallSignal: AbortSignal | undefined;
+
+  const boom = tool({ name: "x", description: "x", schema: none }, async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    throw new FatalError("budget blown");
+  });
+
+  const slow = tool(
+    { name: "y", description: "y", schema: none },
+    async (_input, { signal }) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          siblingAborted = true;
+          siblingCleanedUp = true;
+          reject(signal.reason);
+          return;
+        }
+        const timer = setTimeout(() => resolve([textPart("too late")]), 5000);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            siblingAborted = true;
+            // Delay teardown slightly to verify `parallel` awaits `allSettled` before rethrowing.
+            setTimeout(() => {
+              siblingCleanedUp = true;
+              reject(signal.reason);
+            }, 10);
+          },
+          { once: true },
+        );
+      }),
+  );
+
+  const probe = tool(
+    { name: "p", description: "p", schema: none },
+    async (_input, { signal }) => {
+      singleCallSignal = signal;
+      return [textPart("ok")];
+    },
+  );
+
+  // Fatal throw in multi-call batch aborts sibling AND awaits sibling teardown before rejecting.
+  const fatalLoop = withTools(
+    loop(
+      calling([x, y]),
+      answerWith([boom, slow], (err) => err instanceof FatalError),
+    ),
+    [boom, slow],
+  );
+  await assert.rejects(
+    async () => run(fatalLoop, { messages: question }),
+    FatalError,
+  );
+  assert.equal(siblingAborted, true);
+  assert.equal(siblingCleanedUp, true);
+
+  // Single-call fast path forwards the caller's exact `signal` without wrapping.
+  const ac = new AbortController();
+  const singleCall = calls("p1", "p", {});
+  await run(agentLoop(calling([singleCall]), [probe]), {
+    messages: question,
+    signal: ac.signal,
+  });
+  assert.equal(singleCallSignal, ac.signal);
+});
+
+test("`loop()` and `agentLoop()` accept stateless `dispatch` (sequential, concurrent re-entry, empty-batch skip, and mismatched ID detection)", async () => {
+  const order: string[] = [];
+  const slowX = tool({ name: "x", description: "x", schema: none }, async () => {
+    order.push("start:x");
+    await new Promise((r) => setTimeout(r, 15));
+    order.push("end:x");
+    return [textPart("x")];
+  });
+  const fastY = tool({ name: "y", description: "y", schema: none }, async () => {
+    order.push("start:y");
+    order.push("end:y");
+    return [textPart("y")];
+  });
+
+  // `agentLoop(..., sequential)` runs tools one-at-a-time in call order with no Session.
+  const seqAgent = agentLoop(calling([x, y]), [slowX, fastY], sequential);
+  const seqHistory = await run(seqAgent, { messages: question });
+  assert.equal(textIn(seqHistory.at(-1)!.content), "x and y");
+  assert.deepEqual(order, ["start:x", "end:x", "start:y", "end:y"]);
+
+  // Overlapping concurrent runs on the same stateless `agentLoop(..., sequential)` succeed.
+  const [r1, r2] = await Promise.all([
+    text(seqAgent({ messages: question })),
+    text(seqAgent({ messages: question })),
+  ]);
+  assert.equal(r1, "x and y");
+  assert.equal(r2, "x and y");
+
+  // Custom `Execute` is NOT invoked on normal entry when `calls.length === 0`.
+  let batchInvocations = 0;
+  const countingDispatch = (answer: Answer): Execute =>
+    async function* (batch, signal) {
+      batchInvocations++;
+      yield* sequential(answer)(batch, signal);
+    };
+  await run(loop(calling([]), answerWith([]), countingDispatch), {
+    messages: question,
+  });
+  assert.equal(batchInvocations, 0);
+
+  // Mismatched `ToolResult.id` leaves the real call pending and stops the loop safely.
+  const wrongIdDispatch = (): Execute =>
+    async function* () {
+      yield {
+        type: "tool_result",
+        id: "wrong-id",
+        content: [textPart("spoofed")],
+      };
+    };
+  const log: Asked[] = [];
+  const mismatchedHistory = await run(
+    loop(calling([x], log), answerWith([named("x")]), wrongIdDispatch),
+    { messages: question },
+  );
+  assert.equal(log.length, 1);
+  assert.deepEqual(
+    pendingToolCalls(mismatchedHistory).map((c) => c.id),
+    [x.id],
+  );
+});
+
 // ── By the compiler: none of what follows is called ─────────────────────────
 
 const weather = tool(
@@ -1481,10 +1623,15 @@ void ((claude: Takes<AnthropicRequest, AnthropicOut | End>) => {
   }));
   const wrapped = customAgent(claude, [weather, rich]);
   const withToolsWrapped = withTools(
-    loop(claude, answerWith([weather, rich], () => false)),
+    loop(claude, answerWith([weather, rich], () => false), sequential),
     [weather, rich, outside],
   );
   withToolsWrapped satisfies Takes<
+    AnthropicRequest,
+    AnthropicOut | ToolResult | End
+  >;
+  const seqAgentLoop = agentLoop(claude, [weather, rich], sequential);
+  seqAgentLoop satisfies Takes<
     AnthropicRequest,
     AnthropicOut | ToolResult | End
   >;

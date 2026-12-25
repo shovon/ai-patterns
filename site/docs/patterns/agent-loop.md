@@ -14,7 +14,7 @@ Key properties of `loop()`:
 
 - **Live streaming:** Yields every chunk of every model turn and every `ToolResult` as soon as it becomes available.
 - **Resumable from pending calls:** Inspects `pendingToolCalls(request.messages)` before calling `model`, so a persisted history with unanswered tool calls resumes cleanly.
-- **Parallel tool execution:** Runs all tool calls from a single model turn concurrently with `Promise.all()`.
+- **Fail-fast parallel or custom tool dispatch:** Defaults to fail-fast `parallel()` (cancelling sibling calls and awaiting teardown on fatal throw), or accepts `sequential` / any custom `(answer: Answer) => Execute` dispatcher as a third argument without needing a `Session`.
 - **Automatic pause continuation:** Re-invokes `model` automatically when a turn ends with `end: "pause"`.
 - **Stateless:** Retains no internal conversation state between calls; all context comes from `request.messages`.
 

@@ -31,6 +31,7 @@ import {
   answerWith,
   attachTurn,
   loopWith,
+  memorySession,
   parallel,
   sequential,
   tool,
@@ -87,19 +88,6 @@ const calling = (turn: readonly ToolCall[], log: Asked[] = []): Model =>
       ? turn
       : [textPart([...told].sort().join(" and "))];
   }, log);
-
-const memorySession = (initial: readonly AnyMessage[] = []): Session => {
-  let live: readonly AnyMessage[] = initial;
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
 
 const asyncSession = (initial: readonly AnyMessage[] = []): Session => {
   let live: readonly AnyMessage[] = initial;
@@ -717,4 +705,23 @@ test("supports custom fail-fast Execute dispatcher without changing loopWith", a
   const looped = loopWith(calling([x, y]), failFast(base), session);
   const answer = await text(looped({ messages: question }));
   assert.equal(answer, "boom and skipped");
+});
+
+test("memorySession clones initial/set arrays defensively and persists turns via attachTurn", async () => {
+  const seed: AnyMessage[] = [user(textPart("first"))];
+  const session = memorySession(seed);
+  seed.push(user(textPart("mutated")));
+  assert.equal((await session.messages()).length, 1);
+
+  const next: AnyMessage[] = [user(textPart("replaced"))];
+  await session.set(next);
+  next.push(user(textPart("mutated-after-set")));
+  assert.equal((await session.messages()).length, 1);
+
+  const agent = agentWith(calling([x]), [named("x", "done")], session);
+  assert.equal(await text(agent({ messages: question })), "done");
+  assert.deepEqual(
+    (await session.messages()).map((m) => m.from),
+    ["user", "model", "tool", "model"],
+  );
 });

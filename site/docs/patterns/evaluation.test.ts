@@ -404,24 +404,11 @@ const runDeployEval = async (
     },
   );
 
-  const memorySession = (): Session => {
-    let live: readonly AnyMessage[] = [];
-    return {
-      messages: () => live,
-      set: (next) => {
-        live = next;
-      },
-      commitTurn: (reply, results) => {
-        live = attachTurn(live, reply, results);
-      },
-    };
-  };
-
   const dispatch = (answer: Answer): Execute => sequential(spans.answer(answer));
 
   const agent = spans.scope(
     "deploy-agent",
-    agentWith(spans.provider("chat", model), [deploy], memorySession(), dispatch),
+    agentLoop(spans.provider("chat", model), [deploy], dispatch),
   );
 
   const output = await text(

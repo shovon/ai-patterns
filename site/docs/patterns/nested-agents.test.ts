@@ -19,8 +19,8 @@ import {
 import {
   agentWith,
   answerWith,
-  attachTurn,
   loopWith,
+  memorySession,
   parallel,
   resultTool,
   tool,
@@ -28,7 +28,6 @@ import {
   type Answer,
   type AnyTool,
   type Execute,
-  type Session,
 } from "@ai-patterns/agent-loop";
 import { calls, lastAsked, standIn, textIn, toldSince, type Model } from "./stand-ins.ts";
 
@@ -231,7 +230,7 @@ export function createSpanTree<I extends InteractionMap>(
       }
     };
 
-  /** Wraps a batch dispatcher (`parallel` / `sequential` / `failFastParallel`) for `agentWith()`. */
+  /** Wraps a batch dispatcher (`parallel` / `sequential`) for `agentWith()` or `agentLoop()`. */
   const dispatch =
     (base: (a: Answer) => Execute = parallel) =>
     (inner: Answer): Execute =>
@@ -349,33 +348,6 @@ export const answerFatalAware = (
   isFatal: (err: unknown) => boolean = (err) =>
     err instanceof BudgetExceededError,
 ): Answer => answerWith(tools, isFatal);
-
-/**
- * Structured-concurrency parallel dispatcher: if any call in a batch throws a
- * fatal error (such as `BudgetExceededError`), aborts all sibling calls via a
- * per-batch `AbortController` and awaits their teardown before rethrowing.
- */
-export const failFastParallel =
-  (answer: Answer): Execute =>
-  async function* (calls, signal) {
-    const batchAc = new AbortController();
-    const combined = signal
-      ? AbortSignal.any([signal, batchAc.signal])
-      : batchAc.signal;
-    const promises = calls.map((call) =>
-      Promise.resolve().then(() => answer(call, combined)),
-    );
-    try {
-      const results = await Promise.all(promises);
-      for (const res of results) {
-        if (res !== null) yield res;
-      }
-    } catch (err) {
-      batchAc.abort(err);
-      await Promise.allSettled(promises);
-      throw err;
-    }
-  };
 // #endregion leaf-invariants
 
 // #region rw-lock
@@ -491,19 +463,6 @@ export function createPromptQueue() {
 
 // ── Shared test helpers ─────────────────────────────────────────────────────
 
-const memorySession = (): Session => {
-  let live: readonly AnyMessage[] = [];
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
-
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -589,7 +548,7 @@ async function runNestedAgents() {
         workerModel,
         [editNote],
         memorySession(),
-        tree.dispatch(failFastParallel),
+        tree.dispatch(parallel),
       ),
     );
 
@@ -636,7 +595,7 @@ async function runNestedAgents() {
       leadModel,
       [delegate],
       memorySession(),
-      tree.dispatch(failFastParallel),
+      tree.dispatch(parallel),
     ),
   );
 
@@ -725,7 +684,7 @@ test("aborting root AbortController unwinds parked nested ask() without leaks", 
   );
   const child = tree.scope(
     "child",
-    agentWith(childModel, [slowTool], memorySession(), tree.dispatch(failFastParallel)),
+    agentWith(childModel, [slowTool], memorySession(), tree.dispatch(parallel)),
   );
   const delegate = tool(
     {
@@ -744,7 +703,7 @@ test("aborting root AbortController unwinds parked nested ask() without leaks", 
   );
   const parent = tree.scope(
     "parent",
-    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(failFastParallel)),
+    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(parallel)),
   );
 
   const ac = new AbortController();
@@ -1019,7 +978,7 @@ test("duplicate call_0 toolCallIds across nested levels get distinct spanIds wit
   const spawnChild = () =>
     tree.scope(
       "child",
-      agentWith(childModel, [leafTool], memorySession(), tree.dispatch(failFastParallel)),
+      agentWith(childModel, [leafTool], memorySession(), tree.dispatch(parallel)),
     );
   const delegate = tool(
     { name: "delegate", description: "Delegate.", schema: { type: "object", properties: {} } },
@@ -1034,7 +993,7 @@ test("duplicate call_0 toolCallIds across nested levels get distinct spanIds wit
   );
   const parent = tree.scope(
     "parent",
-    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(failFastParallel)),
+    agentWith(parentModel, [delegate], memorySession(), tree.dispatch(parallel)),
   );
 
   assert.equal(await text(parent({ messages: [user(textPart("start"))] })), "done:leaf-ok");
@@ -1045,7 +1004,7 @@ test("duplicate call_0 toolCallIds across nested levels get distinct spanIds wit
   assert.equal(tree.depth(leafNode.id), 3); // parent -> delegate -> child -> leaf
 });
 
-test("failFastParallel aborts sibling branches when one branch hits global BudgetExceededError", async () => {
+test("fail-fast parallel aborts sibling branches when one branch hits global BudgetExceededError", async () => {
   const tree = createSpanTree<Record<string, never>>();
   const budget: GlobalBudget = {
     calls: 0,
@@ -1090,7 +1049,7 @@ test("failFastParallel aborts sibling branches when one branch hits global Budge
       withTools(
         loopWith(
           workerModel,
-          failFastParallel(tree.answer(answerFatalAware([slowTool]))),
+          parallel(tree.answer(answerFatalAware([slowTool]))),
           memorySession(),
         ),
         [slowTool],
@@ -1120,7 +1079,7 @@ test("failFastParallel aborts sibling branches when one branch hits global Budge
     withTools(
       loopWith(
         leadModel,
-        failFastParallel(tree.answer(answerFatalAware([delegate]))),
+        parallel(tree.answer(answerFatalAware([delegate]))),
         memorySession(),
       ),
       [delegate],

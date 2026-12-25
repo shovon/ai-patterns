@@ -18,13 +18,12 @@ import {
 } from "@opentelemetry/api";
 import {
   agentWith,
-  attachTurn,
+  memorySession,
   parallel,
   sequential,
   tool,
   type Answer,
   type Execute,
-  type Session,
 } from "@ai-patterns/agent-loop";
 import {
   isEnd,
@@ -260,19 +259,6 @@ export const withOtelTools =
       ),
     );
 // #endregion with-otel-tools
-
-const memorySession = (): Session => {
-  let live: readonly AnyMessage[] = [];
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
 
 // #region wiring
 const runTracedHierarchy = async (

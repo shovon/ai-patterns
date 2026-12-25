@@ -18,37 +18,95 @@ export type Answer = (
   signal?: AbortSignal,
 ) => Promise<ToolResult | null> | ToolResult | null;
 
+/**
+ * Executes a batch of tool calls and yields each completed `ToolResult`.
+ *
+ * Higher-order `(answer: Answer) => Execute` wrappers are contravariant
+ * (syntactic outer wrappers run *after* syntactic inner wrappers). Keep
+ * `Execute` decorators to at most one wrapper; publish tool progress and
+ * approval states out-of-band via keyed `call.id` handles or use an imperative
+ * turn loop when multiple ordered steps are needed.
+ */
+export type Execute = (
+  calls: readonly ToolCall[],
+  signal?: AbortSignal,
+) => AsyncIterable<ToolResult>;
+
 /** Minimum request shape required by `loop()` and `loopWith()`. */
 export type LoopRequest = {
   messages: readonly AnyMessage[];
   signal?: AbortSignal;
 };
 
+/**
+ * Runs all calls concurrently and yields results in call order once the batch
+ * settles. On the first thrown error, aborts all sibling calls via a per-batch
+ * `AbortController` and awaits their teardown (`Promise.allSettled`) before
+ * rethrowing.
+ */
+export const parallel =
+  (answer: Answer): Execute =>
+  async function* (calls, signal) {
+    if (calls.length === 0) return;
+    if (calls.length === 1) {
+      const res = await answer(calls[0]!, signal);
+      if (res !== null) yield res;
+      return;
+    }
+
+    const batchAc = new AbortController();
+    const combined = signal
+      ? AbortSignal.any([signal, batchAc.signal])
+      : batchAc.signal;
+    const promises = calls.map((call) =>
+      Promise.resolve().then(() => answer(call, combined)),
+    );
+
+    try {
+      const answered = await Promise.all(promises);
+      for (const res of answered) {
+        if (res !== null) yield res;
+      }
+    } catch (err) {
+      batchAc.abort(err);
+      await Promise.allSettled(promises);
+      throw err;
+    }
+  };
+
+/** Runs calls one at a time, yielding each `ToolResult` as soon as it finishes. */
+export const sequential =
+  (answer: Answer): Execute =>
+  async function* (calls, signal) {
+    for (const call of calls) {
+      const res = await answer(call, signal);
+      if (res !== null) yield res;
+    }
+  };
+
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
 
 /** Invokes `model` repeatedly until no pending tool calls owned by `answer` remain. */
-export const loop =
-  <R extends LoopRequest, C extends Part>(
-    model: (request: R) => AsyncIterable<C>,
-    answer: Answer,
-  ): ((request: R) => AsyncIterable<C | ToolResult>) =>
-  async function* (request) {
+export const loop = <R extends LoopRequest, C extends Part>(
+  model: (request: R) => AsyncIterable<C>,
+  answer: Answer,
+  dispatch: (answer: Answer) => Execute = parallel,
+): ((request: R) => AsyncIterable<C | ToolResult>) => {
+  const execute = dispatch(answer);
+  return async function* (request) {
     const { signal } = request;
     let messages = request.messages;
     let calls = pendingToolCalls(messages);
     for (;;) {
-      // Answer what is waiting, all at once.
-      const answered = await Promise.all(
-        calls.map((call) => answer(call, signal)),
-      );
-      const results = answered.filter((result) => result !== null);
-      for (const result of results) {
-        yield result;
-        messages = append(messages, result);
+      if (calls.length > 0) {
+        for await (const result of execute(calls, signal)) {
+          yield result;
+          messages = append(messages, result);
+        }
+        // A call with no answer here is the caller's to answer.
+        if (pendingToolCalls(messages).length > 0) return;
       }
-      // A call with no answer here is the caller's to answer.
-      if (results.length < calls.length) return;
 
       // Ask the model, and again for as long as its turn is paused.
       do {
@@ -62,4 +120,5 @@ export const loop =
       if (calls.length === 0) return;
     }
   };
+};
 // #endregion loop

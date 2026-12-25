@@ -23,7 +23,7 @@ import {
 import {
   agentWith,
   answerWith,
-  attachTurn,
+  memorySession,
   parallel,
   sequential,
   tool,
@@ -32,19 +32,6 @@ import {
   type Session,
 } from "@ai-patterns/agent-loop";
 import { calls, standIn, toldSince } from "../patterns/stand-ins.ts";
-
-const memorySession = (): Session => {
-  let live: readonly AnyMessage[] = [];
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
-};
 
 // Reusable minimal combinators used across the composition-root examples below.
 const retryEmpty =

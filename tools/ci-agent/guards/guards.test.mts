@@ -25,12 +25,11 @@ import {
 } from "@ai-patterns/conversation";
 import {
   agentWith,
-  attachTurn,
+  memorySession,
   sequential,
   tool,
   type Answer,
   type Execute,
-  type Session,
 } from "@ai-patterns/agent-loop";
 import {
   DeadlineExceededError,
@@ -73,19 +72,6 @@ const collectExecute = async (
   const out: ToolResult[] = [];
   for await (const r of exec(calls)) out.push(r);
   return out;
-};
-
-const memorySession = (initial: readonly AnyMessage[] = []): Session => {
-  let live: readonly AnyMessage[] = initial;
-  return {
-    messages: () => live,
-    set: (next) => {
-      live = next;
-    },
-    commitTurn: (reply, results) => {
-      live = attachTurn(live, reply, results);
-    },
-  };
 };
 
 const pipe = <T,>(initial: T, ...fns: ReadonlyArray<(v: T) => T>): T =>
