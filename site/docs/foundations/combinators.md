@@ -1,6 +1,6 @@
 # Combinators
 
-A combinator is a function that combines one or more values of type `T` into a new value of the same type `T`. In `ai-patterns`, `T` is `Provider`: combining two providers produces another `Provider`, which can be passed anywhere a base model is expected—without workflow graphs, YAML DSLs, or orchestration classes.
+A combinator is a function that combines one or more values of type `T` into a new value of the same type `T`. In `ai-patterns`, `T` is `Provider`: combining two providers produces another `Provider`, which can be passed anywhere a base model is expected—without requiring a separate workflow runner class or framework-owned DSL.
 
 ## Orchestration Classes vs. Combinators
 
@@ -17,6 +17,8 @@ const workflow = new WorkflowRunner({
 That introduces a second interface (`WorkflowRunner`) that cannot be dropped into an existing `agentLoop()`, wrapped with `traced()`, or tested with `text()` without adapters.
 
 Combinators stay **closed under composition**: every operator accepts `Provider` functions and returns a `Provider`.
+
+This critique targets **separate, non-`Provider` runtime interfaces**, not declarative workflows as a concept. For ordinary code-time orchestration, write plain TypeScript combinators instead of inventing a JSON or YAML DSL. When a workflow genuinely needs to be authored visually, stored in a database, or hot-reloaded as data (as in `demos/flow-studio`), interpret or compile that declarative graph directly into a `Provider` function (`compileGraph(doc): Provider`). Targeting `Provider` preserves full closure under composition—imperative loops, `agentLoop()`, `traced()`, `fallback()`, and `endpoint-*` all consume the compiled workflow without knowing a DSL sits behind it.
 
 ## Unary vs. N-ary Combinators in `ai-patterns`
 
