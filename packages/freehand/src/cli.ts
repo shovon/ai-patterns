@@ -1,4 +1,4 @@
-// CLI entry point for `freehand-tui`:
+// CLI entry point for `@ai-patterns/freehand`:
 // - `freehand acp` / `--acp` starts the ACP v1 stdio server (`src/acp.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) composes `agentWith()` directly as a canonical `Provider`
@@ -103,6 +103,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 }
 
 const USAGE = `Usage: freehand [acp | options] [prompt]
+       npx @ai-patterns/freehand [acp | options] [prompt]
 
 Modes:
   acp, --acp                 Run as an ACP (Agent Client Protocol) v1 server over stdio
@@ -115,20 +116,31 @@ Options:
       --yolo                 Auto-approve all bash commands without prompting
       --models-file <path>   Override models.json path (default: ~/.config/freehand/models.json)
   -h, --help                 Show this help message
+
+Built on @ai-patterns/* — build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/
 `;
 
-const loadDotEnvIfPresent = () => {
-  const candidates = [
-    resolve(process.cwd(), ".env"),
-    resolve(import.meta.dirname, "../../../.env"),
-  ];
-  for (const file of candidates) {
-    if (!existsSync(file)) continue;
-    try {
-      process.loadEnvFile(file);
-    } catch {
-      // ignore malformed .env
-    }
+export const assertSupportedPlatform = (
+  platform: NodeJS.Platform = process.platform,
+  stderr: Pick<NodeJS.WriteStream, "write"> = process.stderr,
+): boolean => {
+  if (platform === "win32") {
+    stderr.write(
+      "Error: @ai-patterns/freehand requires a POSIX shell (bash) and is not supported on native Windows.\n" +
+        "Run it inside WSL (Windows Subsystem for Linux) instead.\n",
+    );
+    return false;
+  }
+  return true;
+};
+
+export const loadDotEnvIfPresent = (cwd = process.cwd()) => {
+  const file = resolve(cwd, ".env");
+  if (!existsSync(file)) return;
+  try {
+    process.loadEnvFile(file);
+  } catch {
+    // ignore malformed .env
   }
 };
 
@@ -311,9 +323,11 @@ export async function runPrint(
   }
 }
 
-if (import.meta.main) {
+export async function main(
+  argv: readonly string[] = process.argv.slice(2),
+): Promise<void> {
   loadDotEnvIfPresent();
-  const args = parseCliArgs(process.argv.slice(2));
+  const args = parseCliArgs(argv);
   if (args.help) {
     process.stdout.write(USAGE);
     process.exit(0);

@@ -28,3 +28,8 @@ for name in $names; do
   node --input-type=module --eval "await import('$name');"
   echo "Installs and imports: $name"
 done
+
+if [ -x "./node_modules/.bin/freehand" ]; then
+  ./node_modules/.bin/freehand --help > /dev/null
+  echo "Installs and runs CLI: freehand --help"
+fi

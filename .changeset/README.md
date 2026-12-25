@@ -2,7 +2,7 @@
 
 A changeset is a small file in this folder. It says which published packages a change affects, how big the change is for each, and what to tell the people who use them. [Changesets](https://changesets.dev) turns the files into version numbers and changelogs.
 
-The published packages are `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, `@ai-patterns/observer`, `@ai-patterns/fallback`, `@ai-patterns/spans`, `@ai-patterns/provider-anthropic`, `@ai-patterns/provider-chat-completions`, `@ai-patterns/provider-cohere`, `@ai-patterns/provider-gemini`, `@ai-patterns/provider-openai`, `@ai-patterns/endpoint-anthropic`, `@ai-patterns/endpoint-chat-completions`, `@ai-patterns/endpoint-openai` and `@ai-patterns/endpoint-vercel-ui`. A pull request that changes none of them needs no changeset.
+The published packages are `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, `@ai-patterns/observer`, `@ai-patterns/fallback`, `@ai-patterns/spans`, `@ai-patterns/provider-anthropic`, `@ai-patterns/provider-chat-completions`, `@ai-patterns/provider-cohere`, `@ai-patterns/provider-gemini`, `@ai-patterns/provider-openai`, `@ai-patterns/endpoint-anthropic`, `@ai-patterns/endpoint-chat-completions`, `@ai-patterns/endpoint-openai`, `@ai-patterns/endpoint-vercel-ui` and `@ai-patterns/freehand`. A pull request that changes none of them needs no changeset.
 
 ## Add one
 

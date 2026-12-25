@@ -935,10 +935,14 @@ test("ACP maps multimodal prompt blocks and stop reasons (max_tokens, refusal, m
 });
 
 test("freehand acp CLI subprocess responds to initialize over stdio without blocking on piped stdin or leaking stdout", async () => {
-  const bin = resolve(import.meta.dirname, "../../freehand");
-  const child = spawn(bin, ["acp"], {
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const bin = resolve(import.meta.dirname, "../bin.ts");
+  const child = spawn(
+    process.execPath,
+    ["-C", "@ai-patterns/source", bin, "acp"],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
 
   const stderrChunks: string[] = [];
   child.stderr.on("data", (buf: Buffer) => stderrChunks.push(buf.toString("utf8")));

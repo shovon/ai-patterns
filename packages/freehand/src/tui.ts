@@ -356,7 +356,10 @@ export async function startTui(
     liveTurnContainer.clear();
     historyContainer.addChild(
       new Text(
-        `${chalk.cyan.bold("Freehand")} ${chalk.dim("·")} ${chalk.white(activeEntry.id)} ${chalk.dim("·")} ${chalk.dim(activeFile)}`,
+        `${chalk.cyan.bold("Freehand")} ${chalk.dim("·")} ${chalk.white(activeEntry.id)} ${chalk.dim("·")} ${chalk.dim(activeFile)}\n` +
+          chalk.dim(
+            "Built on @ai-patterns/* · build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/",
+          ),
         1,
         0,
       ),
@@ -721,6 +724,9 @@ export async function startTui(
             "  Shift+Tab                          Cycle model effort variant",
             "  Ctrl+O                             Expand/collapse last tool or thinking block",
             "  Ctrl+C (twice when idle)           Exit",
+            chalk.dim(
+              "Built on @ai-patterns/* · build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/",
+            ),
           ].join("\n"),
         );
         return true;
@@ -833,7 +839,7 @@ export async function startTui(
       // ignore
     }
     const msg = err instanceof Error ? err.stack ?? err.message : String(err);
-    process.stderr.write(`\n[freehand-tui] fatal error:\n${msg}\n`);
+    process.stderr.write(`\n[@ai-patterns/freehand] fatal error:\n${msg}\n`);
     process.exit(1);
   };
   let exitSignal: NodeJS.Signals | undefined;
