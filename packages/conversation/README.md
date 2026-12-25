@@ -40,3 +40,13 @@ const answer = await text(
 - [Files, Sources & Usage](https://shovon.github.io/ai-patterns/guide/files-sources-usage)
 - [Settings & History Cleanup (`cleaned`)](https://shovon.github.io/ai-patterns/guide/settings-and-history)
 - [Writing a Custom Provider](https://shovon.github.io/ai-patterns/guide/custom-provider)
+
+## For Coding Agents
+
+Add this line to your project's `AGENTS.md` or `CLAUDE.md` so coding agents read the installed version's rules before writing code:
+
+```md
+When using @ai-patterns/*, read node_modules/@ai-patterns/conversation/AGENTS.md first.
+```
+
+Or install the skill (`npx skills add shovon/ai-patterns`) or point your agent at [shovon.github.io/ai-patterns/llms.txt](https://shovon.github.io/ai-patterns/llms.txt).

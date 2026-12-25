@@ -269,20 +269,21 @@ const checker = (schema: unknown): Check => {
         ? keywords[keyword]
         : undefined;
       if (!make)
-        throw schemaError(`the keyword "${keyword}" is not one this enforces`);
+        throw schemaError(
+          `the keyword "${keyword}" is not one this enforces. Enforced keywords: ${Object.keys(keywords).join(", ")}. Validate extra constraints inside your tool runner or after parse().`,
+        );
       return make(given, schema);
     });
   return (value, at) => checks.flatMap((check) => check(value, at));
 };
 
 /**
- * Whether an error says that a schema cannot be enforced as it is written: it
- * is malformed, or uses a keyword outside the subset. That is a mistake in the
- * code that wrote the schema, never in what a model sent, so it is not for the
- * model to read.
+ * Returns `true` when `error` is a `SchemaError` (a malformed schema or an
+ * unsupported JSON Schema assertion keyword).
  *
- * It goes by the error's name, "SchemaError". Anything by that name will do,
- * so it does not matter which copy of this library threw it.
+ * Always rethrow when `isSchemaError(error)` is `true` inside custom tool
+ * runners or `Answer` callbacks—it indicates a bug in the tool/shape schema,
+ * not bad model output, and should not be sent back as a `toolFailure()`.
  */
 export const isSchemaError = (error: unknown): boolean =>
   typeof error === "object" &&
@@ -291,18 +292,27 @@ export const isSchemaError = (error: unknown): boolean =>
   error.name === "SchemaError";
 
 /**
- * A value, checked against a schema and typed by it. Throws unless the value
- * fits the schema as it was given, naming everything wrong with it. Given back
- * to the model, that lets it correct what it sent.
+ * Validates `value` against JSON Schema `schema` and returns it typed as
+ * `Infer<S>`. Throws an `Error` listing all validation failures when `value`
+ * does not match, or a `SchemaError` (`isSchemaError(error) === true`) if
+ * `schema` itself uses an unsupported keyword.
  *
- * It reads the input of a tool call, `parse(schema, call.input)`, and an
- * answer that was asked for as a `shape`, `parse(schema, JSON.parse(answer))`.
- * It is exact: a `null` where the schema does not accept one is wrong, so a
- * value that may be missing is best written as required and either itself or
- * null.
+ * Enforced keywords: `type`, `properties`, `required`, `additionalProperties`,
+ * `items`, `enum`, `const`, `anyOf`, `minLength`, `maxLength`, `minimum`,
+ * `maximum`, `minItems`, `maxItems`. Annotation keywords (`description`,
+ * `title`, `default`, `examples`, `$schema`, `$comment`) are ignored.
+ * Validate other constraints (such as regex `pattern` or `format`) inside your
+ * tool runner or after `parse()`.
  *
- * Throws a schema error, whatever the value, if the schema uses a keyword that
- * would not be enforced.
+ * @example
+ * ```ts
+ * const schema = {
+ *   type: "object",
+ *   properties: { city: { type: "string" } },
+ *   required: ["city"],
+ * } as const;
+ * const input = parse(schema, call.input); // { city: string }
+ * ```
  */
 export const parse = <const S extends object>(
   schema: S,

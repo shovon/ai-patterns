@@ -31,3 +31,13 @@ const answer = await text(
 - [API reference, event shapes, limits, and invariants](https://shovon.github.io/ai-patterns/packages/observer)
 - [Tracing providers pattern](https://shovon.github.io/ai-patterns/patterns/tracing)
 - [Observing sub-agents pattern](https://shovon.github.io/ai-patterns/patterns/observing-sub-agents)
+
+## For Coding Agents
+
+Add these lines to your project's `AGENTS.md` or `CLAUDE.md` so coding agents read the installed version's rules before writing code:
+
+```md
+When using @ai-patterns/*, read node_modules/@ai-patterns/conversation/AGENTS.md and node_modules/@ai-patterns/observer/AGENTS.md first.
+```
+
+Or install the skill (`npx skills add shovon/ai-patterns`) or point your agent at [shovon.github.io/ai-patterns/llms.txt](https://shovon.github.io/ai-patterns/llms.txt).

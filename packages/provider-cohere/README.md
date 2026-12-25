@@ -30,3 +30,13 @@ const answer = await text(
 ## Documentation
 
 - [Overview & Capabilities (Settings, Documents & Citations, Tools, Reasoning, Vision, History Cleanup)](https://shovon.github.io/ai-patterns/providers/cohere/)
+
+## For Coding Agents
+
+Add these lines to your project's `AGENTS.md` or `CLAUDE.md` so coding agents read the installed version's rules before writing code:
+
+```md
+When using @ai-patterns/*, read node_modules/@ai-patterns/conversation/AGENTS.md and node_modules/@ai-patterns/provider-cohere/AGENTS.md first.
+```
+
+Or install the skill (`npx skills add shovon/ai-patterns`) or point your agent at [shovon.github.io/ai-patterns/llms.txt](https://shovon.github.io/ai-patterns/llms.txt).

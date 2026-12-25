@@ -120,6 +120,17 @@ npm run build    # production build + dead-link check
   - [`demos/flow-studio`](demos/flow-studio) — Visual drag-and-drop web app for wiring multi-vendor LLMs, tools, fallbacks, tracers, and nested agent loops and exposing the composed `Provider` live via `@ai-patterns/endpoint-anthropic` (`/v1/messages`).
   - [`demos/deep-research`](demos/deep-research) — Vendor-agnostic Deep Research `Provider` (CLI and React/Vite Studio) combining depth routing (`request.shape`), multi-vendor model tiering (`cleaned()`), live `@ai-patterns/spans` Rose Trees, interactive `AskChannel` plan approval, fallback search, and verified `SourcePart` citations.
 
+## Using With Coding Agents
+
+Coding agents (Claude Code, Codex, Antigravity, Cursor) have zero pre-training on `@ai-patterns/*` and default to options-bag SDK habits. Point your agent at the version-locked guide using whichever door fits your setup:
+
+- **Agent Skill (install once):** `npx skills add shovon/ai-patterns` (from [`skills/ai-patterns/`](skills/ai-patterns/SKILL.md)).
+- **Installed npm package (offline, version-locked):** Every `@ai-patterns/*` package ships an `AGENTS.md` file inside its npm tarball. Add one line to your project's `AGENTS.md` or `CLAUDE.md`:
+  ```md
+  When using @ai-patterns/*, read node_modules/@ai-patterns/conversation/AGENTS.md first.
+  ```
+- **Web mirrors (`llms.txt` & `.md` twins):** Point any web-capable agent at [`https://shovon.github.io/ai-patterns/llms.txt`](https://shovon.github.io/ai-patterns/llms.txt) (or `/llms-full.txt`, or append `.md` to any docs page URL).
+
 ## Author & Inquiries
 
 Maintained by Sal Rahman ([salrahman.com](https://salrahman.com/)). Available for AI agent-runtime architecture reviews, custom multi-provider harness sprints, and aligned staff/principal systems engineering roles.

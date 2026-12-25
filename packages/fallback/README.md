@@ -27,3 +27,13 @@ const answer = await text(
 
 - [API reference, multi-vendor fallbacks, and invariants](https://shovon.github.io/ai-patterns/packages/fallback)
 - [Fallbacks & multi-vendor routing pattern](https://shovon.github.io/ai-patterns/patterns/fallbacks)
+
+## For Coding Agents
+
+Add these lines to your project's `AGENTS.md` or `CLAUDE.md` so coding agents read the installed version's rules before writing code:
+
+```md
+When using @ai-patterns/*, read node_modules/@ai-patterns/conversation/AGENTS.md and node_modules/@ai-patterns/fallback/AGENTS.md first.
+```
+
+Or install the skill (`npx skills add shovon/ai-patterns`) or point your agent at [shovon.github.io/ai-patterns/llms.txt](https://shovon.github.io/ai-patterns/llms.txt).

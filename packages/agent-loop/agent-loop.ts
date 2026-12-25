@@ -95,6 +95,25 @@ export type AnyTool =
  * Pairs a `ToolSpec` and its runner into one value. The runner's `input` is
  * inferred from `spec.schema` without needing `as const`, and `context` is
  * always an object inside `run` (defaulting to `{}` on direct calls).
+ *
+ * Pass dependencies and out-of-band progress sinks via closures keyed by
+ * `context.call?.id`—never write directly to `process.stdout` inside `run`.
+ *
+ * @example
+ * ```ts
+ * const lookup = tool(
+ *   {
+ *     name: "lookup",
+ *     description: "Look up a capital city.",
+ *     schema: {
+ *       type: "object",
+ *       properties: { country: { type: "string" } },
+ *       required: ["country"],
+ *     },
+ *   },
+ *   async ({ country }) => [textPart(capitals[country] ?? "unknown")],
+ * );
+ * ```
  */
 export const tool = <const S extends ToolSpec>(
   spec: S,
@@ -204,6 +223,21 @@ const repeated = (specs: readonly ToolSpec[]) =>
  * Every tool must have a unique name: duplicate names in `tools` throw
  * synchronously at creation, and a collision with `request.tools` throws on
  * the first stream read before `model` is invoked.
+ *
+ * Keep reusable agent definitions open: export `{ system, tools }` data or
+ * return the `Provider` directly rather than hiding `agentLoop()` behind a
+ * closed options-bag factory.
+ *
+ * @example
+ * ```ts
+ * const researcher = agentLoop(model, [lookupTool]);
+ * const answer = await text(
+ *   researcher({
+ *     system: [textPart("You are a researcher.")],
+ *     messages: [user(textPart("Capital of Peru?"))],
+ *   }),
+ * );
+ * ```
  */
 export const agentLoop = <
   R extends AgentLoopRequest,
@@ -241,6 +275,15 @@ export const agentLoop = <
  * Mirrors `agentLoop()`'s tool-name uniqueness checks and `request.tools`
  * merging, while delegating history management to `session` and tool-batch
  * execution to `dispatch`.
+ *
+ * Keep `dispatch` decorators to at most one wrapper—higher-order `Execute`
+ * wrappers are contravariant (outer runs *after* inner). For reusable library
+ * agents, avoid hiding `agentWith()` behind a closed options-bag factory.
+ *
+ * @example
+ * ```ts
+ * const agent = agentWith(resilient(model), [bashTool], session, sequential);
+ * ```
  */
 export const agentWith = <
   R extends AgentLoopRequest,

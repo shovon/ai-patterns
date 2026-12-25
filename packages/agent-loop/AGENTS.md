@@ -1,0 +1,51 @@
+# Using `@ai-patterns/agent-loop`
+
+You are writing application or agent code with `@ai-patterns/agent-loop` (not modifying this library). **Read `node_modules/@ai-patterns/conversation/AGENTS.md` first** for core `Provider`, `append()`, schema, and harness invariants.
+
+## Key Exports
+
+- **Tools:** `tool(spec, run)`, `resultTool(spec, answer)`, `ToolContext`, `ToolOutcome`, `AnyTool`.
+- **Dispatch & composition:** `answerWith(tools)`, `firstAnswer(...answers)`, `parallel`, `sequential`, `Execute`, `Answer`.
+- **Loops:** `loop(model, answer)`, `agentLoop(model, tools)`, `loopWith(model, execute, session)`, `agentWith(model, tools, session, dispatch?)`.
+- **Session history:** `Session`, `attachTurn(base, reply, results)`.
+
+## Canonical Patterns
+
+```ts
+import { text, textPart, user, type AnyMessage } from "@ai-patterns/conversation";
+import { agentWith, attachTurn, sequential, tool, type Session } from "@ai-patterns/agent-loop";
+
+const lookup = tool(
+  {
+    name: "lookup",
+    description: "Look up a capital city.",
+    schema: {
+      type: "object",
+      properties: { country: { type: "string" } },
+      required: ["country"],
+    },
+  },
+  async ({ country }) => [textPart(country === "Peru" ? "Lima" : "unknown")],
+);
+
+let history: AnyMessage[] = [];
+const session: Session = {
+  messages: () => history,
+  set: (next) => { history = [...next]; },
+  commitTurn: (reply, results) => {
+    history = attachTurn(history, reply, results);
+  },
+};
+
+const agent = agentWith(model, [lookup], session, sequential);
+const answer = await text(agent({ messages: [user(textPart("Capital of Peru?"))] }));
+```
+
+## Package-Specific Guardrails
+
+- **Do not stack `Execute` decorators:** Higher-order `(answer: Answer) => Execute` wrappers are contravariant—syntactic outer runs *after* syntactic inner (`withLifecycle(withApproval(sequential))` runs `withApproval` first). Keep `Execute` decorators to at most one wrapper, or use keyed `context.call?.id` handles / an imperative turn loop.
+- **Always use `attachTurn()` inside `Session.commitTurn`:** It handles both fresh turns and resumed partial `ToolMessage`s without duplicating messages.
+- **No concurrent runs on one `Session`:** `loopWith()` / `agentWith()` throws immediately if two active runs share a `Session`. Use one `Session` per concurrent run or a single-flight registry.
+- **Use `resultTool()` when a tool needs to pause for approval or return outbound `settings`:** Returning `null` leaves the call pending and stops the loop cleanly for caller-driven resume.
+- **Duplicate tool names throw:** Keep names unique across `tools` and `request.tools` (sub-agents invoked inside a `tool()` runner have isolated namespaces and may reuse names).
+- **Never write to `process.stdout` inside `run()`:** Inject an out-of-band sink or keyed `context.call?.id` handle via closure.
