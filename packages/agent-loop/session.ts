@@ -18,7 +18,15 @@ import type { Answer, LoopRequest } from "./loop.ts";
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
 
-/** Executes a batch of tool calls and yields each completed `ToolResult`. */
+/**
+ * Executes a batch of tool calls and yields each completed `ToolResult`.
+ *
+ * Higher-order `(answer: Answer) => Execute` wrappers are contravariant
+ * (syntactic outer wrappers run *after* syntactic inner wrappers). Keep
+ * `Execute` decorators to at most one wrapper; publish tool progress and
+ * approval states out-of-band via keyed `call.id` handles or use an imperative
+ * turn loop when multiple ordered steps are needed.
+ */
 export type Execute = (
   calls: readonly ToolCall[],
   signal?: AbortSignal,
@@ -48,7 +56,21 @@ export type Session = {
   ) => void | Promise<void>;
 };
 
-/** Folds `(reply, results)` onto `base`, handling both fresh and resumed partial turns. */
+/**
+ * Folds `(reply, results)` onto `base`, handling both fresh tool turns and
+ * resumed partial turns (merging `results` into any trailing `ToolMessage`).
+ *
+ * @example
+ * ```ts
+ * const session: Session = {
+ *   messages: () => history,
+ *   set: (next) => { history = [...next]; },
+ *   commitTurn: (reply, results) => {
+ *     history = attachTurn(history, reply, results);
+ *   },
+ * };
+ * ```
+ */
 export const attachTurn = (
   base: readonly AnyMessage[],
   reply: readonly AnyMessage[],

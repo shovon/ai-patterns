@@ -20,7 +20,9 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "AGENTS.md",
+    "agents"
   ],
   "publishConfig": {
     "access": "public"

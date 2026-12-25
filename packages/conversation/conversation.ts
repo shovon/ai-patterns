@@ -407,6 +407,24 @@ export type Takes<R, Out extends Part, E extends End = End> = (
   request: R,
 ) => AsyncIterable<Out | E>;
 
+/**
+ * Universal stateless model/agent boundary: accepts a `Request<In>` and
+ * streams canonical `Out | E` (`Part | End`) chunks.
+ *
+ * Model adapters, `agentLoop()`, `agentWith()`, `fallback()`, `traced()`, and
+ * test stand-ins all share this signature. Emit only canonical `Part | End`
+ * chunks from a `Provider`—route live tool stdout or UI progress out-of-band
+ * via `context.call?.id` handles or callbacks instead of yielding synthetic
+ * chunks onto the stream.
+ *
+ * @example
+ * ```ts
+ * const echo: Provider<AnyMessage, TextPart> = async function* ({ messages }) {
+ *   yield textPart(`Received ${messages.length} message(s).`);
+ *   yield { type: "end", reason: "stop" };
+ * };
+ * ```
+ */
 export type Provider<
   In extends AnyMessage,
   Out extends Part,
@@ -613,25 +631,27 @@ export const appendWith =
     )[];
 
 /**
- * Add one chunk to a reply, or to a whole history. Pure: it returns a new
- * array, which is yours, and leaves the one it was given as it was.
- * A model part joins the turn still arriving, or starts a new one. An End
- * finishes that turn, and all it carries is kept on it. A tool result joins
- * the tool message in progress, or starts a new one.
+ * Folds a single streamed `chunk` (`Part | ToolResult | End`) onto `messages`
+ * and returns a new array without mutating the input.
  *
- * Only the last message is read. So whatever messages come before changes
- * nothing: `append([...before, ...messages], chunk)` is
- * `[...before, ...append(messages, chunk)]`, when `messages` is not empty.
+ * - Model parts join the trailing unfinished `ModelMessage` (via `join()`) or
+ *   start a new `ModelMessage`.
+ * - An `End` closes the trailing `ModelMessage` and attaches `end`, `usage`,
+ *   `id`, `model`, and `details`.
+ * - A `ToolResult` appends to an existing trailing `ToolMessage` or starts a
+ *   new `ToolMessage`.
  *
- * A tool call takes the place of the tool input directly before it, when that
- * is its own. So a stream that tells of each call's input as it is written
- * comes to the same reply as one that does not.
+ * Prefer `append()` (or `Session` + `attachTurn()`) over `collect()` + array
+ * spread when folding multi-step or resumed agent streams onto an existing
+ * history, so streamed `ToolResult`s merge into the right `ToolMessage`.
  *
- * The parts of a turn are joined as `join` says. For a kind of part of your
- * own that arrives in pieces, `appendWith` makes this fold from your rule.
- *
- * `Out` is the kind of part added. A turn that comes back may hold that kind
- * and whatever the turns among the messages held.
+ * @example
+ * ```ts
+ * let history: AnyMessage[] = [user(textPart("Hello"))];
+ * for await (const chunk of agent({ messages: history })) {
+ *   history = append(history, chunk);
+ * }
+ * ```
  */
 export const append = <
   Out extends Part = never,
@@ -682,7 +702,15 @@ export const collectWith =
     return reply as Reply<Out, Ended<E>>;
   };
 
-/** Every message a stream produced. Throws if it stops in the middle of a turn. */
+/**
+ * Consumes a stream into a standalone `Reply` array of `ModelMessage` and
+ * `ToolMessage` values. Throws if the stream ends without an `End` chunk.
+ *
+ * Do not spread `collect()` onto an existing history that may end in a partial
+ * `ToolMessage` (for example, when resuming pending tool calls)—fold chunks
+ * with `append()` (or use `Session` + `attachTurn()`) instead so `ToolResult`s
+ * merge into the existing `ToolMessage`.
+ */
 export const collect = async <S extends AsyncIterable<Part>>(
   stream: S,
 ): Promise<Reply<Exclude<Yielded<S>, ToolResult | End>, Ended<Yielded<S>>>> =>
@@ -693,7 +721,19 @@ export const collect = async <S extends AsyncIterable<Part>>(
 const isPaused = (message: AnyMessage | undefined) =>
   message?.from === "model" && message.end === "pause";
 
-/** The text of the final answer. Throws unless the last message is a finished model turn with no pending tool calls. */
+/**
+ * Consumes a stream and returns the concatenated text of the final completed
+ * model answer. Works with any `Provider` (bare model, `agentLoop()`,
+ * `agentWith()`, `fallback()`, `traced()`).
+ *
+ * Throws if the reply ends on tool results, stops with a reason other than
+ * `"stop"`, or still has unanswered `pendingToolCalls()`.
+ *
+ * @example
+ * ```ts
+ * const answer = await text(agent({ messages: [user(textPart("2 + 2?"))] }));
+ * ```
+ */
 export const text = async (stream: AsyncIterable<Part>): Promise<string> => {
   const reply = await collect(stream);
   const last = reply.at(-1);
@@ -1080,17 +1120,20 @@ export type Runs<
     };
 
 /**
- * The tool calls a history is waiting on: those of a finished model turn that
- * have no result yet. The turn is the last message, or the last but for the
- * tool message directly after it, which is where a provider looks for a call's
- * result. A history that ends any other way is waiting on nothing.
+ * Returns the unanswered `ToolCall`s from a finished (`end === "stop"`)
+ * trailing model turn, checking any immediately following `ToolMessage` for
+ * already-supplied results. Returns `[]` for any other history ending.
  *
- * So it may be asked again when only some of the calls are answered, and it
- * gives the rest: the ones `answerToolCalls` would give a result of its own
- * to, were you to ask it. No provider answers a call for you.
- * Their results belong in the tool message that is already there, beside the
- * others, or in a new one when there is none yet. That is where `append` puts
- * a result, so `results.reduce(append, messages)` is the history with them in.
+ * Use with `append()` (or `attachTurn()`) to implement stop-and-resume or
+ * partial tool approval without duplicating messages.
+ *
+ * @example
+ * ```ts
+ * const calls = pendingToolCalls(history);
+ * for (const call of calls) {
+ *   history = append(history, toolResult(call, [textPart("ok")]));
+ * }
+ * ```
  */
 export const pendingToolCalls = (
   messages: readonly AnyMessage[],
