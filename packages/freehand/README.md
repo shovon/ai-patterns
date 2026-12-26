@@ -72,7 +72,7 @@ npx @ai-patterns/freehand --mode rpc --continue --auto-approve
 
 Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation` and `@ai-patterns/agent-loop`—treat this package as a reference shell you can study or replace with your own harness:
 
-- `src/runner.ts` — Harness-agnostic `Runner` interface (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) and concrete `createFreehandRunner(): Runner` implementation built on `agentWith()`'s native `pendingToolCalls` stop-and-resume with zero `catalog`/`store`/UI imports.
+- `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from the concrete `createFreehandRunner()` implementation built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
 - `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
 - `src/decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`) and typed `HarnessNotice` / `NoticeSink` telemetry types.
 - `src/session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, `commit()` outcomes, and HTTP 400 rollback helpers.

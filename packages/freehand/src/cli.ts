@@ -29,13 +29,6 @@ import {
 } from "./store.ts";
 
 export type {
-  Runner,
-  RunnerEvent,
-  RunnerModel,
-  RunnerSnapshot,
-} from "./runner.ts";
-
-export type {
   RpcCommand,
   RpcEvent,
   RpcModelData,
