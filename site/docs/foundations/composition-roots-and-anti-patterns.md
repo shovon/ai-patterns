@@ -115,7 +115,7 @@ Notice why this works cleanly with scoped call handles: `createThread` emits can
 
 ### Multi-Session Single-Flight Registry
 
-Multi-session servers and desktop apps—such as an Electron IPC main process (`demos/desktop-app/src/main/features/threads/threads.ts`), an ACP `stdio` server (`packages/freehand/src/acp.ts`), WebSockets, or a single-server resumable HTTP `/stop` route ([Vercel AI SDK Endpoint](/endpoints/vercel-ui/#single-server-runner-with-explicit-stop))—have a different concurrency shape than a single-session TUI prompt queue. They run independent sessions concurrently in one process, reject overlapping runs on the same session ID, and must abort and await cleanup before closing or deleting a session:
+Multi-session servers and desktop apps—such as an Electron IPC main process (`demos/desktop-app/src/main/features/threads/threads.ts`), an ACP `stdio` server, WebSockets, or a single-server resumable HTTP `/stop` route ([Vercel AI SDK Endpoint](/endpoints/vercel-ui/#single-server-runner-with-explicit-stop))—have a different concurrency shape than a single-session TUI prompt queue or single-session JSONL RPC process (`packages/freehand/src/rpc.ts`). They run independent sessions concurrently in one process, reject overlapping runs on the same session ID, and must abort and await cleanup before closing or deleting a session:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#single-flight-registry
 
@@ -125,7 +125,8 @@ Match the concurrency structure to the transport rather than forcing every front
 |---|---|---|---|
 | **Interactive TUI (`tui.ts`)** | 1 active pane | FIFO prompt queue | Drain queued prompts and restore cancelled text into the editor on `Esc`. |
 | **Desktop / Electron IPC (`threads.ts`)** | N threads over IPC | Reject (`Error`) | Lock branch navigation (`goTo`) while streaming; abort and await `done` before SQLite `remove`. |
-| **ACP Server (`acp.ts`)** | N sessions over 1 stdio pipe | Reject (`RequestError.invalidParams`) | Link external RPC `reqSignal`; serialize async `session/update` writes so `tool_call` precedes `requestPermission`. |
+| **Single-Session JSONL RPC (`rpc.ts`)** | 1 session per process | Reject (`ok: false`) | Return immediate ACK before `run_start`; clear active slot before emitting `run_end`; abort and await `bash` PGID cleanup on `stdin` EOF or signal. |
+| **Multi-Session ACP Server** | N sessions over 1 stdio pipe | Reject (`RequestError.invalidParams`) | Link external RPC `reqSignal`; serialize async `session/update` writes so `tool_call` precedes `requestPermission`. |
 | **Single-Server HTTP `/stop`** | N runs in memory | New `runId` per `POST` | Decouple background `AbortController` from `req.signal`; abort and await `finished` only on `POST /:runId/stop`. |
 
 Keep `createRunRegistry()` as a ~25-line inline idiom in your server or desktop module rather than extracting a general-purpose library package: each transport immediately customizes overlap error types (such as JSON-RPC `-32602`), external `AbortSignal` linking, lock scope (such as locking `goTo`), and abort persistence rules.

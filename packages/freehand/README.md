@@ -1,6 +1,6 @@
 # @ai-patterns/freehand
 
-Interactive terminal UI, headless print CLI (`-p`), and ACP v1 stdio server wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, stop-and-resume approval gating, and pluggable `models.json` catalog) on [`@ai-patterns/*`](https://shovon.github.io/ai-patterns/) and `@earendil-works/pi-tui`.
+Interactive terminal UI, headless print CLI (`-p`), and bidirectional JSONL RPC stdio server (`--mode rpc`) wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, stop-and-resume approval gating, and pluggable `models.json` catalog) on [`@ai-patterns/*`](https://shovon.github.io/ai-patterns/) and `@earendil-works/pi-tui`.
 
 **Walkthrough & build-your-own guide:** [shovon.github.io/ai-patterns/patterns/freehand/](https://shovon.github.io/ai-patterns/patterns/freehand/)
 
@@ -28,31 +28,20 @@ npx @ai-patterns/freehand -p --model openai "summarize git status"
 git diff | npx @ai-patterns/freehand -p --model gemini "review this diff"
 ```
 
-## ACP Server Mode (`freehand acp`)
+## JSONL RPC Mode (`freehand --mode rpc`)
 
-Run Freehand as an **Agent Client Protocol (ACP) v1** server over `stdio` for ACP-compatible editors (Zed, JetBrains IDEs, Neovim):
+Run Freehand as a single-session, bidirectional **LF-delimited JSONL RPC** server over `stdin`/`stdout` (diagnostics go to `stderr`):
 
 ```sh
-npx @ai-patterns/freehand acp
-npx @ai-patterns/freehand acp --model openai/gpt-6-astra:high
-npx @ai-patterns/freehand --acp --yolo
+npx @ai-patterns/freehand --mode rpc
+npx @ai-patterns/freehand --mode rpc --model openai/gpt-6-astra:high
+npx @ai-patterns/freehand --mode rpc --continue --yolo
 ```
 
-Example Zed `settings.json` entry:
-
-```json
-{
-  "agent_servers": {
-    "Freehand": {
-      "type": "custom",
-      "command": "npx",
-      "args": ["-y", "@ai-patterns/freehand", "acp"]
-    }
-  }
-}
-```
-
-Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/load` (history replay), `session/close`, `session/prompt` (text, image, embedded resource, and resource link blocks), `session/cancel`, `session/request_permission` (`allow_once`, `allow_session`, `deny`), `session/set_mode`, `session/set_config_option` (`model`, `thought_level`, `mode`), and streaming `session/update` notifications (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`, `usage_update`). Sessions share the same XDG store (`~/.local/share/freehand/sessions/<cwd-slug>/`) and `~/.config/freehand/models.json` overlay as the TUI.
+- **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029`). Commands accept an optional string `id` echoed on the corresponding `{ "type": "response", "id"?, "command", "ok", "data"? | "error"? }` record.
+- **Commands (`stdin`):** `prompt` (`input: string | (TextPart | FilePart)[]`), `resume` (`callId`, `reply`: `allow` | `allow_session` | `deny`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (process-scoped; does not overwrite `settings.json`), `set_yolo`, `new_session`, `load_session`, `list_sessions`.
+- **Events (`stdout`):** `prompt` and `resume` return an immediate `ok: true` response ACK, then stream `run_start`, canonical `RunnerEvent`s (`turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `bash_output`, `tool_done`, `approval_needed`, `notice`, `turn_end`), and a terminal `run_end` (`status`: `done` | `approval_needed` | `aborted` | `error`).
+- **Approval flow:** Mutating `bash` calls pause with `approval_needed` followed by `run_end` (`status: "approval_needed"`); send `resume` or `cancel_pending` as the next command. Overlapping runs reject with `ok: false`. Sessions share the same XDG store (`~/.local/share/freehand/sessions/<cwd-slug>/`) and `~/.config/freehand/models.json` overlay as the TUI.
 
 ## Keybindings & Slash Commands
 
@@ -91,9 +80,9 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/approval.ts` — Pure `createBashPolicy` command policy (`allow` / `ask` / `deny`) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — Dynamic-pricing `createMeter` session usage tracker.
 - `src/catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
-- `src/acp.ts` — ACP v1 `stdio` server frontend (`createAcpServer`, `startAcp`) holding one `(FreehandSession, FreehandRunner)` dyad per `sessionId` and driving `run()` / `resume()` around `session/request_permission`.
+- `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components and interactive frontend consuming `RunnerEvent`s with a local prompt queue and stop-and-resume approval modals.
-- `src/cli.ts` & `src/bin.ts` — Argument parsing, cwd `.env` loading, POSIX/WSL platform check, lazy dispatch to `startAcp(...)` / `startTui(...)`, and headless `-p` print mode on `createFreehandRunner()`.
+- `src/cli.ts` & `src/bin.ts` — Argument parsing, cwd `.env` loading, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createFreehandRunner()`.
 
 ## For Coding Agents
 
