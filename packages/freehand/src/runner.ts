@@ -1,8 +1,9 @@
-// Per-conversation Freehand runner built on `agentWith()`'s native stop-and-resume
-// via `pendingToolCalls`. Strictly one-way `Frontend --> Runner --> Session`:
+// Harness-agnostic `Runner` interface + concrete `createFreehandRunner()` implementation
+// built on `agentWith()`'s native stop-and-resume via `pendingToolCalls`.
+// Strictly one-way `Frontend --> Runner --> Session`:
 // - Zero `catalog.ts`, `store.ts`, or UI imports
 // - Zero reverse callbacks (`askApproval`, `NoticeSink`) across the frontend seam
-// - Streams canonical turn deltas, live bash chunks, notices, and approval pauses
+// - Streams canonical turn deltas, live tool output, notices, and approval pauses
 //   over one `AsyncIterable<RunnerEvent>`
 
 import {
@@ -35,7 +36,6 @@ import {
   bashWith,
   commandOf,
   localExec,
-  type ShellChunk,
   type ShellExecutor,
 } from "./bash.ts";
 import {
@@ -73,9 +73,10 @@ export type RunnerEvent =
     }
   | { readonly type: "tool_start"; readonly call: ToolCall }
   | {
-      readonly type: "bash_output";
+      readonly type: "tool_output";
       readonly callId: string;
-      readonly chunk: ShellChunk;
+      readonly stream?: "stdout" | "stderr";
+      readonly text: string;
     }
   | {
       readonly type: "tool_done";
@@ -93,21 +94,21 @@ export type RunnerSnapshot = {
   readonly modelId?: string;
   readonly contextWindow?: number;
   readonly stats: MeterStats;
-  readonly yolo: boolean;
+  readonly autoApprove: boolean;
 };
 
 export type FreehandRunnerOptions = {
   readonly cwd: string;
   readonly session: FreehandSession;
   readonly model?: RunnerModel;
-  readonly yolo?: boolean;
+  readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
   readonly exec?: ShellExecutor;
 };
 
-export type FreehandRunner = {
+export type Runner = {
   readonly run: (
     input: string | readonly (TextPart | FilePart)[],
     signal?: AbortSignal,
@@ -120,10 +121,69 @@ export type FreehandRunner = {
   readonly cancelPending: () => Promise<void>;
   readonly pendingApproval: () => Promise<ToolCall | undefined>;
   readonly setModel: (entry: RunnerModel | undefined) => void;
-  readonly setYolo: (next: boolean) => void;
+  readonly setAutoApprove: (next: boolean) => void;
   readonly snapshot: () => RunnerSnapshot;
   readonly messages: () => Promise<readonly AnyMessage[]>;
 };
+
+/**
+ * Formats a tool call for human-readable presentation without coupling Views to `bash.ts`.
+ * Returns `{ prefix, detail, label }` (e.g. `bash` -> `$ <cmd>`; other tools -> `<name> <summary>`).
+ */
+export function formatToolCall(call: ToolCall): {
+  readonly prefix: string;
+  readonly detail: string;
+  readonly label: string;
+} {
+  const input =
+    typeof call.input === "object" &&
+    call.input !== null &&
+    !Array.isArray(call.input)
+      ? (call.input as Record<string, unknown>)
+      : undefined;
+
+  if (call.name === "bash") {
+    const cmd = typeof input?.command === "string" ? input.command : "";
+    if (cmd) return { prefix: "$", detail: cmd, label: `$ ${cmd}` };
+    return { prefix: "$", detail: "bash", label: "bash" };
+  }
+
+  const pathArg =
+    typeof input?.path === "string"
+      ? input.path
+      : typeof input?.file_path === "string"
+        ? input.file_path
+        : typeof input?.file === "string"
+          ? input.file
+          : undefined;
+  if (pathArg) {
+    return {
+      prefix: call.name,
+      detail: pathArg,
+      label: `${call.name} ${pathArg}`,
+    };
+  }
+  if (input && Object.keys(input).length > 0) {
+    const summary = JSON.stringify(input);
+    return {
+      prefix: call.name,
+      detail: summary,
+      label: `${call.name} ${summary}`,
+    };
+  }
+  return { prefix: call.name, detail: "", label: call.name };
+}
+
+/** Counts completed `model` turns since the last `user` message (survives pauses & restarts). */
+export function turnsSinceLastUser(messages: readonly AnyMessage[]): number {
+  let turns = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const from = messages[i]!.from;
+    if (from === "user") break;
+    if (from === "model") turns++;
+  }
+  return turns;
+}
 
 type AsyncChannel<T> = {
   readonly push: (value: T) => void;
@@ -191,9 +251,7 @@ function createChannel<T>(): AsyncChannel<T> {
   };
 }
 
-export function createFreehandRunner(
-  options: FreehandRunnerOptions,
-): FreehandRunner {
+export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
   const {
     cwd,
     session,
@@ -203,12 +261,11 @@ export function createFreehandRunner(
 
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
-  const policy = createBashPolicy(options.yolo ?? false);
+  const policy = createBashPolicy(options.autoApprove ?? false);
   const system = freehandSystem(session.file, cwd);
   const exec = options.exec ?? localExec(cwd);
 
   let inFlight = false;
-  let promptTurns = 0;
   let beforePrompt: readonly AnyMessage[] | undefined;
   let promptProgressed = false;
 
@@ -269,7 +326,12 @@ export function createFreehandRunner(
 
   const tools = [
     bashWith(exec, (callId, chunk) => {
-      emit({ type: "bash_output", callId, chunk });
+      emit({
+        type: "tool_output",
+        callId,
+        stream: chunk.stream,
+        text: chunk.text,
+      });
     }),
   ];
 
@@ -399,7 +461,7 @@ export function createFreehandRunner(
   ): AsyncIterable<RunnerEvent> => ({
     async *[Symbol.asyncIterator]() {
       if (inFlight) {
-        throw new Error("FreehandRunner already has an active run.");
+        throw new Error("Runner already has an active run.");
       }
       inFlight = true;
 
@@ -416,6 +478,7 @@ export function createFreehandRunner(
         try {
           const messages = await buildMessages();
           started = true;
+          let completedTurns = turnsSinceLastUser(messages);
           let turnHadToolCalls = false;
 
           for await (const chunk of agent({ system, messages, signal })) {
@@ -433,12 +496,12 @@ export function createFreehandRunner(
             } else if (isEnd(chunk)) {
               promptProgressed = true;
               ch.push({ type: "turn_end", end: chunk });
-              promptTurns++;
+              completedTurns++;
               const willContinue =
                 turnHadToolCalls || chunk.reason === "pause";
               turnHadToolCalls = false;
               if (willContinue) {
-                if (promptTurns >= maxTurns) {
+                if (completedTurns >= maxTurns) {
                   throw new TurnLimitError(maxTurns);
                 }
                 if (meter.stats().dollars >= maxDollars) {
@@ -505,7 +568,6 @@ export function createFreehandRunner(
           );
         }
         beforePrompt = [...existing];
-        promptTurns = 0;
         promptProgressed = false;
         return parts.length > 0 ? [...existing, user(...parts)] : existing;
       }, signal);
@@ -563,8 +625,8 @@ export function createFreehandRunner(
       meter.setPrice(entry?.price ?? ZERO_PRICE);
     },
 
-    setYolo(next) {
-      policy.setYolo(next);
+    setAutoApprove(next) {
+      policy.setAutoApprove(next);
     },
 
     snapshot() {
@@ -574,7 +636,7 @@ export function createFreehandRunner(
           contextWindow: activeModel.meta.contextWindow,
         }),
         stats: meter.stats(),
-        yolo: policy.isYolo(),
+        autoApprove: policy.isAutoApprove(),
       };
     },
 

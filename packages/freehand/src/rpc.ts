@@ -22,7 +22,7 @@ import {
 import type { MeterStats } from "./meter.ts";
 import {
   createFreehandRunner,
-  type FreehandRunner,
+  type Runner,
   type RunnerEvent,
   type RunnerSnapshot,
 } from "./runner.ts";
@@ -61,7 +61,7 @@ export type RpcCommand =
   | { readonly type: "get_messages"; readonly id?: string }
   | { readonly type: "list_models"; readonly id?: string }
   | { readonly type: "set_model"; readonly id?: string; readonly model: string }
-  | { readonly type: "set_yolo"; readonly id?: string; readonly yolo: boolean }
+  | { readonly type: "set_auto_approve"; readonly id?: string; readonly autoApprove: boolean }
   | { readonly type: "new_session"; readonly id?: string }
   | { readonly type: "load_session"; readonly id?: string; readonly sessionId: string }
   | { readonly type: "list_sessions"; readonly id?: string };
@@ -100,7 +100,7 @@ export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
   readonly initialModel?: string;
-  readonly yolo?: boolean;
+  readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
@@ -245,16 +245,16 @@ export function createRpcServer(
     if (options.initialModel !== undefined) log(`[rpc] warning: ${errorMessage(err)}`);
   }
 
-  let yolo = options.yolo ?? false;
+  let autoApprove = options.autoApprove ?? false;
   let sessionFile = resolve(options.sessionFile);
   let sessionId = basename(sessionFile, ".json");
 
-  const makeRunner = (file: string): FreehandRunner =>
+  const makeRunner = (file: string): Runner =>
     createFreehandRunner({
       cwd,
       session: freehandSession(file),
       ...(activeEntry !== undefined && { model: activeEntry }),
-      yolo,
+      autoApprove,
       maxTurns,
       maxDollars,
       ...(options.resilient !== undefined && { resilient: options.resilient }),
@@ -478,11 +478,13 @@ export function createRpcServer(
         }
       }
 
-      case "set_yolo": {
-        if (typeof parsed.yolo !== "boolean") return fail('set_yolo requires boolean "yolo"');
-        yolo = parsed.yolo;
-        runner.setYolo(yolo);
-        return sendOk("set_yolo", id, { yolo });
+      case "set_auto_approve": {
+        if (typeof parsed.autoApprove !== "boolean") {
+          return fail('set_auto_approve requires boolean "autoApprove"');
+        }
+        autoApprove = parsed.autoApprove;
+        runner.setAutoApprove(autoApprove);
+        return sendOk("set_auto_approve", id, { autoApprove });
       }
 
       case "new_session": {

@@ -98,7 +98,7 @@ test("ThinkingBlock renders collapsed preview and expands cleanly", () => {
   assert.match(expanded[0]!, /▾ Thinking/);
 });
 
-test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, spend, yolo, queue, and git branch", () => {
+test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, spend, autoApprove, queue, and git branch", () => {
   const snap: StatusSnapshot = {
     modelId: "anthropic/claude-opus-5-5:high",
     contextWindow: 200_000,
@@ -111,7 +111,7 @@ test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, 
       dollars: 0.123,
       elapsedMs: 12_000,
     },
-    yolo: true,
+    autoApprove: true,
     queuedCount: 1,
     busy: false,
   };
@@ -127,7 +127,7 @@ test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, 
   assert.match(plain, /ctx 42\.0k\/200k \(21%\)/);
   assert.match(plain, /cache 68%/);
   assert.match(plain, /\$0\.123/);
-  assert.match(plain, /YOLO/);
+  assert.match(plain, /AUTO/);
   assert.match(plain, /queued:1/);
   assert.match(plain, /ai-agent-library \(main\)/);
 
@@ -137,14 +137,14 @@ test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, 
   }
 });
 
-test("parseCliArgs handles --mode, -p, -m, -c, --resume, --yolo, --models-file, and prompt", () => {
+test("parseCliArgs handles --mode, -p, -m, -c, --resume, --auto-approve/--yolo, --models-file, and prompt", () => {
   assert.deepEqual(
     parseCliArgs([
       "-p",
       "-m",
       "openai/gpt-6-astra:low",
       "-c",
-      "--yolo",
+      "--auto-approve",
       "--models-file",
       "/tmp/m.json",
       "check",
@@ -154,7 +154,7 @@ test("parseCliArgs handles --mode, -p, -m, -c, --resume, --yolo, --models-file, 
       print: true,
       model: "openai/gpt-6-astra:low",
       continueLast: true,
-      yolo: true,
+      autoApprove: true,
       modelsFile: "/tmp/m.json",
       help: false,
       prompt: "check status",
@@ -166,7 +166,7 @@ test("parseCliArgs handles --mode, -p, -m, -c, --resume, --yolo, --models-file, 
     print: false,
     model: "openai",
     continueLast: false,
-    yolo: true,
+    autoApprove: true,
     help: false,
     prompt: "",
   });
@@ -731,7 +731,7 @@ test("issue #331: StatusBar renders unconfigured empty-model state cleanly", () 
         dollars: 0,
         elapsedMs: 0,
       },
-      yolo: false,
+      autoApprove: false,
       queuedCount: 0,
       busy: false,
     },

@@ -83,6 +83,7 @@ const COLLAPSED_TAIL_LINES = 4;
 export class BashCard implements Component {
   readonly callId: string;
   readonly command: string;
+  readonly prefix: string;
   private lines: string[] = [];
   private partial = "";
   private totalLines = 0;
@@ -91,9 +92,10 @@ export class BashCard implements Component {
   private startedAt = Date.now();
   private expanded = false;
 
-  constructor(callId: string, command: string) {
+  constructor(callId: string, command: string, prefix = "$") {
     this.callId = callId;
     this.command = command;
+    this.prefix = prefix;
   }
 
   append(chunk: string): void {
@@ -167,9 +169,10 @@ export class BashCard implements Component {
       this.status === "denied"
         ? chalk.yellow("(denied)")
         : chalk.dim(`(${sec}s)`);
+    const detail = firstCmd ? ` ${chalk.white(firstCmd + multiLineNote)}` : "";
     out.push(
       truncateToWidth(
-        `${badge} ${chalk.bold("$")} ${chalk.white(firstCmd + multiLineNote)} ${suffix}`,
+        `${badge} ${chalk.bold(this.prefix)}${detail} ${suffix}`,
         w,
       ),
     );
@@ -264,7 +267,7 @@ export type StatusSnapshot = {
   readonly modelId?: string;
   readonly contextWindow?: number;
   readonly stats: MeterStats;
-  readonly yolo: boolean;
+  readonly autoApprove: boolean;
   readonly queuedCount: number;
   readonly busy: boolean;
 };
@@ -293,7 +296,8 @@ export class StatusBar implements Component {
 
   render(width: number): readonly string[] {
     const w = Math.max(20, width);
-    const { modelId, contextWindow, stats, yolo, queuedCount, busy } = this.snap;
+    const { modelId, contextWindow, stats, autoApprove, queuedCount, busy } =
+      this.snap;
 
     const parts: string[] = [];
     if (modelId) {
@@ -315,7 +319,7 @@ export class StatusBar implements Component {
         chalk.dim("run /model to configure"),
       );
     }
-    if (yolo) parts.push(chalk.yellow.bold("YOLO"));
+    if (autoApprove) parts.push(chalk.yellow.bold("AUTO"));
     if (queuedCount > 0) parts.push(chalk.magenta(`queued:${queuedCount}`));
 
     const right = this.gitBranch
@@ -332,7 +336,7 @@ export class StatusBar implements Component {
       ? "Run /model (or Ctrl+L) to pick a model and set up an API key · /login · /help"
       : busy
         ? "Esc cancel · Enter queues next prompt · Ctrl+O toggle details"
-        : "Enter send · Shift+Enter newline · Ctrl+L /model · Shift+Tab effort · Ctrl+O details · /login /resume /new /yolo";
+        : "Enter send · Shift+Enter newline · Ctrl+L /model · Shift+Tab effort · Ctrl+O details · /login /resume /new /auto-approve";
     return [line1, truncateToWidth(chalk.dim(hint), w)];
   }
 }
@@ -340,27 +344,23 @@ export class StatusBar implements Component {
 // ── Inline Approval & Picker Widgets ────────────────────────────────────────
 
 export function createApprovalWidget(
-  command: string,
+  label: string,
   onDecide: (reply: ApprovalReply) => void,
   onFocusChange: (target: Component) => void,
+  heading = "Allow tool call?",
 ): { root: Container; initialFocus: Component } {
   const root = new Container();
-  const cmdDisplay =
-    command.length > 240 ? `${command.slice(0, 239)}…` : command;
+  const display = label.length > 240 ? `${label.slice(0, 239)}…` : label;
   root.addChild(
-    new Text(
-      `${chalk.yellow.bold("Allow bash command?")}\n  ${chalk.white("$ " + cmdDisplay)}`,
-      1,
-      0,
-    ),
+    new Text(`${chalk.yellow.bold(heading)}\n  ${chalk.white(display)}`, 1, 0),
   );
 
   const items: SelectItem[] = [
-    { value: "allow", label: "Allow once", description: "Run this command" },
+    { value: "allow", label: "Allow once", description: "Run this tool call" },
     {
       value: "allow_session",
       label: "Always allow (this session)",
-      description: "Remember exact command",
+      description: "Remember for this session",
     },
     { value: "deny", label: "Deny", description: "Tell model it was declined (Esc)" },
     {

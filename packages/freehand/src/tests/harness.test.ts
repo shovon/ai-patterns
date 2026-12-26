@@ -43,7 +43,7 @@ const bashCall = (id: string, command: string): ToolCall => ({
   input: { command },
 });
 
-test("createBashPolicy distinguishes safe read-only commands, metacharacters, session rules, and yolo toggle", () => {
+test("createBashPolicy distinguishes safe read-only commands, metacharacters, session rules, and autoApprove toggle", () => {
   const p = createBashPolicy();
   assert.equal(p.policy(bashCall("1", "pwd")), "allow");
   assert.equal(p.policy(bashCall("2", "git status")), "allow");
@@ -53,10 +53,10 @@ test("createBashPolicy distinguishes safe read-only commands, metacharacters, se
 
   p.allowForSession("npm test");
   assert.equal(p.policy(bashCall("6", "npm test")), "allow");
-  assert.equal(p.isYolo(), false);
+  assert.equal(p.isAutoApprove(), false);
 
-  p.setYolo(true);
-  assert.equal(p.isYolo(), true);
+  p.setAutoApprove(true);
+  assert.equal(p.isAutoApprove(), true);
   assert.equal(p.policy(bashCall("7", "rm -rf dist && echo ok")), "allow");
 });
 

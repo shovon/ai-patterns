@@ -1,6 +1,6 @@
 // Pure command approval policy & sequential unknown-tool guard.
-// Zero UI or transport imports; `FreehandRunner` inspects `policy.policy(call)`
-// and pauses via `agentWith()`'s native `pendingToolCalls` stop-and-resume.
+// Zero UI or transport imports; `Runner` implementations inspect `policy.policy(call)`
+// and pause via `agentWith()`'s native `pendingToolCalls` stop-and-resume.
 
 import { toolFailure, type ToolCall } from "@ai-patterns/conversation";
 import { sequential, type Answer, type Execute } from "@ai-patterns/agent-loop";
@@ -15,8 +15,8 @@ export type ApprovalReply =
 
 export type BashPolicy = {
   readonly policy: Policy;
-  readonly isYolo: () => boolean;
-  readonly setYolo: (next: boolean) => void;
+  readonly isAutoApprove: () => boolean;
+  readonly setAutoApprove: (next: boolean) => void;
   readonly allowForSession: (cmd: string) => void;
 };
 
@@ -27,12 +27,12 @@ const SAFE_READONLY =
 const rawCommand = (call: ToolCall): string =>
   String((call.input as { command?: string } | null)?.command ?? "");
 
-export function createBashPolicy(initialYolo = false): BashPolicy {
-  let yolo = initialYolo;
+export function createBashPolicy(initialAutoApprove = false): BashPolicy {
+  let autoApprove = initialAutoApprove;
   const sessionAllowed = new Set<string>();
 
   const policy: Policy = (call) => {
-    if (yolo) return "allow";
+    if (autoApprove) return "allow";
     if (call.name !== "bash") return "ask";
     const cmd = rawCommand(call).trim();
     if (!cmd) return "allow";
@@ -43,9 +43,9 @@ export function createBashPolicy(initialYolo = false): BashPolicy {
 
   return {
     policy,
-    isYolo: () => yolo,
-    setYolo: (next: boolean) => {
-      yolo = next;
+    isAutoApprove: () => autoApprove,
+    setAutoApprove: (next: boolean) => {
+      autoApprove = next;
     },
     allowForSession: (cmd: string) => {
       const trimmed = cmd.trim();
