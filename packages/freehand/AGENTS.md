@@ -1,13 +1,13 @@
 # Using `@ai-patterns/freehand`
 
-`@ai-patterns/freehand` is a thin CLI, interactive TUI, and ACP v1 stdio server wrapping the Freehand harness on `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, and `@ai-patterns/provider-*`.
+`@ai-patterns/freehand` is a thin CLI, interactive TUI, and JSONL RPC stdio server (`--mode rpc`) wrapping the Freehand harness on `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, and `@ai-patterns/provider-*`.
 
 ## Running the CLI
 
 ```sh
 npx @ai-patterns/freehand
 npx @ai-patterns/freehand -p --model openai "summarize git status"
-npx @ai-patterns/freehand acp
+npx @ai-patterns/freehand --mode rpc
 ```
 
 - Requires **Node 24+** on **macOS or Linux** (on Windows, run inside **WSL**).

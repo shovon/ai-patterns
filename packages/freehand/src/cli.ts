@@ -1,5 +1,5 @@
 // CLI entry point for `@ai-patterns/freehand`:
-// - `freehand acp` / `--acp` starts the ACP v1 stdio server (`src/acp.ts`, zero TUI imports)
+// - `--mode rpc` starts the Pi-style JSONL stdio RPC server (`src/rpc.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) drives `createFreehandRunner()` directly
 
@@ -25,8 +25,20 @@ import {
   resolveXdgPaths,
 } from "./store.ts";
 
+export type {
+  RpcCommand,
+  RpcEvent,
+  RpcModelData,
+  RpcNotice,
+  RpcOutgoing,
+  RpcResponse,
+  RpcRunEndEvent,
+  RpcSessionListItem,
+  RpcStateData,
+} from "./rpc.ts";
+
 export type CliArgs = {
-  acp: boolean;
+  mode?: string;
   print: boolean;
   model?: string;
   continueLast: boolean;
@@ -38,7 +50,7 @@ export type CliArgs = {
 };
 
 export function parseCliArgs(argv: readonly string[]): CliArgs {
-  let acp = false;
+  let mode: string | undefined;
   let print = false;
   let model: string | undefined;
   let continueLast = false;
@@ -50,8 +62,10 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--acp" || (arg === "acp" && !print && rest.length === 0)) {
-      acp = true;
+    if (arg === "--mode" && i + 1 < argv.length) {
+      mode = argv[++i];
+    } else if (arg.startsWith("--mode=")) {
+      mode = arg.slice("--mode=".length);
     } else if (arg === "-p" || arg === "--print") {
       print = true;
     } else if ((arg === "-m" || arg === "--model") && i + 1 < argv.length) {
@@ -71,7 +85,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     }
   }
   return {
-    acp,
+    ...(mode !== undefined && { mode }),
     print,
     ...(model !== undefined && { model }),
     continueLast,
@@ -83,11 +97,11 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   };
 }
 
-const USAGE = `Usage: freehand [acp | options] [prompt]
-       npx @ai-patterns/freehand [acp | options] [prompt]
+const USAGE = `Usage: freehand [options] [prompt]
+       npx @ai-patterns/freehand [options] [prompt]
 
 Modes:
-  acp, --acp                 Run as an ACP (Agent Client Protocol) v1 server over stdio
+      --mode rpc             Run as a bidirectional JSONL RPC server over stdin/stdout
   -p, --print                Headless single-shot print mode (also auto-enabled on piped stdin)
 
 Options:
@@ -334,6 +348,21 @@ export async function main(
     process.exit(0);
   }
 
+  if (args.mode !== undefined && args.mode !== "rpc") {
+    process.stderr.write(
+      `Error: unsupported --mode "${args.mode}". Supported modes: rpc.\n\n` +
+        USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.mode === "rpc" && (args.print || args.prompt.length > 0)) {
+    process.stderr.write(
+      "Error: --mode rpc cannot be combined with -p/--print or a positional prompt.\n\n" +
+        USAGE,
+    );
+    process.exit(1);
+  }
+
   const cwd = process.cwd();
   const xdgPaths = resolveXdgPaths();
   const modelsFile = args.modelsFile
@@ -364,25 +393,26 @@ export async function main(
 
   const initialModel = args.model ?? process.env.FREEHAND_MODEL;
 
-  // Branch into ACP mode BEFORE touching `stdin` — ACP clients always spawn with a piped non-TTY stdin.
-  if (args.acp) {
-    for (const w of configWarnings) {
-      process.stderr.write(`[catalog] warning: ${w}\n`);
-    }
-    const { startAcp } = await import("./acp.ts");
-    await startAcp(catalog, xdgPaths, {
-      defaultCwd: cwd,
-      ...(initialModel !== undefined && { defaultModel: initialModel }),
-      defaultYolo: args.yolo,
-    });
-    process.exit(0);
-  }
-
   const sessionFile = args.resumeFile
     ? resolve(args.resumeFile)
     : args.continueLast
       ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
       : newSessionFile(cwd, xdgPaths);
+
+  // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
+  if (args.mode === "rpc") {
+    for (const w of configWarnings) {
+      process.stderr.write(`[catalog] warning: ${w}\n`);
+    }
+    const { startRpc } = await import("./rpc.ts");
+    const exitSignal = await startRpc(catalog, xdgPaths, {
+      cwd,
+      sessionFile,
+      ...(initialModel !== undefined && { initialModel }),
+      yolo: args.yolo,
+    });
+    process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
+  }
 
   const piped = readPipedStdin();
   const fullPrompt = [piped, args.prompt].filter(Boolean).join("\n\n");

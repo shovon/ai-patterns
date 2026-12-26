@@ -1,0 +1,545 @@
+// Pi-style single-session bidirectional JSONL RPC server over stdin/stdout.
+// Thin serialization seam over `createFreehandRunner()`:
+// - Strict LF-delimited JSONL framing (never splits on U+2028/U+2029)
+// - Immediate command ACKs with optional `id` correlation
+// - Streams `run_start`, canonical `RunnerEvent`s, and terminal `run_end`
+// - Stop-and-resume approval flow (`approval_needed` -> `resume` / `cancel_pending`)
+
+import { existsSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import type { AnyMessage, FilePart, TextPart, ToolCall } from "@ai-patterns/conversation";
+import type { ApprovalReply } from "./approval.ts";
+import type { ShellExecutor } from "./bash.ts";
+import type { CatalogListItem, ModelEntry, ResolvedCatalog } from "./catalog.ts";
+import {
+  DEFAULT_MAX_DOLLARS,
+  DEFAULT_MAX_TURNS,
+  type HarnessNotice,
+  type ResilientOptions,
+} from "./decorators.ts";
+import type { MeterStats } from "./meter.ts";
+import {
+  createFreehandRunner,
+  type FreehandRunner,
+  type RunnerEvent,
+  type RunnerSnapshot,
+} from "./runner.ts";
+import { freehandSession, readTranscript } from "./session.ts";
+import { listSessions, newSessionFile, sessionsDirForCwd, type XdgPaths } from "./store.ts";
+
+const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
+
+export const isValidSessionId = (id: string): boolean =>
+  id.length > 0 && id !== "." && id !== ".." && VALID_SESSION_ID.test(id);
+
+export type RpcNotice =
+  | { readonly type: "retry_transient"; readonly attempt: number; readonly max: number; readonly error: string }
+  | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
+  | { readonly type: "transcript_edited"; readonly before: number; readonly after: number }
+  | { readonly type: "transcript_reverted"; readonly error: string };
+
+export type RpcRunEndEvent =
+  | { readonly type: "run_end"; readonly status: "done"; readonly stats: MeterStats }
+  | { readonly type: "run_end"; readonly status: "approval_needed"; readonly call: ToolCall; readonly stats: MeterStats }
+  | { readonly type: "run_end"; readonly status: "aborted"; readonly stats: MeterStats }
+  | { readonly type: "run_end"; readonly status: "error"; readonly error: string; readonly stats: MeterStats };
+
+export type RpcEvent =
+  | { readonly type: "run_start" }
+  | Exclude<RunnerEvent, { readonly type: "notice" }>
+  | { readonly type: "notice"; readonly notice: RpcNotice }
+  | RpcRunEndEvent;
+
+export type RpcCommand =
+  | { readonly type: "prompt"; readonly id?: string; readonly input: string | readonly (TextPart | FilePart)[] }
+  | { readonly type: "resume"; readonly id?: string; readonly callId: string; readonly reply: ApprovalReply }
+  | { readonly type: "cancel_pending"; readonly id?: string }
+  | { readonly type: "abort"; readonly id?: string }
+  | { readonly type: "get_state"; readonly id?: string }
+  | { readonly type: "get_messages"; readonly id?: string }
+  | { readonly type: "list_models"; readonly id?: string }
+  | { readonly type: "set_model"; readonly id?: string; readonly model: string }
+  | { readonly type: "set_yolo"; readonly id?: string; readonly yolo: boolean }
+  | { readonly type: "new_session"; readonly id?: string }
+  | { readonly type: "load_session"; readonly id?: string; readonly sessionId: string }
+  | { readonly type: "list_sessions"; readonly id?: string };
+
+export type RpcResponse =
+  | { readonly type: "response"; readonly id?: string; readonly command: RpcCommand["type"]; readonly ok: true; readonly data?: unknown }
+  | { readonly type: "response"; readonly id?: string; readonly command?: string; readonly ok: false; readonly error: string };
+
+export type RpcOutgoing = RpcResponse | RpcEvent;
+
+export type RpcStateData = RunnerSnapshot & {
+  readonly sessionId: string;
+  readonly sessionFile: string;
+  readonly cwd: string;
+  readonly active: boolean;
+  readonly pendingApproval: ToolCall | null;
+};
+
+export type RpcSessionListItem = {
+  readonly sessionId: string;
+  readonly file: string;
+  readonly updatedAt: string;
+  readonly messageCount: number;
+  readonly preview: string;
+};
+
+export type RpcModelData = {
+  readonly model: string;
+  readonly baseId: string;
+  readonly variant?: string;
+  readonly variants: readonly string[];
+  readonly name: string;
+};
+
+export type RpcOptions = {
+  readonly cwd: string;
+  readonly sessionFile: string;
+  readonly initialModel?: string;
+  readonly yolo?: boolean;
+  readonly maxTurns?: number;
+  readonly maxDollars?: number;
+  readonly resilient?: ResilientOptions;
+  readonly exec?: ShellExecutor;
+  readonly log?: (line: string) => void;
+};
+
+export type RpcServer = {
+  readonly closed: Promise<void>;
+  readonly dispose: () => Promise<void>;
+};
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const errorMessage = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
+const serializeNotice = (notice: HarnessNotice): RpcNotice | undefined => {
+  switch (notice.type) {
+    case "turn_start":
+      return undefined;
+    case "retry_transient":
+      return { type: "retry_transient", attempt: notice.attempt, max: notice.max, error: errorMessage(notice.error) };
+    case "retry_empty":
+    case "transcript_edited":
+      return notice;
+    case "transcript_reverted":
+      return { type: "transcript_reverted", error: errorMessage(notice.error) };
+  }
+};
+
+const isPromptPart = (v: unknown): v is TextPart | FilePart =>
+  isPlainObject(v) &&
+  ((v.type === "text" && typeof v.text === "string") ||
+    (v.type === "file" &&
+      typeof v.mediaType === "string" &&
+      (typeof v.data === "string" || typeof v.url === "string")));
+
+const parsePromptInput = (v: unknown): string | readonly (TextPart | FilePart)[] | undefined => {
+  if (typeof v === "string") return v.trim().length > 0 ? v : undefined;
+  if (Array.isArray(v) && v.length > 0 && v.every(isPromptPart)) {
+    return v.some((p) => p.type === "file" || p.text.trim().length > 0) ? v : undefined;
+  }
+  return undefined;
+};
+
+const parseApprovalReply = (v: unknown): ApprovalReply | undefined => {
+  if (!isPlainObject(v)) return undefined;
+  if (v.kind === "allow") return { kind: "allow" };
+  if (v.kind === "allow_session") return { kind: "allow_session" };
+  if (v.kind === "deny" && (v.reason === undefined || typeof v.reason === "string")) {
+    return v.reason !== undefined ? { kind: "deny", reason: v.reason } : { kind: "deny" };
+  }
+  return undefined;
+};
+
+/** Strict LF-only reader (splits only on `\n`, stripping optional `\r`). */
+function attachLfReader(
+  input: Readable,
+  onLine: (line: string) => void,
+): { readonly eof: Promise<void>; readonly stop: () => void } {
+  const decoder = new StringDecoder("utf8");
+  let buffer = "";
+  let done = false;
+  let resolveEof!: () => void;
+  const eof = new Promise<void>((r) => {
+    resolveEof = r;
+  });
+
+  const emitLine = (raw: string) => {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.trim().length > 0) onLine(line);
+  };
+
+  const drain = () => {
+    for (let nl = buffer.indexOf("\n"); nl !== -1; nl = buffer.indexOf("\n")) {
+      emitLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  };
+
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    input.off("data", onData);
+    input.off("end", onEnd);
+    input.off("close", onEnd);
+    input.off("error", onEnd);
+    resolveEof();
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    drain();
+  };
+
+  const onEnd = () => {
+    buffer += decoder.end();
+    drain();
+    if (buffer) {
+      emitLine(buffer);
+      buffer = "";
+    }
+    cleanup();
+  };
+
+  input.on("data", onData);
+  input.on("end", onEnd);
+  input.on("close", onEnd);
+  input.on("error", onEnd);
+
+  return {
+    eof,
+    stop() {
+      if (!done) {
+        input.pause();
+        cleanup();
+      }
+    },
+  };
+}
+
+type ActiveRun = { readonly ac: AbortController; readonly done: Promise<void> };
+
+export function createRpcServer(
+  catalog: ResolvedCatalog,
+  xdgPaths: XdgPaths,
+  options: RpcOptions,
+  input: Readable,
+  output: Writable,
+): RpcServer {
+  const cwd = resolve(options.cwd);
+  const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+  const maxDollars = options.maxDollars ?? DEFAULT_MAX_DOLLARS;
+  const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+
+  let activeEntry: ModelEntry | undefined;
+  try {
+    activeEntry = catalog.resolve(options.initialModel);
+  } catch (err) {
+    if (options.initialModel !== undefined) log(`[rpc] warning: ${errorMessage(err)}`);
+  }
+
+  let yolo = options.yolo ?? false;
+  let sessionFile = resolve(options.sessionFile);
+  let sessionId = basename(sessionFile, ".json");
+
+  const makeRunner = (file: string): FreehandRunner =>
+    createFreehandRunner({
+      cwd,
+      session: freehandSession(file),
+      ...(activeEntry !== undefined && { model: activeEntry }),
+      yolo,
+      maxTurns,
+      maxDollars,
+      ...(options.resilient !== undefined && { resilient: options.resilient }),
+      ...(options.exec !== undefined && { exec: options.exec }),
+    });
+
+  let runner = makeRunner(sessionFile);
+  let activeRun: ActiveRun | undefined;
+  let disposed = false;
+
+  const writeRecord = (record: RpcOutgoing): void => {
+    if (!output.writableEnded && !output.destroyed) {
+      output.write(`${JSON.stringify(record)}\n`);
+    }
+  };
+
+  const sendOk = (command: RpcCommand["type"], id?: string, data?: unknown): void =>
+    writeRecord({ type: "response", ...(id !== undefined && { id }), command, ok: true, ...(data !== undefined && { data }) });
+
+  const sendError = (error: string, command?: string, id?: string): void =>
+    writeRecord({ type: "response", ...(id !== undefined && { id }), ...(command !== undefined && { command }), ok: false, error });
+
+  const launchRun = (
+    command: "prompt" | "resume",
+    id: string | undefined,
+    startStream: (signal: AbortSignal) => AsyncIterable<RunnerEvent>,
+  ): void => {
+    const ac = new AbortController();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => {
+      resolveDone = r;
+    });
+    const run: ActiveRun = { ac, done };
+    activeRun = run;
+
+    sendOk(command, id);
+
+    void (async () => {
+      let approvalCall: ToolCall | undefined;
+      let runError: unknown;
+      let failed = false;
+      writeRecord({ type: "run_start" });
+      try {
+        for await (const ev of startStream(ac.signal)) {
+          if (ev.type === "notice") {
+            const serialized = serializeNotice(ev.notice);
+            if (serialized) writeRecord({ type: "notice", notice: serialized });
+          } else {
+            if (ev.type === "approval_needed") approvalCall = ev.call;
+            writeRecord(ev);
+          }
+        }
+      } catch (err) {
+        failed = true;
+        runError = err;
+      } finally {
+        // Clear `activeRun` BEFORE emitting `run_end` so immediate client follow-ups never race.
+        if (activeRun === run) activeRun = undefined;
+        const stats = runner.snapshot().stats;
+        if (ac.signal.aborted) {
+          writeRecord({ type: "run_end", status: "aborted", stats });
+        } else if (failed) {
+          writeRecord({ type: "run_end", status: "error", error: errorMessage(runError), stats });
+        } else if (approvalCall) {
+          writeRecord({ type: "run_end", status: "approval_needed", call: approvalCall, stats });
+        } else {
+          writeRecord({ type: "run_end", status: "done", stats });
+        }
+        resolveDone();
+      }
+    })();
+  };
+
+  const handleLine = async (rawLine: string): Promise<void> => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawLine);
+    } catch (err) {
+      return sendError(`invalid JSON: ${errorMessage(err)}`);
+    }
+    if (!isPlainObject(parsed) || typeof parsed.type !== "string") {
+      return sendError('command must be a JSON object with a string "type" field');
+    }
+
+    const command = parsed.type;
+    if (parsed.id !== undefined && typeof parsed.id !== "string") {
+      return sendError('optional "id" field must be a string', command);
+    }
+    const id = parsed.id;
+    const fail = (msg: string) => sendError(msg, command, id);
+
+    switch (command) {
+      case "prompt": {
+        if (activeRun) return fail("a run is already active");
+        if (!activeEntry) return fail("no model configured; call set_model or configure an API key first");
+        const promptInput = parsePromptInput(parsed.input);
+        if (!promptInput) return fail('prompt requires non-empty string or (TextPart | FilePart)[] "input"');
+        const pending = await runner.pendingApproval();
+        if (pending) return fail(`tool call "${pending.id}" is awaiting approval; call resume or cancel_pending first`);
+        launchRun("prompt", id, (signal) => runner.run(promptInput, signal));
+        return;
+      }
+
+      case "resume": {
+        if (activeRun) return fail("a run is already active");
+        if (!activeEntry) return fail("no model configured; call set_model or configure an API key first");
+        if (typeof parsed.callId !== "string" || parsed.callId.length === 0) return fail('resume requires non-empty string "callId"');
+        const reply = parseApprovalReply(parsed.reply);
+        if (!reply) return fail('resume requires "reply" with kind "allow", "allow_session", or "deny"');
+        const pending = await runner.pendingApproval();
+        if (!pending || pending.id !== parsed.callId) return fail(`no pending approval for call "${parsed.callId}"`);
+        const callId = parsed.callId;
+        launchRun("resume", id, (signal) => runner.resume(callId, reply, signal));
+        return;
+      }
+
+      case "cancel_pending": {
+        if (activeRun) return fail("cannot cancel pending approval while a run is active");
+        await runner.cancelPending();
+        return sendOk("cancel_pending", id);
+      }
+
+      case "abort": {
+        if (activeRun && !activeRun.ac.signal.aborted) {
+          activeRun.ac.abort(new DOMException("Aborted by client", "AbortError"));
+        }
+        return sendOk("abort", id, { aborted: activeRun !== undefined });
+      }
+
+      case "get_state": {
+        const pending = await runner.pendingApproval();
+        const data: RpcStateData = {
+          sessionId,
+          sessionFile,
+          cwd,
+          active: activeRun !== undefined,
+          ...runner.snapshot(),
+          pendingApproval: pending ?? null,
+        };
+        return sendOk("get_state", id, data);
+      }
+
+      case "get_messages": {
+        const messages: readonly AnyMessage[] = await runner.messages();
+        return sendOk("get_messages", id, { messages });
+      }
+
+      case "list_models": {
+        const models: readonly CatalogListItem[] = catalog.list();
+        return sendOk("list_models", id, { models });
+      }
+
+      case "set_model": {
+        if (typeof parsed.model !== "string" || parsed.model.trim().length === 0) {
+          return fail('set_model requires non-empty string "model"');
+        }
+        try {
+          const next = catalog.resolve(parsed.model.trim());
+          activeEntry = next;
+          runner.setModel(next);
+          const data: RpcModelData = {
+            model: next.id,
+            baseId: next.baseId,
+            ...(next.variant !== undefined && { variant: next.variant }),
+            variants: next.variants,
+            name: next.name,
+          };
+          return sendOk("set_model", id, data);
+        } catch (err) {
+          return fail(errorMessage(err));
+        }
+      }
+
+      case "set_yolo": {
+        if (typeof parsed.yolo !== "boolean") return fail('set_yolo requires boolean "yolo"');
+        yolo = parsed.yolo;
+        runner.setYolo(yolo);
+        return sendOk("set_yolo", id, { yolo });
+      }
+
+      case "new_session": {
+        if (activeRun) return fail("cannot switch session while a run is active");
+        sessionFile = newSessionFile(cwd, xdgPaths);
+        sessionId = basename(sessionFile, ".json");
+        runner = makeRunner(sessionFile);
+        return sendOk("new_session", id, { sessionId, sessionFile });
+      }
+
+      case "load_session": {
+        if (activeRun) return fail("cannot load session while a run is active");
+        if (typeof parsed.sessionId !== "string" || !isValidSessionId(parsed.sessionId)) {
+          return fail("invalid sessionId format");
+        }
+        const targetFile = join(sessionsDirForCwd(cwd, xdgPaths), `${parsed.sessionId}.json`);
+        if (!existsSync(targetFile)) return fail(`session not found: ${parsed.sessionId}`);
+        try {
+          const messages = readTranscript(targetFile);
+          sessionFile = targetFile;
+          sessionId = parsed.sessionId;
+          runner = makeRunner(sessionFile);
+          const pending = await runner.pendingApproval();
+          return sendOk("load_session", id, {
+            sessionId,
+            sessionFile,
+            messages,
+            pendingApproval: pending ?? null,
+          });
+        } catch (err) {
+          return fail(`failed to load session: ${errorMessage(err)}`);
+        }
+      }
+
+      case "list_sessions": {
+        const sessions: RpcSessionListItem[] = listSessions(cwd, xdgPaths).map((s) => ({
+          sessionId: s.id,
+          file: s.file,
+          updatedAt: s.updatedAt.toISOString(),
+          messageCount: s.messageCount,
+          preview: s.preview,
+        }));
+        return sendOk("list_sessions", id, { sessions });
+      }
+
+      default:
+        return fail(`unknown command: ${command}`);
+    }
+  };
+
+  let lineChain = Promise.resolve();
+  const reader = attachLfReader(input, (line) => {
+    lineChain = lineChain.then(() => (disposed ? undefined : handleLine(line)));
+  });
+
+  let disposePromise: Promise<void> | undefined;
+  const dispose = (): Promise<void> => {
+    if (disposePromise) return disposePromise;
+    disposed = true;
+    disposePromise = (async () => {
+      reader.stop();
+      await lineChain;
+      const run = activeRun;
+      if (run) {
+        if (!run.ac.signal.aborted) {
+          run.ac.abort(new DOMException("Server shutting down", "AbortError"));
+        }
+        await run.done;
+      }
+    })();
+    return disposePromise;
+  };
+
+  const closed = reader.eof.then(() => lineChain).finally(() => dispose());
+
+  return { closed, dispose };
+}
+
+export async function startRpc(
+  catalog: ResolvedCatalog,
+  xdgPaths: XdgPaths,
+  options: RpcOptions,
+  input: Readable = process.stdin,
+  output: Writable = process.stdout,
+): Promise<NodeJS.Signals | undefined> {
+  const server = createRpcServer(catalog, xdgPaths, options, input, output);
+
+  let exitSignal: NodeJS.Signals | undefined;
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (exitSignal) return;
+    exitSignal = sig;
+    void server.dispose();
+  };
+  const onSigint = () => onSignal("SIGINT");
+  const onSigterm = () => onSignal("SIGTERM");
+  const onSighup = () => onSignal("SIGHUP");
+
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  process.on("SIGHUP", onSighup);
+
+  try {
+    await server.closed;
+    return exitSignal;
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+    process.removeListener("SIGHUP", onSighup);
+  }
+}

@@ -1,7 +1,7 @@
 {
   "name": "@ai-patterns/freehand",
   "version": "0.2.0",
-  "description": "Interactive terminal UI, headless CLI (-p), and ACP v1 stdio server wrapping the Freehand harness on @ai-patterns/* and @earendil-works/pi-tui.",
+  "description": "Interactive terminal UI, headless CLI (-p), and JSONL RPC stdio server wrapping the Freehand harness on @ai-patterns/* and @earendil-works/pi-tui.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
   "repository": {
@@ -44,7 +44,6 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^2.15.0",
     "@ai-patterns/agent-loop": "^0.3.0",
     "@ai-patterns/conversation": "^0.2.0",
     "@ai-patterns/provider-anthropic": "^0.2.0",
