@@ -346,7 +346,8 @@ export function createRpcServer(
     const id = parsed.id;
     const fail = (msg: string) => sendError(msg, command, id);
 
-    switch (command) {
+    try {
+      switch (command) {
       case "prompt": {
         if (activeRun) return fail("a run is already active");
         if (!activeEntry) return fail("no model configured; call set_model or configure an API key first");
@@ -480,12 +481,19 @@ export function createRpcServer(
 
       default:
         return fail(`unknown command: ${command}`);
+      }
+    } catch (err) {
+      return fail(errorMessage(err));
     }
   };
 
   let lineChain = Promise.resolve();
   const reader = attachLfReader(input, (line) => {
-    lineChain = lineChain.then(() => (disposed ? undefined : handleLine(line)));
+    lineChain = lineChain
+      .then(() => (disposed ? undefined : handleLine(line)))
+      .catch((err) => {
+        sendError(errorMessage(err));
+      });
   });
 
   let disposePromise: Promise<void> | undefined;

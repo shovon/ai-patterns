@@ -909,3 +909,45 @@ test("freehand --mode rpc CLI subprocess serves JSONL over stdio cleanly and rej
     env.cleanup();
   }
 });
+
+test("RPC recovers input chain when a command handler throws and keeps serving subsequent commands", async () => {
+  const env = makeTempEnv("freehand-rpc-recover-");
+  try {
+    const { catalog } = makeFakeCatalog(async function* () {
+      yield textPart("ok");
+      yield { type: "end", reason: "stop" };
+    });
+
+    // Block `new_session` by placing a regular file where `sessionsRoot` expects a directory.
+    const blockedRoot = join(env.dir, "blocked-sessions-root");
+    writeFileSync(blockedRoot, "not-a-directory");
+    const brokenXdg: XdgPaths = {
+      ...env.xdgPaths,
+      sessionsRoot: blockedRoot,
+    };
+
+    const h = createTestHarness(catalog, brokenXdg, {
+      cwd: env.cwd,
+      sessionFile: env.sessionFile,
+    });
+    try {
+      const failed = await h.send({ id: "bad-1", type: "new_session" });
+      assert.equal(failed.ok, false);
+      assert.equal(failed.id, "bad-1");
+      assert.equal(failed.command, "new_session");
+      if (!failed.ok) assert.ok(failed.error.length > 0);
+
+      // Subsequent commands must still execute normally and shutdown must stay fulfilled.
+      const state = await h.send({ id: "after-1", type: "get_state" });
+      assert.equal(state.ok, true);
+      assert.equal(state.id, "after-1");
+      const yolo = await h.send({ id: "after-2", type: "set_yolo", yolo: true });
+      assert.equal(yolo.ok, true);
+      assert.equal(yolo.id, "after-2");
+    } finally {
+      await h.close();
+    }
+  } finally {
+    env.cleanup();
+  }
+});
