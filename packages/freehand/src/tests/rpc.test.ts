@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import {
   isText,
@@ -946,6 +946,115 @@ test("RPC recovers input chain when a command handler throws and keeps serving s
       assert.equal(yolo.id, "after-2");
     } finally {
       await h.close();
+    }
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("RPC honors stdout backpressure during streaming and still unblocks immediately on abort", async () => {
+  const env = makeTempEnv("freehand-rpc-backpressure-");
+  try {
+    const { catalog } = makeFakeCatalog(async function* (_p, _s, _m, signal) {
+      for (let i = 0; i < 40; i++) {
+        signal?.throwIfAborted();
+        await new Promise((r) => setTimeout(r, 2));
+        yield textPart(`chunk-${i}-${"x".repeat(64)}`);
+      }
+      yield { type: "end", reason: "stop" };
+    });
+
+    const stdin = new PassThrough();
+    const lines: RpcOutgoing[] = [];
+    const pendingCallbacks: Array<() => void> = [];
+    let pauseAfter = Number.POSITIVE_INFINITY;
+    let writeCalls = 0;
+
+    const slowOut = new Writable({
+      highWaterMark: 16,
+      write(chunk: Buffer | string, _enc, cb) {
+        writeCalls++;
+        const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        for (const l of text.split("\n")) {
+          if (l) lines.push(JSON.parse(l) as RpcOutgoing);
+        }
+        if (writeCalls >= pauseAfter) {
+          pendingCallbacks.push(() => cb());
+        } else {
+          cb();
+        }
+      },
+    });
+
+    const server = createRpcServer(
+      catalog,
+      env.xdgPaths,
+      { cwd: env.cwd, sessionFile: env.sessionFile, log: () => {} },
+      stdin,
+      slowOut,
+    );
+
+    try {
+      // Allow ack + run_start + turn_start + first delta, then stall mid-stream.
+      pauseAfter = 4;
+      stdin.write(`${JSON.stringify({ id: "bp-1", type: "prompt", input: "stream" })}\n`);
+      await new Promise((r) => setTimeout(r, 60));
+
+      // Mid-stream backpressure must halt further writes to stdout until drain.
+      const stalledWrites = writeCalls;
+      assert.equal(stalledWrites, 4, `expected mid-stream stall at 4 writes, got ${stalledWrites}`);
+      assert.equal(pendingCallbacks.length, 1);
+
+      // Releasing buffered writes drains and lets the run finish cleanly.
+      pauseAfter = Number.POSITIVE_INFINITY;
+      while (pendingCallbacks.length > 0) pendingCallbacks.shift()!();
+
+      const deadline = Date.now() + 5000;
+      while (
+        !lines.some((r) => r.type === "run_end") &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(lines.some((r) => r.type === "run_end" && r.status === "done"));
+      assert.equal(
+        lines.filter((r) => r.type === "text_delta").length,
+        40,
+      );
+
+      // Now stall mid-stream again and verify `abort` unblocks immediately without deadlocking.
+      lines.length = 0;
+      writeCalls = 0;
+      pauseAfter = 4;
+      stdin.write(`${JSON.stringify({ id: "bp-2", type: "prompt", input: "stall-and-abort" })}\n`);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(writeCalls, 4);
+
+      stdin.write(`${JSON.stringify({ id: "bp-abort", type: "abort" })}\n`);
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Release stdout to flush buffered abort response + run_end.
+      pauseAfter = Number.POSITIVE_INFINITY;
+      while (pendingCallbacks.length > 0) pendingCallbacks.shift()!();
+      const abortDeadline = Date.now() + 5000;
+      while (
+        !lines.some((r) => r.type === "run_end") &&
+        Date.now() < abortDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(
+        lines.some((r) => r.type === "run_end" && r.status === "aborted"),
+      );
+      assert.ok(
+        lines.filter((r) => r.type === "text_delta").length < 40,
+        "expected abort to stop streaming before all 40 chunks",
+      );
+    } finally {
+      pauseAfter = Number.POSITIVE_INFINITY;
+      while (pendingCallbacks.length > 0) pendingCallbacks.shift()!();
+      stdin.end();
+      await server.closed;
     }
   } finally {
     env.cleanup();

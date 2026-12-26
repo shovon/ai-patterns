@@ -264,18 +264,66 @@ export function createRpcServer(
   let runner = makeRunner(sessionFile);
   let activeRun: ActiveRun | undefined;
   let disposed = false;
+  const serverAc = new AbortController();
 
-  const writeRecord = (record: RpcOutgoing): void => {
-    if (!output.writableEnded && !output.destroyed) {
-      output.write(`${JSON.stringify(record)}\n`);
+  const waitForDrain = (signal?: AbortSignal): Promise<void> => {
+    if (
+      output.writableEnded ||
+      output.destroyed ||
+      !output.writableNeedDrain ||
+      serverAc.signal.aborted ||
+      signal?.aborted
+    ) {
+      return Promise.resolve();
     }
+    return new Promise<void>((resolveWait) => {
+      const finish = () => {
+        output.off("drain", finish);
+        output.off("close", finish);
+        output.off("error", finish);
+        serverAc.signal.removeEventListener("abort", finish);
+        signal?.removeEventListener("abort", finish);
+        resolveWait();
+      };
+      output.once("drain", finish);
+      output.once("close", finish);
+      output.once("error", finish);
+      serverAc.signal.addEventListener("abort", finish, { once: true });
+      signal?.addEventListener("abort", finish, { once: true });
+    });
   };
 
-  const sendOk = (command: RpcCommand["type"], id?: string, data?: unknown): void =>
-    writeRecord({ type: "response", ...(id !== undefined && { id }), command, ok: true, ...(data !== undefined && { data }) });
+  const writeRecord = (record: RpcOutgoing, signal?: AbortSignal): Promise<void> => {
+    if (output.writableEnded || output.destroyed) return Promise.resolve();
+    const ok = output.write(`${JSON.stringify(record)}\n`);
+    return ok ? Promise.resolve() : waitForDrain(signal);
+  };
 
-  const sendError = (error: string, command?: string, id?: string): void =>
-    writeRecord({ type: "response", ...(id !== undefined && { id }), ...(command !== undefined && { command }), ok: false, error });
+  const sendOk = (
+    command: RpcCommand["type"],
+    id?: string,
+    data?: unknown,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    writeRecord(
+      {
+        type: "response",
+        ...(id !== undefined && { id }),
+        command,
+        ok: true,
+        ...(data !== undefined && { data }),
+      },
+      signal,
+    );
+
+  const sendError = (error: string, command?: string, id?: string): Promise<void> =>
+    writeRecord({
+      type: "response",
+      ...(id !== undefined && { id }),
+      ...(command !== undefined && { command }),
+      ok: false,
+      error,
+    });
 
   const launchRun = (
     command: "prompt" | "resume",
@@ -290,21 +338,22 @@ export function createRpcServer(
     const run: ActiveRun = { ac, done };
     activeRun = run;
 
-    sendOk(command, id);
+    const ack = sendOk(command, id, undefined, ac.signal);
 
     void (async () => {
       let approvalCall: ToolCall | undefined;
       let runError: unknown;
       let failed = false;
-      writeRecord({ type: "run_start" });
+      await ack;
+      await writeRecord({ type: "run_start" }, ac.signal);
       try {
         for await (const ev of startStream(ac.signal)) {
           if (ev.type === "notice") {
             const serialized = serializeNotice(ev.notice);
-            if (serialized) writeRecord({ type: "notice", notice: serialized });
+            if (serialized) await writeRecord({ type: "notice", notice: serialized }, ac.signal);
           } else {
             if (ev.type === "approval_needed") approvalCall = ev.call;
-            writeRecord(ev);
+            await writeRecord(ev, ac.signal);
           }
         }
       } catch (err) {
@@ -315,13 +364,13 @@ export function createRpcServer(
         if (activeRun === run) activeRun = undefined;
         const stats = runner.snapshot().stats;
         if (ac.signal.aborted) {
-          writeRecord({ type: "run_end", status: "aborted", stats });
+          await writeRecord({ type: "run_end", status: "aborted", stats }, ac.signal);
         } else if (failed) {
-          writeRecord({ type: "run_end", status: "error", error: errorMessage(runError), stats });
+          await writeRecord({ type: "run_end", status: "error", error: errorMessage(runError), stats }, ac.signal);
         } else if (approvalCall) {
-          writeRecord({ type: "run_end", status: "approval_needed", call: approvalCall, stats });
+          await writeRecord({ type: "run_end", status: "approval_needed", call: approvalCall, stats }, ac.signal);
         } else {
-          writeRecord({ type: "run_end", status: "done", stats });
+          await writeRecord({ type: "run_end", status: "done", stats }, ac.signal);
         }
         resolveDone();
       }
@@ -491,15 +540,14 @@ export function createRpcServer(
   const reader = attachLfReader(input, (line) => {
     lineChain = lineChain
       .then(() => (disposed ? undefined : handleLine(line)))
-      .catch((err) => {
-        sendError(errorMessage(err));
-      });
+      .catch((err) => sendError(errorMessage(err)));
   });
 
   let disposePromise: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
     if (disposePromise) return disposePromise;
     disposed = true;
+    serverAc.abort();
     disposePromise = (async () => {
       reader.stop();
       await lineChain;
