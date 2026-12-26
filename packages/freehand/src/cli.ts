@@ -1,42 +1,21 @@
 // CLI entry point for `@ai-patterns/freehand`:
 // - `freehand acp` / `--acp` starts the ACP v1 stdio server (`src/acp.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
-// - `-p` / `--print` (or piped stdin) composes `agentWith()` directly as a canonical `Provider`
+// - `-p` / `--print` (or piped stdin) drives `createFreehandRunner()` directly
 
 import { existsSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { resolve } from "node:path";
-import {
-  isEnd,
-  isReasoning,
-  isText,
-  isToolCall,
-  textPart,
-  user,
-} from "@ai-patterns/conversation";
-import { agentWith, type Answer } from "@ai-patterns/agent-loop";
-import {
-  createBashPolicy,
-  strictSequential,
-  withApproval,
-} from "./approval.ts";
-import { BASH_TOOL_SPEC, bashIn, commandOf } from "./bash.ts";
+import type { ToolCall } from "@ai-patterns/conversation";
+import { commandOf } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
   loadCatalogConfig,
   type ResolvedCatalog,
 } from "./catalog.ts";
-import {
-  capped,
-  pipe,
-  resilient,
-  withPromptGuard,
-  type NoticeSink,
-} from "./decorators.ts";
-import { createCallProcesses } from "./handles.ts";
-import { createMeter } from "./meter.ts";
-import { freehandSystem } from "./prompt.ts";
+import { defaultLine } from "./meter.ts";
+import { createFreehandRunner, type RunnerEvent } from "./runner.ts";
 import { freehandSession } from "./session.ts";
 import {
   latestSession,
@@ -171,35 +150,6 @@ export async function runPrint(
   initialModel?: string,
   yolo = false,
 ): Promise<number> {
-  // ── Flat headless composition root (~10 lines, zero options-bag factory) ──
-  const onNotice: NoticeSink = (n) => {
-    switch (n.type) {
-      case "turn_start":
-        process.stderr.write(`\n[turn ${n.turn} · waiting…]\n`);
-        break;
-      case "retry_transient":
-        process.stderr.write(
-          `[harness] transient error, retrying (${n.attempt}/${n.max})…\n`,
-        );
-        break;
-      case "retry_empty":
-        process.stderr.write(
-          `[harness] empty reply, retrying (${n.attempt}/${n.max})…\n`,
-        );
-        break;
-      case "transcript_edited":
-        process.stderr.write(
-          `[harness] transcript edited (${n.before} → ${n.after} msgs)\n`,
-        );
-        break;
-      case "transcript_reverted":
-        process.stderr.write(
-          `[harness] transcript edit reverted: ${n.error instanceof Error ? n.error.message : String(n.error)}\n`,
-        );
-        break;
-    }
-  };
-
   let entry;
   try {
     entry = catalog.resolve(initialModel);
@@ -209,26 +159,13 @@ export async function runPrint(
     );
     return 1;
   }
-  const processes = createCallProcesses();
-  const meter = createMeter(entry.price);
-  const system = freehandSystem(sessionFile, cwd);
-  const tools = [bashIn(cwd, processes)];
-  const policy = createBashPolicy(yolo);
-  const session = freehandSession(sessionFile, {
-    check: () => entry.makeCheck?.(system, [BASH_TOOL_SPEC]),
-    footer: meter.line,
-    onNotice,
+  const session = freehandSession(sessionFile);
+  const runner = createFreehandRunner({
+    cwd,
+    session,
+    model: entry,
+    yolo,
   });
-
-  const model = resilient(entry.model, session, meter, onNotice);
-  const dispatch = yolo
-    ? (answer: Answer) => strictSequential(answer, processes)
-    : withApproval(policy, processes);
-  const agent = pipe(
-    agentWith(model, tools, session, dispatch),
-    capped(meter),
-    withPromptGuard(session),
-  );
 
   const ac = new AbortController();
   let exitSignal: NodeJS.Signals | undefined;
@@ -250,65 +187,120 @@ export async function runPrint(
   process.on("SIGHUP", onSighup);
 
   process.stderr.write(`[harness] model: ${entry.id}\n`);
-  const scope = processes.scope();
   let inReasoning = false;
   let wroteText = false;
 
-  try {
-    const messages = [...(await session.messages()), user(textPart(fullPrompt))];
-    for await (const chunk of agent({ system, messages, signal: ac.signal })) {
-      if (isReasoning(chunk)) {
-        if (!inReasoning) {
-          inReasoning = true;
-          process.stderr.write("[thinking] ");
-        }
-        process.stderr.write(chunk.text);
-      } else if (isText(chunk)) {
-        if (inReasoning) {
-          inReasoning = false;
-          process.stderr.write("\n");
-        }
-        wroteText = true;
-        process.stdout.write(chunk.text);
-      } else if (isToolCall(chunk)) {
-        let announcedStart = false;
-        scope.watch(chunk.id, (snap, delta, handle) => {
-          if (snap.status === "awaiting_approval") {
-            handle.respond({
-              kind: "deny",
-              reason:
-                "headless print mode; pass --yolo to auto-approve mutating bash commands",
-            });
-          } else if (snap.status === "running" && !announcedStart) {
-            announcedStart = true;
-            process.stderr.write(`\n$ ${commandOf(snap.call)}\n`);
-          }
-          if (delta) {
-            process.stderr.write(delta.text);
-          }
-          if (snap.status === "done") {
-            if (snap.denied) {
+  const printDenyReply = {
+    kind: "deny" as const,
+    reason:
+      "headless print mode; pass --yolo to auto-approve mutating bash commands",
+  };
+
+  const drainStream = async (initial: AsyncIterable<RunnerEvent>) => {
+    let stream = initial;
+    for (;;) {
+      let pending: ToolCall | undefined;
+      for await (const ev of stream) {
+        switch (ev.type) {
+          case "turn_start":
+            process.stderr.write(`\n[turn ${ev.turn} · waiting…]\n`);
+            break;
+          case "notice":
+            switch (ev.notice.type) {
+              case "retry_transient":
+                process.stderr.write(
+                  `[harness] transient error, retrying (${ev.notice.attempt}/${ev.notice.max})…\n`,
+                );
+                break;
+              case "retry_empty":
+                process.stderr.write(
+                  `[harness] empty reply, retrying (${ev.notice.attempt}/${ev.notice.max})…\n`,
+                );
+                break;
+              case "transcript_edited":
+                process.stderr.write(
+                  `[harness] transcript edited (${ev.notice.before} → ${ev.notice.after} msgs)\n`,
+                );
+                break;
+              case "transcript_reverted":
+                process.stderr.write(
+                  `[harness] transcript edit reverted: ${ev.notice.error instanceof Error ? ev.notice.error.message : String(ev.notice.error)}\n`,
+                );
+                break;
+            }
+            break;
+          case "reasoning_delta":
+            if (!inReasoning) {
+              inReasoning = true;
+              process.stderr.write("[thinking] ");
+            }
+            process.stderr.write(ev.text);
+            break;
+          case "text_delta":
+            if (inReasoning) {
+              inReasoning = false;
+              process.stderr.write("\n");
+            }
+            wroteText = true;
+            process.stdout.write(ev.text);
+            break;
+          case "tool_start":
+            process.stderr.write(`\n$ ${commandOf(ev.call)}\n`);
+            break;
+          case "bash_output":
+            process.stderr.write(ev.chunk.text);
+            break;
+          case "tool_done":
+            if (ev.denied) {
               process.stderr.write(
-                `\n$ ${commandOf(snap.call) || snap.call.name}\n[bash denied] ${snap.output}\n`,
+                `\n$ ${commandOf(ev.call) || ev.call.name}\n[bash denied] ${ev.output}\n`,
               );
             } else {
               process.stderr.write(
-                `[bash ${snap.ok ? "ok" : "error"} · ${(snap.elapsedMs / 1000).toFixed(1)}s]\n`,
+                `[bash ${ev.ok ? "ok" : "error"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
-          }
-        });
-      } else if (isEnd(chunk)) {
-        if (inReasoning) {
-          inReasoning = false;
-          process.stderr.write("\n");
+            break;
+          case "approval_needed":
+            pending = ev.call;
+            break;
+          case "turn_end":
+            if (inReasoning) {
+              inReasoning = false;
+              process.stderr.write("\n");
+            }
+            if (wroteText) {
+              process.stdout.write("\n");
+              wroteText = false;
+            }
+            process.stderr.write(`${defaultLine(runner.snapshot().stats)}\n`);
+            break;
+          case "tool_call":
+            break;
         }
-        if (wroteText) {
-          process.stdout.write("\n");
-          wroteText = false;
-        }
-        process.stderr.write(`${meter.line()}\n`);
       }
+      if (!pending) break;
+      stream = runner.resume(
+        pending.id,
+        yolo ? { kind: "allow" } : printDenyReply,
+        ac.signal,
+      );
+    }
+  };
+
+  try {
+    const persisted = await runner.pendingApproval();
+    if (persisted) {
+      await drainStream(
+        runner.resume(
+          persisted.id,
+          yolo ? { kind: "allow" } : printDenyReply,
+          ac.signal,
+        ),
+      );
+    }
+    if (!ac.signal.aborted) {
+      await drainStream(runner.run(fullPrompt, ac.signal));
     }
     if (ac.signal.aborted) {
       process.stderr.write("[harness] aborted.\n");
@@ -326,7 +318,6 @@ export async function runPrint(
     );
     return 1;
   } finally {
-    scope.close();
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
     process.removeListener("SIGHUP", onSighup);

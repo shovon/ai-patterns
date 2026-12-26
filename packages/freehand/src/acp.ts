@@ -1,6 +1,6 @@
 // ACP (Agent Client Protocol, v1) stdio server frontend.
-// Composes `agentWith()` directly as a canonical `Provider<AnyMessage, Part>` per session,
-// latching onto `processes.of(call.id)` handles for permissions and live stdout over JSON-RPC 2.0 NDJSON.
+// Holds one `(FreehandSession, FreehandRunner)` dyad per sessionId and drives
+// `runner.run()` / `runner.resume()` around `session/request_permission` over NDJSON.
 
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -23,59 +23,35 @@ import {
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
 import {
-  isEnd,
   isReasoning,
   isText,
   isToolCall,
   isToolResult,
+  pendingToolCalls,
   textPart,
-  user,
   type AnyMessage,
   type End,
   type FilePart,
   type Part,
-  type Provider,
   type TextPart,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
-import {
-  createBashPolicy,
-  withApproval,
-  type ApprovalReply,
-  type BashPolicy,
-} from "./approval.ts";
-import {
-  BASH_TOOL_SPEC,
-  bashIn,
-  clipOutput,
-  commandOf,
-  MAX_OUTPUT_CHARS,
-} from "./bash.ts";
+import type { ApprovalReply } from "./approval.ts";
+import { clipOutput, commandOf, MAX_OUTPUT_CHARS } from "./bash.ts";
 import type { ModelEntry, ResolvedCatalog } from "./catalog.ts";
 import {
-  capped,
   combineSignals,
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
-  pipe,
-  resilient,
   TurnLimitError,
-  withPromptGuard,
-  type NoticeSink,
+  type HarnessNotice,
 } from "./decorators.ts";
 import {
-  createCallProcesses,
-  type CallProcessRegistry,
-} from "./handles.ts";
-import { createMeter, type Meter } from "./meter.ts";
-import { freehandSystem } from "./prompt.ts";
-import {
-  freehandSession,
-  readTranscript,
-  type FreehandSession,
-} from "./session.ts";
+  createFreehandRunner,
+  type FreehandRunner,
+} from "./runner.ts";
+import { freehandSession, readTranscript } from "./session.ts";
 import {
   listSessions,
   newSessionFile,
@@ -270,12 +246,7 @@ type AcpSession = {
   readonly id: string;
   readonly cwd: string;
   readonly file: string;
-  readonly agent: Provider<AnyMessage, Part>;
-  readonly session: FreehandSession;
-  readonly processes: CallProcessRegistry;
-  readonly meter: Meter;
-  readonly policyState: BashPolicy;
-  readonly system: readonly TextPart[];
+  readonly runner: FreehandRunner;
   activeEntry: ModelEntry;
   client: AgentContext;
   notifyChain: Promise<void>;
@@ -284,7 +255,7 @@ type AcpSession = {
 };
 
 const buildModeState = (s: AcpSession): SessionModeState => ({
-  currentModeId: s.policyState.isYolo() ? "yolo" : "ask",
+  currentModeId: s.runner.snapshot().yolo ? "yolo" : "ask",
   availableModes: [
     {
       id: "ask",
@@ -328,7 +299,7 @@ const buildConfigOptions = (
       description: "Controls whether mutating bash commands ask for approval.",
       category: "mode",
       type: "select",
-      currentValue: s.policyState.isYolo() ? "yolo" : "ask",
+      currentValue: s.runner.snapshot().yolo ? "yolo" : "ask",
       options: [
         {
           value: "ask",
@@ -403,17 +374,42 @@ export function createAcpServer(
   };
 
   const emitUsage = (s: AcpSession): void => {
-    const stats = s.meter.stats();
-    const size = s.activeEntry.meta?.contextWindow ?? 0;
+    const snap = s.runner.snapshot();
+    const size = snap.contextWindow ?? 0;
     void emitUpdate(s, {
       sessionUpdate: "usage_update",
-      used: stats.context,
+      used: snap.stats.context,
       size,
       cost: {
-        amount: Number(stats.dollars.toFixed(6)),
+        amount: Number(snap.stats.dollars.toFixed(6)),
         currency: "USD",
       },
     });
+  };
+
+  const logNotice = (id: string, n: HarnessNotice) => {
+    switch (n.type) {
+      case "retry_transient":
+        log(
+          `[acp:${id}] transient error (${n.error instanceof Error ? n.error.message : String(n.error)}), retrying (${n.attempt}/${n.max})`,
+        );
+        break;
+      case "retry_empty":
+        log(`[acp:${id}] empty reply, retrying (${n.attempt}/${n.max})`);
+        break;
+      case "transcript_edited":
+        log(
+          `[acp:${id}] transcript edited on disk (${n.before} -> ${n.after} msgs)`,
+        );
+        break;
+      case "transcript_reverted":
+        log(
+          `[acp:${id}] transcript edit reverted: ${n.error instanceof Error ? n.error.message : String(n.error)}`,
+        );
+        break;
+      case "turn_start":
+        break;
+    }
   };
 
   const createSessionState = (
@@ -423,73 +419,25 @@ export function createAcpServer(
     client: AgentContext,
   ): AcpSession => {
     const activeEntry = catalog.resolve(config.defaultModel);
-    const processes = createCallProcesses();
-    const meter = createMeter(activeEntry.price);
-    const policyState = createBashPolicy(defaultYolo);
-    const system = freehandSystem(file, cwd);
-    const tools = [bashIn(cwd, processes)];
-    const liveTools = new Map<string, LiveToolBuffer>();
-
-    const onNotice: NoticeSink = (n) => {
-      switch (n.type) {
-        case "retry_transient":
-          log(
-            `[acp:${id}] transient error (${n.error instanceof Error ? n.error.message : String(n.error)}), retrying (${n.attempt}/${n.max})`,
-          );
-          break;
-        case "retry_empty":
-          log(`[acp:${id}] empty reply, retrying (${n.attempt}/${n.max})`);
-          break;
-        case "transcript_edited":
-          log(
-            `[acp:${id}] transcript edited on disk (${n.before} -> ${n.after} msgs)`,
-          );
-          break;
-        case "transcript_reverted":
-          log(
-            `[acp:${id}] transcript edit reverted: ${n.error instanceof Error ? n.error.message : String(n.error)}`,
-          );
-          break;
-        case "turn_start":
-          break;
-      }
-    };
-
-    let state!: AcpSession;
-    const session = freehandSession(file, {
-      check: () => state.activeEntry.makeCheck?.(system, [BASH_TOOL_SPEC]),
-      footer: meter.line,
-      onNotice,
-    });
-
-    const model = resilient(
-      (req) => state.activeEntry.model(req),
+    const session = freehandSession(file);
+    const runner = createFreehandRunner({
+      cwd,
       session,
-      meter,
-      onNotice,
-    );
-    const agent = pipe(
-      agentWith(model, tools, session, withApproval(policyState, processes)),
-      capped(meter, { maxTurns, maxDollars }),
-      withPromptGuard(session),
-    );
-
-    state = {
+      model: activeEntry,
+      yolo: defaultYolo,
+      maxTurns,
+      maxDollars,
+    });
+    return {
       id,
       cwd,
       file,
-      agent,
-      session,
-      processes,
-      meter,
-      policyState,
-      system,
+      runner,
       activeEntry,
       client,
       notifyChain: Promise.resolve(),
-      liveTools,
+      liveTools: new Map<string, LiveToolBuffer>(),
     };
-    return state;
   };
 
   const askViaAcp = async (
@@ -567,7 +515,6 @@ export function createAcpServer(
       const closing = [...sessions.values()];
       await Promise.allSettled(closing.map((s) => cancelSessionTurn(s)));
       for (const s of closing) {
-        s.processes.clear();
         for (const buf of s.liveTools.values()) {
           if (buf.timer) clearTimeout(buf.timer);
         }
@@ -695,7 +642,6 @@ export function createAcpServer(
       const s = sessions.get(params.sessionId);
       if (!s) return {};
       await cancelSessionTurn(s);
-      s.processes.clear();
       sessions.delete(params.sessionId);
       return {};
     })
@@ -708,7 +654,7 @@ export function createAcpServer(
           `unsupported mode: ${params.modeId}`,
         );
       }
-      s.policyState.setYolo(params.modeId === "yolo");
+      s.runner.setYolo(params.modeId === "yolo");
       await emitUpdate(s, {
         sessionUpdate: "current_mode_update",
         currentModeId: params.modeId,
@@ -739,7 +685,7 @@ export function createAcpServer(
                 `unsupported mode: ${params.value}`,
               );
             }
-            s.policyState.setYolo(params.value === "yolo");
+            s.runner.setYolo(params.value === "yolo");
             await emitUpdate(s, {
               sessionUpdate: "current_mode_update",
               currentModeId: params.value,
@@ -756,7 +702,7 @@ export function createAcpServer(
                   ? catalog.resolve(`${next.baseId}:${s.activeEntry.variant}`)
                   : next;
               s.activeEntry = keepVariant;
-              s.meter.setPrice(keepVariant.price);
+              s.runner.setModel(keepVariant);
             } catch (err) {
               throw RequestError.invalidParams(
                 { value: params.value },
@@ -773,7 +719,7 @@ export function createAcpServer(
             try {
               const next = catalog.resolve(ref);
               s.activeEntry = next;
-              s.meter.setPrice(next.price);
+              s.runner.setModel(next);
             } catch (err) {
               throw RequestError.invalidParams(
                 { value: params.value },
@@ -825,7 +771,7 @@ export function createAcpServer(
         });
         s.activeTurn = { ac: turnAc, done };
 
-        const scope = s.processes.scope();
+        const pendingToolIds = new Set<string>();
         const flushToolOutput = (callId: string) => {
           const buf = s.liveTools.get(callId);
           if (!buf) return;
@@ -844,95 +790,116 @@ export function createAcpServer(
         };
 
         let lastEnd: End | undefined;
+        let pendingCall: ToolCall | undefined;
         try {
-          const messages = [
-            ...(await s.session.messages()),
-            user(...parts),
-          ];
-          for await (const chunk of s.agent({
-            system: s.system,
-            messages,
-            signal,
-          })) {
-            if (isReasoning(chunk)) {
+          const persistedPending = pendingToolCalls(await s.runner.messages());
+          if (persistedPending.length > 0) {
+            await s.runner.cancelPending();
+            for (const call of persistedPending) {
               void emitUpdate(s, {
-                sessionUpdate: "agent_thought_chunk",
-                content: { type: "text", text: chunk.text },
+                sessionUpdate: "tool_call_update",
+                toolCallId: call.id,
+                status: "failed",
+                content: textToolContent("user cancelled command"),
+                rawOutput: "user cancelled command",
               });
-            } else if (isText(chunk)) {
-              void emitUpdate(s, {
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: chunk.text },
-              });
-            } else if (isToolCall(chunk)) {
-              const cmd = commandOf(chunk);
-              const needsApproval = s.policyState.policy(chunk) === "ask";
-              s.liveTools.set(chunk.id, { text: "" });
-              void emitUpdate(s, {
-                sessionUpdate: "tool_call",
-                toolCallId: chunk.id,
-                title: cmd ? `$ ${cmd}` : chunk.name,
-                name: chunk.name,
-                kind: "execute",
-                status: needsApproval ? "pending" : "in_progress",
-                rawInput: chunk.input,
-              });
+            }
+          }
 
-              let asked = false;
-              let announcedRunning = !needsApproval;
-
-              scope.watch(chunk.id, (snap, delta, handle) => {
-                if (snap.status === "awaiting_approval" && !asked) {
-                  asked = true;
-                  void askViaAcp(s, snap.call, signal).then(
-                    (reply) => handle.respond(reply),
-                    () => handle.cancel(snap.call),
-                  );
-                } else if (snap.status === "running" && !announcedRunning) {
-                  announcedRunning = true;
+          let stream = s.runner.run(parts, signal);
+          for (;;) {
+            pendingCall = undefined;
+            for await (const ev of stream) {
+              switch (ev.type) {
+                case "reasoning_delta":
                   void emitUpdate(s, {
-                    sessionUpdate: "tool_call_update",
-                    toolCallId: chunk.id,
-                    status: "in_progress",
+                    sessionUpdate: "agent_thought_chunk",
+                    content: { type: "text", text: ev.text },
                   });
+                  break;
+                case "text_delta":
+                  void emitUpdate(s, {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: ev.text },
+                  });
+                  break;
+                case "tool_call": {
+                  const cmd = commandOf(ev.call);
+                  s.liveTools.set(ev.call.id, { text: "" });
+                  if (ev.needsApproval) pendingToolIds.add(ev.call.id);
+                  void emitUpdate(s, {
+                    sessionUpdate: "tool_call",
+                    toolCallId: ev.call.id,
+                    title: cmd ? `$ ${cmd}` : ev.call.name,
+                    name: ev.call.name,
+                    kind: "execute",
+                    status: ev.needsApproval ? "pending" : "in_progress",
+                    rawInput: ev.call.input,
+                  });
+                  break;
                 }
-                if (delta) {
-                  let buf = s.liveTools.get(chunk.id);
+                case "tool_start":
+                  if (pendingToolIds.delete(ev.call.id)) {
+                    void emitUpdate(s, {
+                      sessionUpdate: "tool_call_update",
+                      toolCallId: ev.call.id,
+                      status: "in_progress",
+                    });
+                  }
+                  break;
+                case "bash_output": {
+                  let buf = s.liveTools.get(ev.callId);
                   if (!buf) {
                     buf = { text: "" };
-                    s.liveTools.set(chunk.id, buf);
+                    s.liveTools.set(ev.callId, buf);
                   }
-                  buf.text += delta.text;
+                  buf.text += ev.chunk.text;
                   if (!buf.timer) {
                     buf.timer = setTimeout(
-                      () => flushToolOutput(chunk.id),
+                      () => flushToolOutput(ev.callId),
                       TOOL_OUTPUT_THROTTLE_MS,
                     );
                     buf.timer.unref();
                   }
+                  break;
                 }
-                if (snap.status === "done" || snap.status === "cancelled") {
-                  const buf = s.liveTools.get(chunk.id);
+                case "tool_done": {
+                  pendingToolIds.delete(ev.call.id);
+                  const buf = s.liveTools.get(ev.call.id);
                   if (buf?.timer) clearTimeout(buf.timer);
-                  s.liveTools.delete(chunk.id);
-                  const out = snap.output || buf?.text || "";
+                  s.liveTools.delete(ev.call.id);
+                  const out = ev.output || buf?.text || "";
                   const clipped = out ? clipOutput(out, MAX_OUTPUT_CHARS) : "";
-                  const failed = snap.status === "cancelled" || !snap.ok;
                   void emitUpdate(s, {
                     sessionUpdate: "tool_call_update",
-                    toolCallId: chunk.id,
-                    status: failed ? "failed" : "completed",
+                    toolCallId: ev.call.id,
+                    status: ev.ok ? "completed" : "failed",
                     ...(clipped && {
                       content: textToolContent(clipped),
                       rawOutput: clipped,
                     }),
                   });
+                  break;
                 }
-              });
-            } else if (isEnd(chunk)) {
-              lastEnd = chunk;
-              emitUsage(s);
+                case "approval_needed":
+                  pendingCall = ev.call;
+                  break;
+                case "notice":
+                  logNotice(s.id, ev.notice);
+                  break;
+                case "turn_end":
+                  lastEnd = ev.end;
+                  emitUsage(s);
+                  break;
+                case "turn_start":
+                  break;
+              }
             }
+            if (!pendingCall) break;
+            const reply = await askViaAcp(s, pendingCall, signal);
+            const nextCallId = pendingCall.id;
+            pendingCall = undefined;
+            stream = s.runner.resume(nextCallId, reply, signal);
           }
           await s.notifyChain;
           if (signal.aborted) {
@@ -940,6 +907,25 @@ export function createAcpServer(
           }
           return { stopReason: endReasonToStopReason(lastEnd?.reason) };
         } catch (err) {
+          for (const [callId, buf] of s.liveTools) {
+            if (buf.timer) clearTimeout(buf.timer);
+            const clipped = buf.text
+              ? clipOutput(buf.text, MAX_OUTPUT_CHARS)
+              : "";
+            void emitUpdate(s, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: callId,
+              status: "failed",
+              ...(clipped && {
+                content: textToolContent(clipped),
+                rawOutput: clipped,
+              }),
+            });
+          }
+          s.liveTools.clear();
+          if (pendingCall) {
+            await s.runner.cancelPending();
+          }
           await s.notifyChain;
           if (signal.aborted) {
             return { stopReason: "cancelled" };
@@ -949,7 +935,6 @@ export function createAcpServer(
           }
           throw err;
         } finally {
-          scope.close();
           for (const buf of s.liveTools.values()) {
             if (buf.timer) clearTimeout(buf.timer);
           }

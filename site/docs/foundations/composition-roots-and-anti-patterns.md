@@ -11,8 +11,8 @@
 > - Keep `Execute` decorators to at most one wrapper—never stack contravariant wrappers like `withLifecycle(withApproval(sequential))`.
 >
 > **Choose pragmatically inside your application:**
-> - **Keep the outer agent a `Provider` (`packages/freehand`):** Factor cohesive `Provider -> Provider` pipelines with `pipe()` (e.g. `resilient`, `capped`, `withPromptGuard`), compose `agentWith()` in ~10 flat lines per entrypoint, route live tool output & approvals through a **scoped call-handle registry** keyed by `call.id`, and pass one typed `NoticeSink` callback for non-tool telemetry.
-> - **Use a plain imperative runner (`demos/desktop-app`):** When you don't need outer `Provider` closure and prefer reading every retry, cap, approval, and lifecycle step top-to-bottom in one function, drive `model` and `answerWith(tools)` inside a plain `for` / `for await` loop emitting one app-level `HarnessEvent` union.
+> - **Keep the outer agent a `Provider` (piped combinators + scoped handles):** Factor cohesive `Provider -> Provider` pipelines with `pipe()` (e.g. `resilient`, `capped`, `withPromptGuard`), compose `agentWith()` in ~10 flat lines per entrypoint, route live tool output & approvals through a **scoped call-handle registry** keyed by `call.id`, and pass one typed `NoticeSink` callback for non-tool telemetry.
+> - **Use a per-conversation runner (`packages/freehand`, `demos/desktop-app`):** When you don't need outer `Provider` closure, expose a one-way `AsyncIterable` runner (`packages/freehand/src/runner.ts` using `agentWith()`'s native `pendingToolCalls` stop-and-resume, or a plain `for` / `for await` loop as in `demos/desktop-app`) emitting one app-level event union.
 - **Compile a declarative graph or workflow DSL to `Provider` (`demos/flow-studio`):** Only when workflows themselves must be authored visually, stored in a database, or hot-reloaded as data without code deploys. Interpret the DSL into a canonical `Provider<AnyMessage, Part>` so the DSL never leaks past the boundary; do not build a DSL engine for ordinary code-time control flow.
 
 ## Library Boundaries vs. Application Code
@@ -23,8 +23,8 @@ Closed options bags (`createAgent({ maxSteps, onError, beforeTool, approve, ... 
 |---|---|---|---|
 | **Reusable library or shared package** | Stay open to callers without upstream flags. | Plain `{ system, tools }` data, small `Provider -> Provider` or `Tool` helpers, canonical `Part | End` streams. | Closed `createAgent(opts)` options bag hiding `agentLoop()` / `agentWith()`. |
 | **Provider wire contract** | Compose with `append()`, `Session`, `cleaned()`, `traced()`, and `endpoint-*`. | Strictly `AsyncIterable<Part | End>` with out-of-band tool handles (`context.call?.id`) or callbacks. | Synthetic progress chunks yielded on a `Provider` stream, or `process.stdout.write` inside tools. |
-| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Default to named `Provider -> Provider` combinators composed with `pipe()` + `agentWith()` (`packages/freehand`), **or** a shared imperative runner (`demos/desktop-app`). Compile a declarative graph/DSL to `Provider` (`demos/flow-studio`) only when workflows must be data. | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls across entrypoints until limits drift, or inventing a workflow DSL for fixed code-time logic. |
-| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | Scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`, **or** one app-level `HarnessEvent` union from an imperative runner. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
+| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Default to a shared per-conversation runner over `agentWith()` (`packages/freehand/src/runner.ts`) or imperative loop (`demos/desktop-app`), **or** named `Provider -> Provider` combinators composed with `pipe()` when outer `Provider` closure is required. Compile a declarative graph/DSL to `Provider` (`demos/flow-studio`) only when workflows must be data. | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls across entrypoints until limits drift, or inventing a workflow DSL for fixed code-time logic. |
+| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | One app-level `AsyncIterable` event union with stop-and-resume approvals (`packages/freehand/src/runner.ts`, `demos/desktop-app`), **or** scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
 
 ## Harness Shapes: Combinators, Imperative Loops, and Data-Driven DSLs
 
@@ -38,7 +38,7 @@ When a call site attaches 1–3 independent concerns—such as one retry wrapper
 
 Because `agent` remains a standard `Provider<AnyMessage, Part>`, the same root can wrap `agent` with `traced()`, pass `agent` to `text()`, or expose `agent` over an HTTP endpoint (`@ai-patterns/endpoint-vercel-ui`, `@ai-patterns/endpoint-anthropic`) without modifying any helper.
 
-### 2. Multi-Concern Piped Combinators + Scoped Call Handles (`packages/freehand`)
+### 2. Multi-Concern Piped Combinators + Scoped Call Handles
 
 If you want a multi-concern harness (retries, rollback, metering, caps, approvals, live stdout) to **preserve `Provider<AnyMessage, Part>` closure**—so the exact same composed agent plugs into an agent-agnostic `createThread()`, `traced()`, `fallback()`, or `endpoint-*`—avoid the two traps that make raw decorator stacks unreadable:
 
@@ -47,7 +47,7 @@ If you want a multi-concern harness (retries, rollback, metering, caps, approval
 
 <<< ./composition-roots-and-anti-patterns.test.ts#piped-handles
 
-With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint (`cli.ts`, `tui.ts`, `acp.ts`) stays ~10 flat lines with zero options-bag factory and full `Provider` closure.
+With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint stays ~10 flat lines with zero options-bag factory and full `Provider` closure. When a sequential harness does not need outer `Provider` closure across its frontends, prefer wrapping `agentWith()` in a one-way `AsyncIterable` stop-and-resume runner (as in `packages/freehand/src/runner.ts`) to avoid maintaining a separate handle registry.
 
 > [!TIP]
 > **Graduating from flat `call.id` handles to a parented `SpanTree`:** Flat `createHandleRegistry()` handles work cleanly for single-level harnesses (one root agent with direct tools). Once tools spawn nested child `Provider`s with their own tools and interactive approvals (depth ≥ 2), upgrade to an `AsyncLocalStorage`-parented `SpanTree` with leaf-level global budgets and resource locks—see [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents).
@@ -66,7 +66,7 @@ By default, keep control flow in plain TypeScript (shapes 1–3 above) rather th
 
 When a workflow is data, make `Provider<AnyMessage, Part>` the compilation target of the interpreter (as in `demos/flow-studio`, which compiles a visual graph of LLM, tool, `agentLoop`, `fallback`, and `traced` nodes into a single `Provider` served live over `@ai-patterns/endpoint-anthropic`). Because the compiled engine emits only canonical `Part | End` chunks and honors `request.signal`, downstream callers—imperative loops, sub-agent tools, HTTP endpoints, and TUI/ACP hosts—compose with the DSL-backed agent without adopting the DSL runtime.
 
-| Criterion | Piped `Provider` Combinators + Scoped Handles (`packages/freehand`) | Plain Imperative Runner (`demos/desktop-app`) | Declarative Graph / Workflow DSL Compiled to `Provider` (`demos/flow-studio`) |
+| Criterion | Piped `Provider` Combinators + Scoped Handles | Plain / Stop-and-Resume Runner (`packages/freehand`, `demos/desktop-app`) | Declarative Graph / Workflow DSL Compiled to `Provider` (`demos/flow-studio`) |
 |---|---|---|---|
 | **When to choose** | Default when you want reusable, composable `Provider` closure in TypeScript. | Default when you want all control flow in one linear TypeScript function. | Only when workflows must be authored, stored, or hot-reloaded as data. |
 | **Outer agent is a `Provider`** | Yes — plugs directly into `createThread()`, `traced()`, `fallback()`, `endpoint-*`. | No — returns `Promise` / emits app-specific `HarnessEvent`. | Yes — interpreter compiles the graph/DSL into a canonical `Provider`. |
@@ -82,7 +82,7 @@ Higher-order wrappers over `Execute` (`(answer: Answer) => Execute`) wrap the in
 
 In the snippet above, `withLifecycle` is written on the outside of `withApproval`, yet `withApproval` runs first. Reversing the runtime order (for example, to emit a `pending` tool card *before* prompting for permission) requires flipping the syntactic nesting to `withApproval(withLifecycle(sequential, ...))`—a subtle trap for both humans and coding agents.
 
-Keep `Execute` decorators to **at most one wrapper**. Either let a single `withApproval` gate update a keyed call handle (eliminating `withToolLifecycle` altogether, as in `packages/freehand/src/approval.ts`), or write multi-step tool execution imperatively inside your `Execute` function or turn loop so top-to-bottom code order matches runtime order.
+Keep `Execute` decorators to **at most one wrapper**. Either let a single `Execute` gate pause on `pendingToolCalls` / update a keyed call handle (eliminating `withToolLifecycle` altogether), or write multi-step tool execution imperatively inside your `Execute` function or turn loop so top-to-bottom code order matches runtime order.
 
 ## Pure `Provider` Streams vs. App Event Streams
 
@@ -102,16 +102,16 @@ Preserve two hard boundaries on `Provider` and `Tool`:
 Keeping `Provider` streams strictly `Part | End` gives you three clean ways to drive a UI without scattering closures:
 
 - **Scripts and simple CLIs:** Passing 1–2 callbacks (`onOutput`, `onNotice`) directly at the call site is lightweight and avoids ceremony.
-- **Composable agents with rich TUIs / RPC servers (`packages/freehand`):** Keep `agent` a pure `Provider`, publish live tool stdout and approval requests into a scoped handle registry keyed by `call.id` (`scope.watch(call.id, fn)`), and pass one typed `NoticeSink` for non-tool notices.
-- **Imperative app harnesses (`demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated union (`HarnessEvent`) consumed by a single UI subscriber.
+- **Composable agents preserving outer `Provider` closure:** Keep `agent` a pure `Provider`, publish live tool stdout and approval requests into a scoped handle registry keyed by `call.id` (`scope.watch(call.id, fn)`), and pass one typed `NoticeSink` for non-tool notices.
+- **App-level runners (`packages/freehand/src/runner.ts`, `demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated event union consumed by a single UI loop.
 
 ### Agent-Agnostic Thread Runners (When They Fit)
 
-When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards, or a TUI using scoped call handles (`packages/freehand/src/thread.ts`)—an agent-agnostic runner over `(Provider, Session)` keeps `send()`, `cancel()`, prompt queueing, and history access reusable across every agent:
+When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards—an agent-agnostic runner over `(Provider, Session)` keeps `send()`, `cancel()`, prompt queueing, and history access reusable across every agent:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#thread-boundary
 
-Notice why this works cleanly with scoped call handles: `thread.ts` emits canonical `tool_call` events without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly inside its single `thread.subscribe()` handler. If instead you use an imperative runner without `Provider` closure, let the runner own its domain `HarnessEvent` union directly rather than pushing 6–8 sideband closures around an "agnostic" wrapper.
+Notice why this works cleanly with scoped call handles: `createThread` emits canonical `tool_call` events without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly inside its single `thread.subscribe()` handler. If instead you use a per-conversation runner without outer `Provider` closure (as in `packages/freehand/src/runner.ts`), let the runner own its domain event union directly rather than pushing 6–8 sideband closures around an "agnostic" wrapper.
 
 ### Multi-Session Single-Flight Registry
 
@@ -123,7 +123,7 @@ Match the concurrency structure to the transport rather than forcing every front
 
 | Surface | Concurrent Sessions | Same-Session Overlap | Transport-Specific Invariant |
 |---|---|---|---|
-| **Interactive TUI (`thread.ts`)** | 1 active pane | FIFO prompt queue | Drain queued prompts and restore cancelled text into the editor on `Esc`. |
+| **Interactive TUI (`tui.ts`)** | 1 active pane | FIFO prompt queue | Drain queued prompts and restore cancelled text into the editor on `Esc`. |
 | **Desktop / Electron IPC (`threads.ts`)** | N threads over IPC | Reject (`Error`) | Lock branch navigation (`goTo`) while streaming; abort and await `done` before SQLite `remove`. |
 | **ACP Server (`acp.ts`)** | N sessions over 1 stdio pipe | Reject (`RequestError.invalidParams`) | Link external RPC `reqSignal`; serialize async `session/update` writes so `tool_call` precedes `requestPermission`. |
 | **Single-Server HTTP `/stop`** | N runs in memory | New `runId` per `POST` | Decouple background `AbortController` from `req.signal`; abort and await `finished` only on `POST /:runId/stop`. |
@@ -144,8 +144,8 @@ When a tool or background job spawns a child agent with a different model, tight
 
 When multiple entrypoints in the **same application**—such as a headless CLI (`-p`), interactive TUI, and ACP/HTTP server—must enforce the same retries, rollback logic, turn/cost budgets, and approval policy, avoid copy-pasting raw nested stacks. Share the invariants in one of two ways:
 
-- **As named `Provider -> Provider` combinators (`packages/freehand`):** Factor `resilient()`, `capped(meter)` (with shared defaults), and `withPromptGuard(session)` so each entrypoint composes `agentWith()` in ~10 flat lines while keeping `--yolo`, model switching, and transport-specific caps open.
-- **As a shared app-local imperative runner (`demos/desktop-app`):** Extract one `runHarnessTurn()` function if you don't need outer `Provider` closure.
+- **As named `Provider -> Provider` combinators:** Factor `resilient()`, `capped(meter)` (with shared defaults), and `withPromptGuard(session)` so each entrypoint composes `agentWith()` in ~10 flat lines while keeping `--yolo`, model switching, and transport-specific caps open.
+- **As a shared app-local runner (`packages/freehand/src/runner.ts`, `demos/desktop-app`):** Extract one per-conversation runner function if you don't need outer `Provider` closure across frontends.
 
 ## Boundary Check Table
 

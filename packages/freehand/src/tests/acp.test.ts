@@ -978,3 +978,73 @@ test("freehand acp CLI subprocess responds to initialize over stdio without bloc
     if (child.exitCode === null) child.kill("SIGTERM");
   }
 });
+
+test("ACP session/load resolves persisted pending approvals before running a new prompt", async () => {
+  const env = makeTempEnv("freehand-acp-persisted-pending-");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(env.cwd, { recursive: true });
+  const sessionsDir = sessionsDirForCwd(env.cwd, env.xdgPaths);
+  mkdirSync(sessionsDir, { recursive: true });
+
+  const sessionId = "2026-12-26T04-00-00-persisted";
+  const file = join(sessionsDir, `${sessionId}.json`);
+  writeFileSync(
+    file,
+    JSON.stringify([
+      { from: "user", content: [{ type: "text", text: "old prompt" }] },
+      {
+        from: "model",
+        content: [
+          {
+            type: "tool_call",
+            id: "c_stale",
+            name: "bash",
+            input: { command: "touch should-not-run.txt" },
+          },
+        ],
+        end: "stop",
+      },
+    ]),
+  );
+
+  try {
+    const { catalog } = makeFakeCatalog(async function* () {
+      yield textPart("accepted fresh prompt");
+      yield { type: "end", reason: "stop" };
+    });
+
+    const pair = await connectPair(catalog, env.xdgPaths, {
+      defaultCwd: env.cwd,
+    });
+    try {
+      await pair.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      await pair.agent.request(methods.agent.session.load, {
+        sessionId,
+        cwd: env.cwd,
+        mcpServers: [],
+      });
+
+      const res = await pair.agent.request(methods.agent.session.prompt, {
+        sessionId,
+        prompt: [{ type: "text", text: "new prompt after restart" }],
+      });
+      assert.equal(res.stopReason, "end_turn");
+      assert.equal(existsSync(join(env.cwd, "should-not-run.txt")), false);
+      assert.ok(
+        pair.updates.some(
+          (u) =>
+            u.update.sessionUpdate === "tool_call_update" &&
+            u.update.toolCallId === "c_stale" &&
+            u.update.status === "failed",
+        ),
+      );
+      assert.equal(pendingToolCalls(readTranscript(file)).length, 0);
+    } finally {
+      await pair.closeAll();
+    }
+  } finally {
+    env.cleanup();
+  }
+});

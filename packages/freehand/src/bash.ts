@@ -6,7 +6,6 @@ import { homedir, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { textPart, type ToolCall } from "@ai-patterns/conversation";
 import { tool } from "@ai-patterns/agent-loop";
-import type { CallProcessRegistry } from "./handles.ts";
 
 export const MAX_OUTPUT_CHARS = 250_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -174,40 +173,25 @@ export const BASH_TOOL_SPEC = {
 
 export const bashWith = (
   exec: ShellExecutor,
-  processes?: CallProcessRegistry,
+  onOutput?: (callId: string, chunk: ShellChunk) => void,
 ) =>
   tool(BASH_TOOL_SPEC, async ({ command, timeout_s = 120 }, { call, signal }) => {
     const timeoutSec = Math.min(86_400, Math.max(1, timeout_s));
-    const handle = call && processes ? processes.of(call.id) : undefined;
-    if (call) handle?.start(call);
-    try {
-      const out = await exec(command, {
-        timeoutSec,
-        signal,
-        ...(handle && { onOutput: (chunk) => handle.appendOutput(chunk) }),
-      });
-      if (call) handle?.finish(call, { ok: true, output: out });
-      return [textPart(out)];
-    } catch (err) {
-      if (call && handle) {
-        if (signal?.aborted) {
-          handle.cancel(call);
-        } else {
-          handle.finish(call, {
-            ok: false,
-            output: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-      throw err;
-    }
+    const out = await exec(command, {
+      timeoutSec,
+      signal,
+      ...(call && onOutput
+        ? { onOutput: (chunk) => onOutput(call.id, chunk) }
+        : {}),
+    });
+    return [textPart(out)];
   });
 
 export const bashIn = (
   cwd: string,
-  processes?: CallProcessRegistry,
+  onOutput?: (callId: string, chunk: ShellChunk) => void,
   env?: NodeJS.ProcessEnv,
-) => bashWith(localExec(cwd, env), processes);
+) => bashWith(localExec(cwd, env), onOutput);
 
 export const commandOf = (call: ToolCall): string =>
   String((call.input as { command?: string } | null)?.command ?? "");
