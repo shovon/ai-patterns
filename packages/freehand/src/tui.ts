@@ -1,5 +1,5 @@
 // Interactive `@earendil-works/pi-tui` frontend.
-// Pure presentation + UX shell over a per-conversation `(FreehandSession, FreehandRunner)`
+// Pure presentation + UX shell over a per-conversation `(FreehandSession, Runner)`
 // dyad (`Frontend --> Runner --> Session`) and side-by-side `Catalog` / `Store` helpers.
 
 import { execFileSync } from "node:child_process";
@@ -29,7 +29,6 @@ import {
   type ToolCall,
 } from "@ai-patterns/conversation";
 import type { ApprovalReply } from "./approval.ts";
-import { commandOf } from "./bash.ts";
 import {
   MissingCredentialError,
   type ModelEntry,
@@ -38,7 +37,8 @@ import {
 } from "./catalog.ts";
 import {
   createFreehandRunner,
-  type FreehandRunner,
+  formatToolCall,
+  type Runner,
   type RunnerEvent,
 } from "./runner.ts";
 import { freehandSession } from "./session.ts";
@@ -85,7 +85,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: "logout", description: "Remove a saved provider API key (/logout [provider])" },
   { name: "resume", description: "Resume a previous session for this folder" },
   { name: "new", description: "Start a fresh session" },
-  { name: "yolo", description: "Toggle auto-approve mode for bash commands" },
+  { name: "auto-approve", description: "Toggle auto-approve mode for mutating tools (alias: /yolo)" },
+  { name: "yolo", description: "Alias for /auto-approve" },
   { name: "help", description: "Show commands and keybindings" },
   { name: "quit", description: "Exit Freehand TUI" },
 ];
@@ -96,7 +97,7 @@ export async function startTui(
   xdgPaths: XdgPaths,
   sessionFile: string,
   initialModel?: string,
-  initialYolo = false,
+  initialAutoApprove = false,
   initialPrompt?: string,
   startupNotices: readonly string[] = [],
   terminal: Terminal = new ProcessTerminal(),
@@ -173,15 +174,15 @@ export async function startTui(
 
   let activeFile = sessionFile;
 
-  const openRunner = (file: string, yolo: boolean): FreehandRunner =>
+  const openRunner = (file: string, autoApprove: boolean): Runner =>
     createFreehandRunner({
       cwd,
       session: freehandSession(file),
       ...(activeEntry !== undefined && { model: activeEntry }),
-      yolo,
+      autoApprove,
     });
 
-  let runner: FreehandRunner = openRunner(activeFile, initialYolo);
+  let runner: Runner = openRunner(activeFile, initialAutoApprove);
 
   const queued: string[] = [];
   let activeAc: AbortController | undefined;
@@ -267,7 +268,7 @@ export async function startTui(
         contextWindow: snap.contextWindow,
       }),
       stats: snap.stats,
-      yolo: snap.yolo,
+      autoApprove: snap.autoApprove,
       queuedCount: queued.length,
       busy: isBusy(),
     };
@@ -374,7 +375,8 @@ export async function startTui(
           historyContainer.addChild(new Markdown(txt, 1, 0, markdownTheme));
         }
         for (const c of msg.content.filter(isToolCall)) {
-          const card = new BashCard(c.id, commandOf(c));
+          const fmt = formatToolCall(c);
+          const card = new BashCard(c.id, fmt.detail, fmt.prefix);
           card.finish(true, 0);
           historyContainer.addChild(card);
           lastExpandable = card;
@@ -402,13 +404,15 @@ export async function startTui(
       startStream((signal) => runner.resume(call.id, reply, signal));
     };
 
+    const fmt = formatToolCall(call);
     const { root, initialFocus } = createApprovalWidget(
-      commandOf(call),
+      fmt.label,
       decide,
       (target: Component) => {
         tui.setFocus(target);
         scheduleRender(true);
       },
+      call.name === "bash" ? "Allow bash command?" : `Allow ${call.name}?`,
     );
     activeModal = { cancel: () => decide({ kind: "deny" }) };
     inputSlot.clear();
@@ -489,24 +493,24 @@ export async function startTui(
         scheduleRender();
         break;
       case "tool_start": {
-        const cmd = commandOf(ev.call);
-        currentCard = new BashCard(ev.call.id, cmd);
+        const fmt = formatToolCall(ev.call);
+        currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
         lastExpandable = currentCard;
         liveTurnContainer.addChild(currentCard);
-        showLoader(`Running: $ ${cmd.split("\n")[0]?.slice(0, 48) ?? ""}`);
+        showLoader(`Running: ${fmt.label.split("\n")[0]?.slice(0, 48) ?? ""}`);
         break;
       }
-      case "bash_output":
+      case "tool_output":
         if (currentCard) {
-          currentCard.append(ev.chunk.text);
+          currentCard.append(ev.text);
           scheduleRender();
         }
         break;
       case "tool_done":
         if (ev.denied) {
           if (!currentCard) {
-            const cmd = commandOf(ev.call) || ev.call.name;
-            currentCard = new BashCard(ev.call.id, cmd);
+            const fmt = formatToolCall(ev.call);
+            currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
             lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
           }
@@ -515,8 +519,8 @@ export async function startTui(
           scheduleRender(true);
         } else {
           if (!currentCard) {
-            const cmd = commandOf(ev.call) || ev.call.name;
-            currentCard = new BashCard(ev.call.id, cmd);
+            const fmt = formatToolCall(ev.call);
+            currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
             if (ev.output) currentCard.append(ev.output);
             lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
@@ -653,7 +657,7 @@ export async function startTui(
     return restored;
   };
 
-  // ── App-level actions (/model, /login, /logout, Shift+Tab, /resume, /new, /yolo) ──
+  // ── App-level actions (/model, /login, /logout, Shift+Tab, /resume, /new, /auto-approve) ──
   const activateModel = (ref: string, options: { persist?: boolean } = {}) => {
     activeEntry = catalog.resolve(ref);
     runner.setModel(activeEntry);
@@ -682,7 +686,7 @@ export async function startTui(
       throw new Error("Cancel the active run before swapping sessions.");
     }
     activeFile = nextFile;
-    runner = openRunner(nextFile, runner.snapshot().yolo);
+    runner = openRunner(nextFile, runner.snapshot().autoApprove);
     refreshStatus();
     renderSavedTranscript(await runner.messages());
     appendNotice(chalk.dim(`[session] ${nextFile}`));
@@ -1089,14 +1093,15 @@ export async function startTui(
           ),
         );
         return true;
+      case "auto-approve":
       case "yolo": {
-        const next = !runner.snapshot().yolo;
-        runner.setYolo(next);
+        const next = !runner.snapshot().autoApprove;
+        runner.setAutoApprove(next);
         refreshStatus();
         appendNotice(
           chalk.yellow(
             next
-              ? "[mode] YOLO enabled — bash commands auto-approved."
+              ? "[mode] Auto-approve enabled — mutating tool calls auto-approved."
               : "[mode] Approval prompts enabled.",
           ),
         );
@@ -1111,7 +1116,7 @@ export async function startTui(
             "  /logout [provider]                 Remove a saved provider API key",
             "  /resume                            Resume a saved session",
             "  /new                               Start a new session",
-            "  /yolo                              Toggle bash approval gating",
+            "  /auto-approve (alias: /yolo)       Toggle tool approval gating",
             "  /quit                              Exit Freehand TUI",
             chalk.cyan.bold("Keys:"),
             "  Enter / Shift+Enter                Submit / newline",

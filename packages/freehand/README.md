@@ -35,13 +35,13 @@ Run Freehand as a single-session, bidirectional **LF-delimited JSONL RPC** serve
 ```sh
 npx @ai-patterns/freehand --mode rpc
 npx @ai-patterns/freehand --mode rpc --model openai/gpt-6-astra:high
-npx @ai-patterns/freehand --mode rpc --continue --yolo
+npx @ai-patterns/freehand --mode rpc --continue --auto-approve
 ```
 
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029`). Commands accept an optional string `id` echoed on the corresponding `{ "type": "response", "id"?, "command", "ok", "data"? | "error"? }` record.
-- **Commands (`stdin`):** `prompt` (`input: string | (TextPart | FilePart)[]`), `resume` (`callId`, `reply`: `allow` | `allow_session` | `deny`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (process-scoped; does not overwrite `settings.json`), `set_yolo`, `new_session`, `load_session`, `list_sessions`.
-- **Events (`stdout`):** `prompt` and `resume` return an immediate `ok: true` response ACK, then stream `run_start`, canonical `RunnerEvent`s (`turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `bash_output`, `tool_done`, `approval_needed`, `notice`, `turn_end`), and a terminal `run_end` (`status`: `done` | `approval_needed` | `aborted` | `error`).
-- **Approval flow:** Mutating `bash` calls pause with `approval_needed` followed by `run_end` (`status: "approval_needed"`); send `resume` or `cancel_pending` as the next command. Overlapping runs reject with `ok: false`. Sessions share the same XDG store (`~/.local/share/freehand/sessions/<cwd-slug>/`) and `~/.config/freehand/models.json` overlay as the TUI.
+- **Commands (`stdin`):** `prompt` (`input: string | (TextPart | FilePart)[]`), `resume` (`callId`, `reply`: `allow` | `allow_session` | `deny`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (process-scoped; does not overwrite `settings.json`), `set_auto_approve`, `new_session`, `load_session`, `list_sessions`.
+- **Events (`stdout`):** `prompt` and `resume` return an immediate `ok: true` response ACK, then stream `run_start`, canonical `RunnerEvent`s (`turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice`, `turn_end`), and a terminal `run_end` (`status`: `done` | `approval_needed` | `aborted` | `error`).
+- **Approval flow:** Mutating tool calls pause with `approval_needed` followed by `run_end` (`status: "approval_needed"`); send `resume` or `cancel_pending` as the next command. Overlapping runs reject with `ok: false`. Sessions share the same XDG store (`~/.local/share/freehand/sessions/<cwd-slug>/`) and `~/.config/freehand/models.json` overlay as the TUI.
 
 ## Keybindings & Slash Commands
 
@@ -58,7 +58,7 @@ npx @ai-patterns/freehand --mode rpc --continue --yolo
 | `/logout [provider]` | Remove a saved provider API key from `~/.config/freehand/auth.json` |
 | `/resume` | Pick and load a previous session for this working directory |
 | `/new` | Start a fresh session |
-| `/yolo` | Toggle auto-approval for mutating `bash` commands |
+| `/auto-approve` (alias: `/yolo`) | Toggle auto-approval for mutating tool calls |
 
 ## XDG Storage & Custom `models.json`
 
@@ -72,7 +72,7 @@ npx @ai-patterns/freehand --mode rpc --continue --yolo
 
 Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation` and `@ai-patterns/agent-loop`—treat this package as a reference shell you can study or replace with your own harness:
 
-- `src/runner.ts` — Per-conversation `createFreehandRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (`run`, `resume`, `cancelPending`), streaming canonical deltas, live `bash` chunks, notices, and approval pauses over one `AsyncIterable<RunnerEvent>` with zero `catalog`/`store`/UI imports.
+- `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from the concrete `createFreehandRunner()` implementation built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
 - `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
 - `src/decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`) and typed `HarnessNotice` / `NoticeSink` telemetry types.
 - `src/session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, `commit()` outcomes, and HTTP 400 rollback helpers.

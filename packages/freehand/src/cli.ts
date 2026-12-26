@@ -7,7 +7,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { resolve } from "node:path";
 import type { ToolCall } from "@ai-patterns/conversation";
-import { commandOf } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
@@ -15,7 +14,11 @@ import {
   type ResolvedCatalog,
 } from "./catalog.ts";
 import { defaultLine } from "./meter.ts";
-import { createFreehandRunner, type RunnerEvent } from "./runner.ts";
+import {
+  createFreehandRunner,
+  formatToolCall,
+  type RunnerEvent,
+} from "./runner.ts";
 import { freehandSession } from "./session.ts";
 import {
   latestSession,
@@ -43,7 +46,7 @@ export type CliArgs = {
   model?: string;
   continueLast: boolean;
   resumeFile?: string;
-  yolo: boolean;
+  autoApprove: boolean;
   modelsFile?: string;
   help: boolean;
   prompt: string;
@@ -55,7 +58,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   let model: string | undefined;
   let continueLast = false;
   let resumeFile: string | undefined;
-  let yolo = false;
+  let autoApprove = false;
   let modelsFile: string | undefined;
   let help = false;
   const rest: string[] = [];
@@ -74,8 +77,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       continueLast = true;
     } else if (arg === "--resume" && i + 1 < argv.length) {
       resumeFile = argv[++i];
-    } else if (arg === "--yolo") {
-      yolo = true;
+    } else if (arg === "--auto-approve" || arg === "--yolo") {
+      autoApprove = true;
     } else if (arg === "--models-file" && i + 1 < argv.length) {
       modelsFile = argv[++i];
     } else if (arg === "-h" || arg === "--help") {
@@ -90,7 +93,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(model !== undefined && { model }),
     continueLast,
     ...(resumeFile !== undefined && { resumeFile }),
-    yolo,
+    autoApprove,
     ...(modelsFile !== undefined && { modelsFile }),
     help,
     prompt: rest.join(" ").trim(),
@@ -108,7 +111,7 @@ Options:
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
   -c, --continue             Resume the most recent session for the current directory
       --resume <path>        Resume a specific transcript.json file
-      --yolo                 Auto-approve all bash commands without prompting
+      --auto-approve, --yolo Auto-approve all tool calls without prompting
       --models-file <path>   Override models.json path (default: ~/.config/freehand/models.json)
   -h, --help                 Show this help message
 
@@ -162,7 +165,7 @@ export async function runPrint(
   sessionFile: string,
   fullPrompt: string,
   initialModel?: string,
-  yolo = false,
+  autoApprove = false,
 ): Promise<number> {
   let entry;
   try {
@@ -178,7 +181,7 @@ export async function runPrint(
     cwd,
     session,
     model: entry,
-    yolo,
+    autoApprove,
   });
 
   const ac = new AbortController();
@@ -207,7 +210,7 @@ export async function runPrint(
   const printDenyReply = {
     kind: "deny" as const,
     reason:
-      "headless print mode; pass --yolo to auto-approve mutating bash commands",
+      "headless print mode; pass --auto-approve (or --yolo) to auto-approve mutating tool calls",
   };
 
   const drainStream = async (initial: AsyncIterable<RunnerEvent>) => {
@@ -259,19 +262,19 @@ export async function runPrint(
             process.stdout.write(ev.text);
             break;
           case "tool_start":
-            process.stderr.write(`\n$ ${commandOf(ev.call)}\n`);
+            process.stderr.write(`\n${formatToolCall(ev.call).label}\n`);
             break;
-          case "bash_output":
-            process.stderr.write(ev.chunk.text);
+          case "tool_output":
+            process.stderr.write(ev.text);
             break;
           case "tool_done":
             if (ev.denied) {
               process.stderr.write(
-                `\n$ ${commandOf(ev.call) || ev.call.name}\n[bash denied] ${ev.output}\n`,
+                `\n${formatToolCall(ev.call).label}\n[${ev.call.name} denied] ${ev.output}\n`,
               );
             } else {
               process.stderr.write(
-                `[bash ${ev.ok ? "ok" : "error"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                `[${ev.call.name} ${ev.ok ? "ok" : "error"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
             break;
@@ -296,7 +299,7 @@ export async function runPrint(
       if (!pending) break;
       stream = runner.resume(
         pending.id,
-        yolo ? { kind: "allow" } : printDenyReply,
+        autoApprove ? { kind: "allow" } : printDenyReply,
         ac.signal,
       );
     }
@@ -308,7 +311,7 @@ export async function runPrint(
       await drainStream(
         runner.resume(
           persisted.id,
-          yolo ? { kind: "allow" } : printDenyReply,
+          autoApprove ? { kind: "allow" } : printDenyReply,
           ac.signal,
         ),
       );
@@ -409,7 +412,7 @@ export async function main(
       cwd,
       sessionFile,
       ...(initialModel !== undefined && { initialModel }),
-      yolo: args.yolo,
+      autoApprove: args.autoApprove,
     });
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -427,7 +430,7 @@ export async function main(
       xdgPaths,
       sessionFile,
       initialModel,
-      args.yolo,
+      args.autoApprove,
       fullPrompt || undefined,
       notices,
     );
@@ -451,7 +454,7 @@ export async function main(
       sessionFile,
       fullPrompt,
       initialModel,
-      args.yolo,
+      args.autoApprove,
     ),
   );
 }

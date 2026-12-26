@@ -27,6 +27,8 @@ import {
 import { createMeter, ZERO_PRICE, type Price } from "../meter.ts";
 import {
   createFreehandRunner,
+  formatToolCall,
+  turnsSinceLastUser,
   type RunnerEvent,
   type RunnerModel,
 } from "../runner.ts";
@@ -83,7 +85,53 @@ const waitForPidGone = async (pid: number, timeoutMs = 500): Promise<boolean> =>
   return !isPidAlive(pid);
 };
 
-test("FreehandRunner stop-and-resume approval flow: safe auto-allow, deny with feedback, allow once, and allow_session", async () => {
+test("formatToolCall and turnsSinceLastUser handle generic tools and cross-pause counts", () => {
+  assert.deepEqual(formatToolCall(bashCall("1", "git status")), {
+    prefix: "$",
+    detail: "git status",
+    label: "$ git status",
+  });
+  assert.deepEqual(
+    formatToolCall({
+      type: "tool_call",
+      id: "2",
+      name: "read",
+      input: { path: "src/runner.ts" },
+    }),
+    { prefix: "read", detail: "src/runner.ts", label: "read src/runner.ts" },
+  );
+  assert.deepEqual(
+    formatToolCall({
+      type: "tool_call",
+      id: "3",
+      name: "search",
+      input: { query: "Runner" },
+    }),
+    {
+      prefix: "search",
+      detail: '{"query":"Runner"}',
+      label: 'search {"query":"Runner"}',
+    },
+  );
+  assert.deepEqual(
+    formatToolCall({ type: "tool_call", id: "4", name: "ping", input: {} }),
+    { prefix: "ping", detail: "", label: "ping" },
+  );
+
+  assert.equal(
+    turnsSinceLastUser([
+      user(textPart("first")),
+      { from: "model", content: [textPart("a")], end: "stop" },
+      user(textPart("second")),
+      { from: "model", content: [bashCall("c1", "pwd")], end: "stop" },
+      { from: "tool", content: [] },
+      { from: "model", content: [bashCall("c2", "touch x")], end: "stop" },
+    ]),
+    2,
+  );
+});
+
+test("Runner stop-and-resume approval flow: safe auto-allow, deny with feedback, allow once, and allow_session", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-runner-approval-"));
   try {
     const file = join(dir, "transcript.json");
@@ -121,7 +169,7 @@ test("FreehandRunner stop-and-resume approval flow: safe auto-allow, deny with f
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: false,
+      autoApprove: false,
     });
 
     // 1. Safe read-only command auto-runs without pausing
@@ -158,7 +206,7 @@ test("FreehandRunner stop-and-resume approval flow: safe auto-allow, deny with f
     assert.equal(existsSync(join(dir, "denied.txt")), false);
     assert.match(seenToolResults.at(-1)!, /no temp files/);
 
-    // 3. allow once executes and streams bash_output
+    // 3. allow once executes and streams tool_output
     const ev3a = await drain(runner.run("touch once"));
     assert.ok(ev3a.some((e) => e.type === "approval_needed" && e.call.id === "c_once"));
     const ev3b = await drain(runner.resume("c_once", { kind: "allow" }));
@@ -166,9 +214,10 @@ test("FreehandRunner stop-and-resume approval flow: safe auto-allow, deny with f
     assert.ok(
       ev3b.some(
         (e) =>
-          e.type === "bash_output" &&
+          e.type === "tool_output" &&
           e.callId === "c_once" &&
-          e.chunk.text.includes("ran-once"),
+          e.stream === "stdout" &&
+          e.text.includes("ran-once"),
       ),
     );
 
@@ -210,7 +259,7 @@ test("FreehandRunner pauses sequentially across multi-tool turns without skippin
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: false,
+      autoApprove: false,
     });
 
     // c1 auto-runs, then pauses on c2 (not c3!)
@@ -267,7 +316,7 @@ test("FreehandRunner cancelPending rolls back turn-1 pause cleanly and preserves
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: false,
+      autoApprove: false,
     });
 
     // Turn-1 pause + cancelPending -> full rollback to []
@@ -309,7 +358,7 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: false,
+      autoApprove: false,
       maxTurns: 2,
     });
 
@@ -317,14 +366,22 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
     const ev1 = await drain(runner.run("loop forever"));
     assert.ok(ev1.some((e) => e.type === "approval_needed" && e.call.id === "c_1"));
 
-    // Resume runs turn 1's tool, calls model turn 2 (promptTurns = 2 >= maxTurns=2) -> throws TurnLimitError before step_2 runs!
+    // Resume on a brand-new Runner (simulating process restart!) still derives completedTurns = 1 from transcript,
+    // runs turn 1's tool, calls model turn 2 (completedTurns = 2 >= maxTurns=2) -> throws TurnLimitError before step_2 runs!
+    const restarted = createFreehandRunner({
+      cwd: dir,
+      session: freehandSession(file),
+      model: makeModel(model),
+      autoApprove: false,
+      maxTurns: 2,
+    });
     await assert.rejects(
-      () => drain(runner.resume("c_1", { kind: "allow" })),
+      () => drain(restarted.resume("c_1", { kind: "allow" })),
       (err: unknown) => err instanceof TurnLimitError,
     );
     assert.equal(existsSync(join(dir, "step_1.txt")), true);
     assert.equal(existsSync(join(dir, "step_2.txt")), false);
-    assert.equal(pendingToolCalls(await runner.messages()).length, 0);
+    assert.equal(pendingToolCalls(await restarted.messages()).length, 0);
 
     // Dollar cap
     const expensiveSession = freehandSession(join(dir, "expensive.json"));
@@ -334,7 +391,7 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
       model: makeModel(model, {
         price: { input: 5000, cached: 0, caching: 0, output: 5000 },
       }),
-      yolo: true,
+      autoApprove: true,
       maxDollars: 0.01,
     });
     await assert.rejects(() => drain(expensive.run("spend")), /maxDollars/i);
@@ -387,7 +444,7 @@ test("FreehandRunner handles empty retries, HTTP 400 disk-edit rollback, unknown
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: true,
+      autoApprove: true,
     });
 
     const events = await drain(runner.run("resilience test"));
@@ -503,7 +560,7 @@ test("issue #238: aborting mid-tool after turn-1 text + tool_call rolls back dan
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: true,
+      autoApprove: true,
     });
 
     const ac = new AbortController();
@@ -551,7 +608,7 @@ test("issue #221: aborting a SIGTERM-trapping bash command awaits SIGKILL escala
       cwd: dir,
       session,
       model: makeModel(model),
-      yolo: true,
+      autoApprove: true,
     });
 
     const ac = new AbortController();
@@ -559,8 +616,8 @@ test("issue #221: aborting a SIGTERM-trapping bash command awaits SIGKILL escala
     let outBuf = "";
     await assert.rejects(async () => {
       for await (const ev of runner.run("run stubborn bash", ac.signal)) {
-        if (ev.type === "bash_output") {
-          outBuf += ev.chunk.text;
+        if (ev.type === "tool_output") {
+          outBuf += ev.text;
           const match = /READY (\d+) (\d+)/.exec(outBuf);
           if (match && !ac.signal.aborted) {
             bashPid = Number(match[1]);
@@ -700,13 +757,13 @@ test("concurrent FreehandRunners stay isolated: aborting Runner A mid-bash does 
       cwd: dir,
       session: freehandSession(fileA),
       model: makeModel(modelA),
-      yolo: true,
+      autoApprove: true,
     });
     const runnerB = createFreehandRunner({
       cwd: dir,
       session: freehandSession(fileB),
       model: makeModel(modelB),
-      yolo: true,
+      autoApprove: true,
     });
 
     const acA = new AbortController();

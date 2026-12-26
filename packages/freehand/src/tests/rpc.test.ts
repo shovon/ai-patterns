@@ -485,7 +485,7 @@ test("RPC stop-and-resume approval flow: safe auto-allow, pause on mutation, den
       assert.equal(r1.end.call.id, "c_deny");
       // Safe read-only tool ran and streamed output before pausing.
       assert.ok(r1.events.some((e) => e.type === "tool_start" && e.call.id === "c_ro"));
-      assert.ok(r1.events.some((e) => e.type === "bash_output" && e.callId === "c_ro"));
+      assert.ok(r1.events.some((e) => e.type === "tool_output" && e.callId === "c_ro"));
       assert.ok(r1.events.some((e) => e.type === "tool_done" && e.call.id === "c_ro" && e.ok));
 
       // New prompt while approval is pending must be rejected.
@@ -562,7 +562,7 @@ test("RPC rejects overlapping commands while active and abort kills detached bas
     const h = createTestHarness(catalog, env.xdgPaths, {
       cwd: env.cwd,
       sessionFile: env.sessionFile,
-      yolo: true,
+      autoApprove: true,
     });
     try {
       const m = h.mark();
@@ -606,7 +606,7 @@ test("RPC rejects overlapping commands while active and abort kills detached bas
   }
 });
 
-test("RPC keyless startup, list_models, process-scoped set_model with cross-vendor cleanup, and set_yolo", async () => {
+test("RPC keyless startup, list_models, process-scoped set_model with cross-vendor cleanup, and set_auto_approve", async () => {
   const env = makeTempEnv("freehand-rpc-models-");
   try {
     // 1. Keyless startup: starts cleanly, rejects prompt until a model is set.
@@ -673,9 +673,21 @@ test("RPC keyless startup, list_models, process-scoped set_model with cross-vend
       // Foreign anthropic native part was stripped before calling openai.
       assert.deepEqual(seenNative[1], []);
 
-      const yoloRes = await h.send({ type: "set_yolo", yolo: true });
-      assert.equal(yoloRes.ok, true);
-      assert.equal((yoloRes.data as { yolo: boolean }).yolo, true);
+      const autoRes = await h.send({
+        type: "set_auto_approve",
+        autoApprove: true,
+      });
+      assert.equal(autoRes.ok, true);
+      assert.equal(
+        (autoRes.data as { autoApprove: boolean }).autoApprove,
+        true,
+      );
+
+      // set_yolo is intentionally not supported on the RPC wire.
+      const legacyYolo = await h.send({
+        type: "set_yolo" as unknown as "abort",
+      });
+      assert.equal(legacyYolo.ok, false);
     } finally {
       await h.close();
     }
@@ -704,8 +716,8 @@ test("RPC session management (new_session, list_sessions, load_session) and pers
       assert.equal((await h.send({ type: "prompt", input: "first session" })).ok, true);
       assert.equal((await h.waitForRunEnd(m1)).end.status, "done");
 
-      // Create a second session; model & yolo preserved.
-      await h.send({ type: "set_yolo", yolo: true });
+      // Create a second session; model & autoApprove preserved.
+      await h.send({ type: "set_auto_approve", autoApprove: true });
       const newRes = await h.send({ type: "new_session" });
       assert.equal(newRes.ok, true);
       const s2Id = (newRes.data as { sessionId: string }).sessionId;
@@ -713,7 +725,7 @@ test("RPC session management (new_session, list_sessions, load_session) and pers
       const s2StateRes = await h.send({ type: "get_state" });
       assert.equal(s2StateRes.ok, true);
       const s2State = (s2StateRes as Extract<RpcResponse, { ok: true }>).data as RpcStateData;
-      assert.equal(s2State.yolo, true);
+      assert.equal(s2State.autoApprove, true);
       assert.equal(s2State.modelId, s1.modelId);
 
       // list_sessions sees the first session.
@@ -941,9 +953,13 @@ test("RPC recovers input chain when a command handler throws and keeps serving s
       const state = await h.send({ id: "after-1", type: "get_state" });
       assert.equal(state.ok, true);
       assert.equal(state.id, "after-1");
-      const yolo = await h.send({ id: "after-2", type: "set_yolo", yolo: true });
-      assert.equal(yolo.ok, true);
-      assert.equal(yolo.id, "after-2");
+      const autoApprove = await h.send({
+        id: "after-2",
+        type: "set_auto_approve",
+        autoApprove: true,
+      });
+      assert.equal(autoApprove.ok, true);
+      assert.equal(autoApprove.id, "after-2");
     } finally {
       await h.close();
     }
