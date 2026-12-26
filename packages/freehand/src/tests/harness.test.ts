@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import { createBashPolicy } from "../approval.ts";
 import { localExec } from "../bash.ts";
 import {
   BUILTIN_CATALOG,
+  MissingCredentialError,
   buildCatalog,
   loadCatalogConfig,
   type ProtocolFactory,
@@ -26,8 +27,13 @@ import {
   cwdSlug,
   latestSession,
   listSessions,
+  loadAuthStore,
+  loadSettings,
   newSessionFile,
+  removeAuthEntry,
   resolveXdgPaths,
+  saveSettings,
+  setAuthApiKey,
 } from "../store.ts";
 
 const bashCall = (id: string, command: string): ToolCall => ({
@@ -285,4 +291,158 @@ test("loadDotEnvIfPresent loads only cwd/.env and ignores parent directories", (
     delete process.env[cwdKey];
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("issue #331: auth.json (0700 dir / 0600 file) and settings.json persist cleanly and handle corrupt files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-auth-settings-"));
+  try {
+    const paths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    assert.equal(paths.authFile, join(dir, "config", "freehand", "auth.json"));
+    assert.equal(
+      paths.settingsFile,
+      join(dir, "config", "freehand", "settings.json"),
+    );
+
+    assert.deepEqual(loadAuthStore(paths.authFile), { store: {} });
+    assert.deepEqual(loadSettings(paths.settingsFile), { settings: {} });
+
+    setAuthApiKey(paths.authFile, "openai", "sk-openai-1");
+    setAuthApiKey(paths.authFile, "anthropic", "sk-ant-1");
+
+    assert.equal(statSync(paths.configDir).mode & 0o777, 0o700);
+    assert.equal(statSync(paths.authFile).mode & 0o777, 0o600);
+
+    const loaded = loadAuthStore(paths.authFile);
+    assert.equal(loaded.error, undefined);
+    assert.deepEqual(loaded.store, {
+      openai: { type: "api_key", key: "sk-openai-1" },
+      anthropic: { type: "api_key", key: "sk-ant-1" },
+    });
+
+    const rmMiss = removeAuthEntry(paths.authFile, "gemini");
+    assert.equal(rmMiss.removed, false);
+
+    const rmHit = removeAuthEntry(paths.authFile, "openai");
+    assert.equal(rmHit.removed, true);
+    assert.deepEqual(loadAuthStore(paths.authFile).store, {
+      anthropic: { type: "api_key", key: "sk-ant-1" },
+    });
+
+    // settings.json preserves unknown keys on patch
+    writeFileSync(
+      paths.settingsFile,
+      JSON.stringify({ futureFlag: true, defaultModel: "openai/gpt-6-astra" }),
+    );
+    const saved = saveSettings(paths.settingsFile, {
+      defaultModel: "anthropic/claude-sonnet-4-6",
+    });
+    assert.deepEqual(saved, { defaultModel: "anthropic/claude-sonnet-4-6" });
+    assert.deepEqual(loadSettings(paths.settingsFile), {
+      settings: { defaultModel: "anthropic/claude-sonnet-4-6" },
+    });
+
+    // Corrupt files return errors instead of throwing
+    writeFileSync(paths.authFile, "{bad json");
+    assert.ok(loadAuthStore(paths.authFile).error);
+    writeFileSync(paths.settingsFile, "[]");
+    assert.ok(loadSettings(paths.settingsFile).error);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clearAuth, and follows defaultModel precedence", async () => {
+  const seenKeys: Record<string, string[]> = {};
+  const fakeFactory: ProtocolFactory = (providerId, client) => {
+    seenKeys[providerId] ??= [];
+    seenKeys[providerId]!.push(String(client.apiKey ?? ""));
+    return {
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart(`${providerId}:${String(client.apiKey ?? "")}`);
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 5 } };
+      },
+    };
+  };
+
+  // Zero keys -> pickAvailableDefault is undefined, resolve throws MissingCredentialError
+  const emptyCat = buildCatalog(
+    BUILTIN_CATALOG,
+    {
+      anthropic: fakeFactory,
+      openai: fakeFactory,
+      "chat-completions": fakeFactory,
+    },
+    {},
+  );
+  assert.equal(emptyCat.pickAvailableDefault(), undefined);
+  assert.throws(
+    () => emptyCat.resolve(),
+    (err: unknown) =>
+      err instanceof MissingCredentialError &&
+      err.providerId === "anthropic" &&
+      err.envVar === "ANTHROPIC_API_KEY",
+  );
+
+  // Hot setAuth makes provider immediately usable without restart
+  emptyCat.setAuth("openai", "sk-saved-openai");
+  assert.equal(emptyCat.pickAvailableDefault(), "openai/gpt-6-astra");
+  const entry = emptyCat.resolve("openai/gpt-6-astra");
+  assert.equal(
+    await text(entry.model({ messages: [user(textPart("hi"))] })),
+    "openai:sk-saved-openai",
+  );
+  assert.deepEqual(seenKeys.openai, ["sk-saved-openai"]);
+
+  // Updating key invalidates cached client instance
+  emptyCat.setAuth("openai", "sk-rotated-openai");
+  const entry2 = emptyCat.resolve("openai/gpt-6-astra");
+  assert.equal(
+    await text(entry2.model({ messages: [user(textPart("hi"))] })),
+    "openai:sk-rotated-openai",
+  );
+  assert.deepEqual(seenKeys.openai, ["sk-saved-openai", "sk-rotated-openai"]);
+
+  // clearAuth drops availability back to undefined
+  emptyCat.clearAuth("openai");
+  assert.equal(emptyCat.pickAvailableDefault(), undefined);
+
+  // Env var takes precedence over auth.json; settings.defaultModel wins when available
+  const precCat = buildCatalog(
+    BUILTIN_CATALOG,
+    {
+      anthropic: fakeFactory,
+      openai: fakeFactory,
+      "chat-completions": fakeFactory,
+    },
+    { ANTHROPIC_API_KEY: "sk-env-ant" },
+    {
+      auth: {
+        anthropic: { type: "api_key", key: "sk-auth-ant" },
+        gemini: { type: "api_key", key: "sk-auth-gem" },
+      },
+      defaultModel: "gemini/gemini-4-carbon",
+    },
+  );
+  assert.equal(precCat.pickAvailableDefault(), "gemini/gemini-4-carbon");
+  const antProv = precCat.providers().find((p) => p.id === "anthropic")!;
+  assert.equal(antProv.authSource, "env");
+  assert.equal(antProv.hasEnvAuth, true);
+  assert.equal(antProv.hasStoredAuth, true);
+
+  const antRes = precCat.resolve("anthropic/claude-opus-5-5");
+  assert.equal(
+    await text(antRes.model({ messages: [user(textPart("hi"))] })),
+    "anthropic:sk-env-ant",
+  );
+
+  // If settings.defaultModel becomes unavailable, falls back to next ready provider
+  precCat.clearAuth("gemini");
+  assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
 });

@@ -36,6 +36,7 @@ import {
 } from "@ai-patterns/provider-openai";
 import type { Price } from "./meter.ts";
 import type { HistoryCheck } from "./session.ts";
+import type { AuthStore } from "./store.ts";
 
 export type ModelMeta = {
   readonly contextWindow?: number;
@@ -64,15 +65,54 @@ export type ModelEntry = {
   ) => HistoryCheck;
 };
 
+export type AuthSource = "env" | "auth" | "config" | "none";
+
 export type CatalogListItem = {
   readonly id: string;
   readonly name: string;
   readonly providerId: string;
+  readonly providerName: string;
   readonly variants: readonly string[];
   readonly available: boolean;
+  readonly authSource: AuthSource;
+  readonly envVar?: string;
   readonly missingEnv?: string;
   readonly meta?: ModelMeta;
 };
+
+export type ProviderListItem = {
+  readonly id: string;
+  readonly name: string;
+  readonly api: ProviderConfig["api"];
+  readonly available: boolean;
+  readonly authSource: AuthSource;
+  readonly envVar?: string;
+  readonly missingEnv?: string;
+  readonly hasEnvAuth: boolean;
+  readonly hasStoredAuth: boolean;
+  readonly models: readonly string[];
+};
+
+export type CatalogOptions = {
+  readonly auth?: AuthStore;
+  readonly defaultModel?: string;
+};
+
+export class MissingCredentialError extends Error {
+  readonly providerId: string;
+  readonly envVar?: string;
+
+  constructor(providerId: string, envVar?: string) {
+    const varHint = envVar ? ` ($${envVar})` : "";
+    const exportHint = envVar ? ` or export ${envVar}` : "";
+    super(
+      `Missing API key for provider "${providerId}"${varHint}. Run \`freehand\` and use /model (or /login) to save a key${exportHint}.`,
+    );
+    this.name = "MissingCredentialError";
+    this.providerId = providerId;
+    if (envVar !== undefined) this.envVar = envVar;
+  }
+}
 
 export type ProtocolInstance = {
   readonly provider: (
@@ -215,14 +255,19 @@ export const resolveEnv = (
   return value;
 };
 
+const extractEnvVarName = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const match = ENV_REF.exec(value);
+  return match ? (match[1] ?? match[2])! : undefined;
+};
+
 const findMissingEnv = (
   value: unknown,
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined => {
   if (typeof value === "string") {
-    const match = ENV_REF.exec(value);
-    if (!match) return undefined;
-    const key = (match[1] ?? match[2])!;
+    const key = extractEnvVarName(value);
+    if (!key) return undefined;
     const resolved = env[key];
     return resolved === undefined || resolved === "" ? key : undefined;
   }
@@ -240,6 +285,113 @@ const findMissingEnv = (
     }
   }
   return undefined;
+};
+
+type ProviderAuthStatus = {
+  readonly available: boolean;
+  readonly authSource: AuthSource;
+  readonly envVar?: string;
+  readonly missingEnv?: string;
+  readonly hasEnvAuth: boolean;
+  readonly hasStoredAuth: boolean;
+};
+
+const findMissingNonApiKeyEnv = (
+  client: Record<string, unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined => {
+  for (const [k, v] of Object.entries(client)) {
+    if (k === "apiKey") continue;
+    const miss = findMissingEnv(v, env);
+    if (miss) return miss;
+  }
+  return undefined;
+};
+
+const inspectProviderAuth = (
+  providerId: string,
+  provider: ProviderConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  auth: AuthStore,
+): ProviderAuthStatus => {
+  const client = provider.client ?? {};
+  const otherMissing = findMissingNonApiKeyEnv(client, env);
+  const storedKey = auth[providerId]?.key;
+  const hasStoredAuth = typeof storedKey === "string" && storedKey.length > 0;
+  const envVar = extractEnvVarName(client.apiKey);
+
+  if (envVar !== undefined) {
+    const envVal = env[envVar];
+    const hasEnvAuth = typeof envVal === "string" && envVal.length > 0;
+    const authSource: AuthSource = hasEnvAuth
+      ? "env"
+      : hasStoredAuth
+        ? "auth"
+        : "none";
+    const missingEnv =
+      otherMissing ?? (!hasEnvAuth && !hasStoredAuth ? envVar : undefined);
+    return {
+      available: missingEnv === undefined,
+      authSource,
+      envVar,
+      ...(missingEnv !== undefined && { missingEnv }),
+      hasEnvAuth,
+      hasStoredAuth,
+    };
+  }
+
+  const hasConfigKey =
+    typeof client.apiKey === "string" && client.apiKey.length > 0;
+  const authSource: AuthSource = hasConfigKey
+    ? "config"
+    : hasStoredAuth
+      ? "auth"
+      : "config";
+  return {
+    available: otherMissing === undefined,
+    authSource,
+    ...(otherMissing !== undefined && { missingEnv: otherMissing }),
+    hasEnvAuth: false,
+    hasStoredAuth,
+  };
+};
+
+const resolveProviderClient = (
+  providerId: string,
+  provider: ProviderConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  auth: AuthStore,
+): Record<string, unknown> => {
+  const client = provider.client ?? {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(client)) {
+    if (k === "apiKey") continue;
+    out[k] = resolveEnv(v, env);
+  }
+
+  const envVar = extractEnvVarName(client.apiKey);
+  if (envVar !== undefined) {
+    const envVal = env[envVar];
+    if (typeof envVal === "string" && envVal.length > 0) {
+      out.apiKey = envVal;
+    } else {
+      const storedKey = auth[providerId]?.key;
+      if (typeof storedKey === "string" && storedKey.length > 0) {
+        out.apiKey = storedKey;
+      } else {
+        throw new MissingCredentialError(providerId, envVar);
+      }
+    }
+  } else if (client.apiKey !== undefined) {
+    out.apiKey = resolveEnv(client.apiKey, env);
+  } else {
+    const storedKey = auth[providerId]?.key;
+    if (typeof storedKey === "string" && storedKey.length > 0) {
+      out.apiKey = storedKey;
+    }
+  }
+
+  return out;
 };
 
 // ── Built-in zero-config catalog + user overlay ─────────────────────────────
@@ -479,63 +631,35 @@ const priceFromMeta = (meta?: ModelMeta): Price => ({
 export type ResolvedCatalog = {
   readonly defaultId?: string;
   readonly list: () => readonly CatalogListItem[];
+  readonly providers: () => readonly ProviderListItem[];
   readonly pickDefault: () => string;
+  readonly pickAvailableDefault: () => string | undefined;
   readonly resolve: (ref?: string) => ModelEntry;
+  readonly setAuth: (providerId: string, apiKey: string) => void;
+  readonly clearAuth: (providerId: string) => void;
+  readonly setDefaultModel: (modelId: string | undefined) => void;
 };
 
 export const buildCatalog = (
   raw: unknown,
   protocols: Readonly<Record<string, ProtocolFactory>>,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options: CatalogOptions = {},
 ): ResolvedCatalog => {
   const config = parseCatalog(raw);
   const instances = new Map<string, ProtocolInstance>();
+  const auth: AuthStore = { ...(options.auth ?? {}) };
+  let settingsDefault: string | undefined = options.defaultModel;
 
-  const getInstance = (providerId: string): ProtocolInstance => {
-    const existing = instances.get(providerId);
-    if (existing) return existing;
-    const provider = config.providers[providerId];
-    if (!provider) throw new Error(`Unknown provider "${providerId}".`);
-    const factory = protocols[provider.api];
-    if (!factory) {
-      throw new Error(
-        `No protocol factory registered for "${provider.api}" (provider "${providerId}").`,
-      );
-    }
-    const client = resolveEnv(provider.client ?? {}, env) as Record<
-      string,
-      unknown
-    >;
-    const created = factory(providerId, client);
-    instances.set(providerId, created);
-    return created;
-  };
-
-  const list = (): CatalogListItem[] =>
-    Object.entries(config.providers).flatMap(([providerId, provider]) => {
-      const missingEnv = findMissingEnv(provider.client ?? {}, env);
-      return provider.models.map((m) => ({
-        id: `${providerId}/${m.id}`,
-        name: m.name ?? m.id,
-        providerId,
-        variants: Object.keys(m.variants ?? {}),
-        available: missingEnv === undefined,
-        ...(missingEnv !== undefined && { missingEnv }),
-        ...(m.meta !== undefined && { meta: m.meta as ModelMeta }),
-      }));
-    });
-
-  const pickDefault = (): string => {
-    if (config.default) return config.default;
-    const items = list();
-    const firstReady = items.find((i) => i.available);
-    if (firstReady) return firstReady.id;
-    if (items[0]) return items[0].id;
-    throw new Error("Model catalog is empty.");
-  };
-
-  const resolve = (ref?: string): ModelEntry => {
-    const target = ref ?? pickDefault();
+  const parseRef = (
+    target: string,
+  ): {
+    providerId: string;
+    provider: ProviderConfig;
+    modelConfig: ProviderConfig["models"][number];
+    variantName?: string;
+    variantPatch?: Record<string, unknown>;
+  } => {
     // Allow shorthand provider-only refs like "openai" or "gemini" -> first model under provider
     const slash = target.indexOf("/");
     let providerId: string;
@@ -582,6 +706,105 @@ export const buildCatalog = (
       variantPatch = candidate;
     }
 
+    return {
+      providerId,
+      provider,
+      modelConfig,
+      ...(variantName !== undefined && { variantName }),
+      ...(variantPatch !== undefined && { variantPatch }),
+    };
+  };
+
+  const isRefAvailable = (target: string): boolean => {
+    try {
+      const { providerId, provider } = parseRef(target);
+      return inspectProviderAuth(providerId, provider, env, auth).available;
+    } catch {
+      return false;
+    }
+  };
+
+  const getInstance = (providerId: string): ProtocolInstance => {
+    const existing = instances.get(providerId);
+    if (existing) return existing;
+    const provider = config.providers[providerId];
+    if (!provider) throw new Error(`Unknown provider "${providerId}".`);
+    const factory = protocols[provider.api];
+    if (!factory) {
+      throw new Error(
+        `No protocol factory registered for "${provider.api}" (provider "${providerId}").`,
+      );
+    }
+    const client = resolveProviderClient(providerId, provider, env, auth);
+    const created = factory(providerId, client);
+    instances.set(providerId, created);
+    return created;
+  };
+
+  const providers = (): ProviderListItem[] =>
+    Object.entries(config.providers).map(([providerId, provider]) => {
+      const status = inspectProviderAuth(providerId, provider, env, auth);
+      return {
+        id: providerId,
+        name: provider.name ?? providerId,
+        api: provider.api,
+        available: status.available,
+        authSource: status.authSource,
+        ...(status.envVar !== undefined && { envVar: status.envVar }),
+        ...(status.missingEnv !== undefined && {
+          missingEnv: status.missingEnv,
+        }),
+        hasEnvAuth: status.hasEnvAuth,
+        hasStoredAuth: status.hasStoredAuth,
+        models: provider.models.map((m) => `${providerId}/${m.id}`),
+      };
+    });
+
+  const list = (): CatalogListItem[] =>
+    Object.entries(config.providers).flatMap(([providerId, provider]) => {
+      const status = inspectProviderAuth(providerId, provider, env, auth);
+      return provider.models.map((m) => ({
+        id: `${providerId}/${m.id}`,
+        name: m.name ?? m.id,
+        providerId,
+        providerName: provider.name ?? providerId,
+        variants: Object.keys(m.variants ?? {}),
+        available: status.available,
+        authSource: status.authSource,
+        ...(status.envVar !== undefined && { envVar: status.envVar }),
+        ...(status.missingEnv !== undefined && {
+          missingEnv: status.missingEnv,
+        }),
+        ...(m.meta !== undefined && { meta: m.meta as ModelMeta }),
+      }));
+    });
+
+  const pickAvailableDefault = (): string | undefined => {
+    if (settingsDefault && isRefAvailable(settingsDefault)) {
+      return settingsDefault;
+    }
+    if (config.default && isRefAvailable(config.default)) {
+      return config.default;
+    }
+    const firstReady = list().find((i) => i.available);
+    return firstReady?.id;
+  };
+
+  const pickDefault = (): string => {
+    const ready = pickAvailableDefault();
+    if (ready) return ready;
+    if (settingsDefault) return settingsDefault;
+    if (config.default) return config.default;
+    const first = list()[0];
+    if (first) return first.id;
+    throw new Error("Model catalog is empty.");
+  };
+
+  const resolve = (ref?: string): ModelEntry => {
+    const target = ref ?? pickDefault();
+    const { providerId, provider, modelConfig, variantName, variantPatch } =
+      parseRef(target);
+
     const settings: Record<string, unknown> = {
       model: modelConfig.id,
       ...provider.settings,
@@ -619,10 +842,29 @@ export const buildCatalog = (
     };
   };
 
+  const setAuth = (providerId: string, apiKey: string): void => {
+    auth[providerId] = { type: "api_key", key: apiKey };
+    instances.delete(providerId);
+  };
+
+  const clearAuth = (providerId: string): void => {
+    delete auth[providerId];
+    instances.delete(providerId);
+  };
+
+  const setDefaultModel = (modelId: string | undefined): void => {
+    settingsDefault = modelId;
+  };
+
   return {
     ...(config.default !== undefined && { defaultId: config.default }),
     list,
+    providers,
     pickDefault,
+    pickAvailableDefault,
     resolve,
+    setAuth,
+    clearAuth,
+    setDefaultModel,
   };
 };

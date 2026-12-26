@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,14 +16,22 @@ import {
   visibleWidth,
   type Terminal,
 } from "@earendil-works/pi-tui";
-import { buildCatalog, type ProtocolFactory } from "../catalog.ts";
-import { parseCliArgs, signalExitCode } from "../cli.ts";
-import { newSessionFile, resolveXdgPaths } from "../store.ts";
+import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "../catalog.ts";
+import { parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
+import {
+  loadAuthStore,
+  loadSettings,
+  newSessionFile,
+  resolveXdgPaths,
+} from "../store.ts";
 import { startTui } from "../tui.ts";
 import {
   BashCard,
+  SearchablePicker,
+  SecretInput,
   StatusBar,
   ThinkingBlock,
+  createApiKeyWidget,
   sanitizeBashText,
   type StatusSnapshot,
 } from "../tui-components.ts";
@@ -175,6 +183,7 @@ const createFakeTerminal = () => {
   let onInput: ((data: string) => void) | undefined;
   let stopCount = 0;
   let stoppedAt: number | undefined;
+  let output = "";
   const terminal: Terminal = {
     start(inputHandler) {
       onInput = inputHandler;
@@ -184,7 +193,9 @@ const createFakeTerminal = () => {
       stoppedAt ??= Date.now();
     },
     drainInput: async () => {},
-    write: () => {},
+    write: (data: string) => {
+      output += data;
+    },
     get columns() {
       return 100;
     },
@@ -209,6 +220,7 @@ const createFakeTerminal = () => {
     sendInput: (data: string) => {
       onInput?.(data);
     },
+    getOutput: () => stripTerminalSequences(output),
     get stopCount() {
       return stopCount;
     },
@@ -710,4 +722,287 @@ test("issue #222: headless -p / --print mode aborts on SIGTERM, SIGHUP, and SIGI
     runSignalSubprocessTest("print", "SIGHUP"),
     runSignalSubprocessTest("print", "SIGINT"),
   ]);
+});
+
+test("issue #331: StatusBar renders unconfigured empty-model state cleanly", () => {
+  const bar = new StatusBar(
+    {
+      stats: {
+        turn: 0,
+        context: 0,
+        in: 0,
+        cached: 0,
+        out: 0,
+        dollars: 0,
+        elapsedMs: 0,
+      },
+      yolo: false,
+      queuedCount: 0,
+      busy: false,
+    },
+    "my-repo",
+    "main",
+  );
+  const lines = bar.render(100);
+  assert.equal(lines.length, 2);
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= 100);
+  }
+  const plain0 = stripTerminalSequences(lines[0]!);
+  const plain1 = stripTerminalSequences(lines[1]!);
+  assert.match(plain0, /no model/);
+  assert.match(plain0, /\/model/);
+  assert.match(plain1, /\/model/);
+  assert.match(plain1, /Ctrl\+L/);
+});
+
+test("issue #331: SearchablePicker fuzzy-filters items, navigates, selects, and cancels", () => {
+  let selected: string | undefined;
+  let cancelled = false;
+  const picker = new SearchablePicker(
+    "Pick a model",
+    [
+      { value: "anthropic/claude-opus-5-5", label: "anthropic/claude-opus-5-5", description: "Claude Opus" },
+      { value: "openai/gpt-6-astra", label: "openai/gpt-6-astra", description: "GPT-6 Astra" },
+      { value: "gemini/gemini-4-carbon", label: "gemini/gemini-4-carbon", description: "Gemini 4 Carbon" },
+    ],
+    (item) => {
+      selected = item.value;
+    },
+    () => {
+      cancelled = true;
+    },
+  );
+  picker.focused = true;
+
+  // Type "carb" -> narrows to Gemini 4 Carbon
+  for (const ch of "carb") picker.handleInput(ch);
+  assert.equal(picker.getFilteredItems().length, 1);
+  assert.equal(picker.getFilteredItems()[0]!.value, "gemini/gemini-4-carbon");
+
+  // Confirm with Enter
+  picker.handleInput("\r");
+  assert.equal(selected, "gemini/gemini-4-carbon");
+  assert.equal(cancelled, false);
+
+  // Non-matching query renders empty state, Esc cancels
+  for (const ch of "zzzz") picker.handleInput(ch);
+  assert.equal(picker.getFilteredItems().length, 0);
+  const rendered = picker.render(80).map(stripTerminalSequences).join("\n");
+  assert.match(rendered, /No matching items/);
+  picker.handleInput("\x1b");
+  assert.equal(cancelled, true);
+});
+
+test("issue #331: SecretInput masks API key output and createApiKeyWidget rejects empty keys", () => {
+  let submitted: string | undefined;
+  const { root, input } = createApiKeyWidget({
+    title: "API key for OpenAI",
+    onSubmit: (key) => {
+      submitted = key;
+    },
+    onCancel: () => {},
+  });
+  input.focused = true;
+
+  // Empty submit shows validation warning instead of submitting
+  input.handleInput("\r");
+  assert.equal(submitted, undefined);
+  const warnText = root.render(80).map(stripTerminalSequences).join("\n");
+  assert.match(warnText, /cannot be empty/i);
+
+  // Typing secret key never renders plaintext characters
+  const secret = "  sk-super-secret-12345  ";
+  for (const ch of secret) input.handleInput(ch);
+  const masked = input.render(80).map(stripTerminalSequences).join("\n");
+  assert.ok(!masked.includes("sk-super-secret"));
+  assert.ok(masked.includes("•"));
+
+  input.handleInput("\r");
+  assert.equal(submitted, "sk-super-secret-12345");
+});
+
+test("issue #331: startTui boots cleanly with zero keys, onboards inline via Ctrl+L -> /model key prompt, persists auth.json + settings.json, and sends prompt without restarting", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-onboard-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const calls: { providerId: string; apiKey: string; model: string }[] = [];
+    const factory: ProtocolFactory = (providerId, client) => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ settings }) {
+        calls.push({
+          providerId,
+          apiKey: String(client.apiKey ?? ""),
+          model: String(settings.model ?? ""),
+        });
+        yield textPart("hello from onboarded model");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      BUILTIN_CATALOG,
+      {
+        anthropic: factory,
+        openai: factory,
+        "chat-completions": factory,
+      },
+      {},
+    );
+    const fake = createFakeTerminal();
+
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      undefined,
+      false,
+      undefined,
+      [],
+      fake.terminal,
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Boots cleanly into empty chat with /model banner (no crash, no auto-opened modal)
+    const initialOut = fake.getOutput();
+    assert.match(initialOut, /No model configured yet/i);
+    assert.match(initialOut, /\/model/);
+
+    // Trying to send a prompt before configuring blocks cleanly without calling any provider
+    for (const ch of "hello before login") fake.sendInput(ch);
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(calls.length, 0);
+
+    // Open searchable /model picker via Ctrl+L, filter to "gpt-6", hit Enter -> inline API key prompt
+    fake.sendInput("\x0c"); // Ctrl+L
+    for (const ch of "gpt-6") fake.sendInput(ch);
+    fake.sendInput("\r");
+
+    // Enter API key and press Enter
+    for (const ch of "sk-live-onboard-key") fake.sendInput(ch);
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Verify auth.json (0600) and settings.json persisted
+    assert.equal(statSync(xdgPaths.authFile).mode & 0o777, 0o600);
+    assert.deepEqual(loadAuthStore(xdgPaths.authFile).store, {
+      openai: { type: "api_key", key: "sk-live-onboard-key" },
+    });
+    assert.deepEqual(loadSettings(xdgPaths.settingsFile).settings, {
+      defaultModel: "openai/gpt-6-astra",
+    });
+
+    // Rendered terminal output must never leak the plaintext secret key
+    assert.ok(!fake.getOutput().includes("sk-live-onboard-key"));
+
+    // Send a real prompt right away without restarting
+    for (const ch of "say hi") fake.sendInput(ch);
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      providerId: "openai",
+      apiKey: "sk-live-onboard-key",
+      model: "gpt-6-astra",
+    });
+
+    // /logout openai clears auth.json and drops back cleanly to unconfigured state
+    for (const ch of "/logout openai") fake.sendInput(ch);
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(loadAuthStore(xdgPaths.authFile).store, {});
+    assert.equal(catalog.pickAvailableDefault(), undefined);
+
+    // Exit cleanly
+    fake.sendInput("\x04");
+    await tuiPromise;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #331: /login <provider> auto-activates default model when none active, and runPrint returns exit code 1 with actionable message when unconfigured", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-login-print-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const factory: ProtocolFactory = (providerId, client) => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart(`${providerId}:${String(client.apiKey ?? "")}`);
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      BUILTIN_CATALOG,
+      {
+        anthropic: factory,
+        openai: factory,
+        "chat-completions": factory,
+      },
+      {},
+    );
+
+    // Headless print mode fails fast with exit code 1 (no uncaught exception)
+    const failCode = await runPrint(dir, catalog, sessionFile, "ping");
+    assert.equal(failCode, 1);
+
+    // Run TUI and authenticate via `/login gemini`
+    const fake = createFakeTerminal();
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      undefined,
+      false,
+      undefined,
+      [],
+      fake.terminal,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    for (const ch of "/login gemini") fake.sendInput(ch);
+    fake.sendInput("\r");
+    for (const ch of "gem-key-999") fake.sendInput(ch);
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.deepEqual(loadAuthStore(xdgPaths.authFile).store, {
+      gemini: { type: "api_key", key: "gem-key-999" },
+    });
+    assert.deepEqual(loadSettings(xdgPaths.settingsFile).settings, {
+      defaultModel: "gemini/gemini-4-carbon",
+    });
+
+    fake.sendInput("\x04");
+    await tuiPromise;
+
+    // Now runPrint picks up the authenticated catalog cleanly
+    const okCode = await runPrint(
+      dir,
+      catalog,
+      newSessionFile(dir, xdgPaths),
+      "ping",
+    );
+    assert.equal(okCode, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
