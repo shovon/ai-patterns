@@ -1278,7 +1278,8 @@ export async function startTui(
     const existingPending = await runner.pendingApproval();
     if (existingPending && !shuttingDown) {
       openApprovalModal(existingPending);
-    } else if (initialPrompt?.trim()) {
+    }
+    if (initialPrompt?.trim() && !shuttingDown) {
       if (activeEntry) {
         enqueuePrompt(initialPrompt.trim());
       } else {

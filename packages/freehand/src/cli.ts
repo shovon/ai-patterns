@@ -15,7 +15,7 @@ import {
   type ResolvedCatalog,
 } from "./catalog.ts";
 import { defaultLine } from "./meter.ts";
-import { createFreehandRunner } from "./runner.ts";
+import { createFreehandRunner, type RunnerEvent } from "./runner.ts";
 import { freehandSession } from "./session.ts";
 import {
   latestSession,
@@ -190,8 +190,14 @@ export async function runPrint(
   let inReasoning = false;
   let wroteText = false;
 
-  try {
-    let stream = runner.run(fullPrompt, ac.signal);
+  const printDenyReply = {
+    kind: "deny" as const,
+    reason:
+      "headless print mode; pass --yolo to auto-approve mutating bash commands",
+  };
+
+  const drainStream = async (initial: AsyncIterable<RunnerEvent>) => {
+    let stream = initial;
     for (;;) {
       let pending: ToolCall | undefined;
       for await (const ev of stream) {
@@ -276,13 +282,25 @@ export async function runPrint(
       if (!pending) break;
       stream = runner.resume(
         pending.id,
-        {
-          kind: "deny",
-          reason:
-            "headless print mode; pass --yolo to auto-approve mutating bash commands",
-        },
+        yolo ? { kind: "allow" } : printDenyReply,
         ac.signal,
       );
+    }
+  };
+
+  try {
+    const persisted = await runner.pendingApproval();
+    if (persisted) {
+      await drainStream(
+        runner.resume(
+          persisted.id,
+          yolo ? { kind: "allow" } : printDenyReply,
+          ac.signal,
+        ),
+      );
+    }
+    if (!ac.signal.aborted) {
+      await drainStream(runner.run(fullPrompt, ac.signal));
     }
     if (ac.signal.aborted) {
       process.stderr.write("[harness] aborted.\n");

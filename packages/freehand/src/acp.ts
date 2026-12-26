@@ -27,6 +27,7 @@ import {
   isText,
   isToolCall,
   isToolResult,
+  pendingToolCalls,
   textPart,
   type AnyMessage,
   type End,
@@ -791,6 +792,20 @@ export function createAcpServer(
         let lastEnd: End | undefined;
         let pendingCall: ToolCall | undefined;
         try {
+          const persistedPending = pendingToolCalls(await s.runner.messages());
+          if (persistedPending.length > 0) {
+            await s.runner.cancelPending();
+            for (const call of persistedPending) {
+              void emitUpdate(s, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: call.id,
+                status: "failed",
+                content: textToolContent("user cancelled command"),
+                rawOutput: "user cancelled command",
+              });
+            }
+          }
+
           let stream = s.runner.run(parts, signal);
           for (;;) {
             pendingCall = undefined;

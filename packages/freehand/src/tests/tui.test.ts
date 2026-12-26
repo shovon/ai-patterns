@@ -1095,3 +1095,160 @@ test("startTui handles stop-and-resume approval modal and queued prompts cleanly
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("runPrint resolves persisted pending approval before running new prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-print-persisted-"));
+  try {
+    const { writeFileSync } = await import("node:fs");
+    const sessionFile = join(dir, "transcript.json");
+    writeFileSync(
+      sessionFile,
+      JSON.stringify([
+        { from: "user", content: [{ type: "text", text: "previous prompt" }] },
+        {
+          from: "model",
+          content: [
+            {
+              type: "tool_call",
+              id: "c_persisted_print",
+              name: "bash",
+              input: { command: "touch should-not-exist.txt" },
+            },
+          ],
+          end: "stop",
+        },
+      ]),
+    );
+
+    const seenUserPrompts: string[] = [];
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ messages }) {
+        const last = messages.at(-1);
+        if (last?.from === "user") {
+          const txt = last.content
+            .filter((p): p is { type: "text"; text: string } => p.type === "text")
+            .map((p) => p.text)
+            .join("");
+          seenUserPrompts.push(txt);
+        }
+        yield textPart("ok");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    const code = await runPrint(dir, catalog, sessionFile, "follow-up prompt", "test/m1", false);
+    assert.equal(code, 0);
+    assert.equal(existsSync(join(dir, "should-not-exist.txt")), false);
+    assert.deepEqual(seenUserPrompts, ["follow-up prompt"]);
+    const saved = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
+    assert.equal(pendingToolCalls(saved).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startTui queues initialPrompt behind a recovered persisted approval and runs it after resolution", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-recovered-queue-"));
+  try {
+    const { writeFileSync } = await import("node:fs");
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const marker = join(dir, "recovered.txt");
+    writeFileSync(
+      sessionFile,
+      JSON.stringify([
+        { from: "user", content: [{ type: "text", text: "prior prompt" }] },
+        {
+          from: "model",
+          content: [
+            {
+              type: "tool_call",
+              id: "c_recovered",
+              name: "bash",
+              input: { command: `printf recovered > ${JSON.stringify(marker)}` },
+            },
+          ],
+          end: "stop",
+        },
+      ]),
+    );
+
+    const seenUserPrompts: string[] = [];
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ messages }) {
+        const last = messages.at(-1);
+        if (last?.from === "user") {
+          const txt = last.content
+            .filter((p): p is { type: "text"; text: string } => p.type === "text")
+            .map((p) => p.text)
+            .join("");
+          seenUserPrompts.push(txt);
+        }
+        yield textPart("done");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const fake = createFakeTerminal();
+
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      "test/m1",
+      false,
+      "queued initial prompt",
+      [],
+      fake.terminal,
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(existsSync(marker), false, "recovered call must await approval");
+    assert.deepEqual(seenUserPrompts, []);
+
+    // Approve recovered call -> runs marker, completes recovered turn, then drains queued initialPrompt
+    fake.sendInput("\r");
+
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && seenUserPrompts.length === 0) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(existsSync(marker), true);
+    assert.equal(readFileSync(marker, "utf8"), "recovered");
+    assert.deepEqual(seenUserPrompts, ["queued initial prompt"]);
+
+    fake.sendInput("\x04");
+    await tuiPromise;
+
+    const saved = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
+    assert.equal(pendingToolCalls(saved).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
