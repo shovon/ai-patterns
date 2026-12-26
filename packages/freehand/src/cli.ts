@@ -40,6 +40,8 @@ import { freehandSystem } from "./prompt.ts";
 import { freehandSession } from "./session.ts";
 import {
   latestSession,
+  loadAuthStore,
+  loadSettings,
   newSessionFile,
   resolveXdgPaths,
 } from "./store.ts";
@@ -198,7 +200,15 @@ export async function runPrint(
     }
   };
 
-  const entry = catalog.resolve(initialModel);
+  let entry;
+  try {
+    entry = catalog.resolve(initialModel);
+  } catch (err) {
+    process.stderr.write(
+      `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    return 1;
+  }
   const processes = createCallProcesses();
   const meter = createMeter(entry.price);
   const system = freehandSystem(sessionFile, cwd);
@@ -339,16 +349,34 @@ export async function main(
     ? resolve(args.modelsFile)
     : xdgPaths.modelsFile;
   const { config, overlayError } = loadCatalogConfig(modelsFile);
-  const catalog = buildCatalog(config, defaultProtocols(), process.env);
+  const { store: authStore, error: authError } = loadAuthStore(xdgPaths.authFile);
+  const { settings, error: settingsError } = loadSettings(xdgPaths.settingsFile);
+  const catalog = buildCatalog(config, defaultProtocols(), process.env, {
+    auth: authStore,
+    ...(settings.defaultModel !== undefined && {
+      defaultModel: settings.defaultModel,
+    }),
+  });
+
+  const configWarnings: string[] = [];
+  if (overlayError) {
+    configWarnings.push(`failed loading ${modelsFile}: ${overlayError}`);
+  }
+  if (authError) {
+    configWarnings.push(`failed loading ${xdgPaths.authFile}: ${authError}`);
+  }
+  if (settingsError) {
+    configWarnings.push(
+      `failed loading ${xdgPaths.settingsFile}: ${settingsError}`,
+    );
+  }
 
   const initialModel = args.model ?? process.env.FREEHAND_MODEL;
 
   // Branch into ACP mode BEFORE touching `stdin` — ACP clients always spawn with a piped non-TTY stdin.
   if (args.acp) {
-    if (overlayError) {
-      process.stderr.write(
-        `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
-      );
+    for (const w of configWarnings) {
+      process.stderr.write(`[catalog] warning: ${w}\n`);
     }
     const { startAcp } = await import("./acp.ts");
     await startAcp(catalog, xdgPaths, {
@@ -370,9 +398,7 @@ export async function main(
   const headless = args.print || !process.stdin.isTTY;
 
   if (!headless) {
-    const notices = overlayError
-      ? [`Warning: failed loading ${modelsFile}: ${overlayError}`]
-      : [];
+    const notices = configWarnings.map((w) => `Warning: ${w}`);
     const { startTui } = await import("./tui.ts");
     const exitSignal = await startTui(
       cwd,
@@ -393,10 +419,8 @@ export async function main(
     );
     process.exit(1);
   }
-  if (overlayError) {
-    process.stderr.write(
-      `[catalog] warning: failed loading ${modelsFile}: ${overlayError}\n`,
-    );
+  for (const w of configWarnings) {
+    process.stderr.write(`[catalog] warning: ${w}\n`);
   }
 
   process.exit(

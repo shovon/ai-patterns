@@ -8,7 +8,7 @@ Interactive terminal UI, headless print CLI (`-p`), and ACP v1 stdio server wrap
 
 - **Node.js 24+**
 - **macOS or Linux** (on Windows, run inside **WSL**)
-- At least one provider API key in your environment or `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`)
+- A provider API key—enter it inside the TUI via `/model` (saved to `~/.config/freehand/auth.json`, mode `0600`) or export an env var / `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`)
 
 ## Quickstart
 
@@ -60,16 +60,21 @@ Supported ACP v1 surface: `initialize`, `session/new`, `session/list`, `session/
 |---|---|
 | `Enter` / `Shift+Enter` | Submit prompt / insert newline (submitting while busy queues for the next turn) |
 | `Esc` | Cancel active run (kills `bash` process group cleanly without bricking `transcript.json`) or close dialog |
+| `Ctrl+L` | Open the searchable `/model` picker |
 | `Shift+Tab` | Cycle active model's effort variant (`low` → `medium` → `high`) |
 | `Ctrl+O` | Expand/collapse the most recent `bash` output card or thinking block |
 | `Ctrl+C` (twice when idle) / `Ctrl+D` | Exit cleanly |
-| `/model [ref]` | Switch model/variant mid-session (including cross-vendor) or open picker |
+| `/model [ref]` | Switch model (persisted as default), set up a missing API key inline, or open the searchable picker |
+| `/login [provider]` | Save a provider API key to `~/.config/freehand/auth.json` (`0600`) |
+| `/logout [provider]` | Remove a saved provider API key from `~/.config/freehand/auth.json` |
 | `/resume` | Pick and load a previous session for this working directory |
 | `/new` | Start a fresh session |
 | `/yolo` | Toggle auto-approval for mutating `bash` commands |
 
 ## XDG Storage & Custom `models.json`
 
+- **Credentials:** `~/.config/freehand/auth.json` (mode `0600`; env vars and `./.env` take precedence over saved keys).
+- **Preferences:** `~/.config/freehand/settings.json` (persists `defaultModel` selected in `/model`; `-m` and `FREEHAND_MODEL` remain one-off overrides).
 - **Models overlay:** `~/.config/freehand/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/freehand/sessions/<cwd-slug>/*.json` (target repositories stay clean).
 - **Environment:** Reads `./.env` from the current working directory if present.
