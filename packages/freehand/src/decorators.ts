@@ -1,6 +1,6 @@
 // Pure `Provider -> Provider` combinators composed via `pipe()`.
-// Preserves full `Provider<AnyMessage, Part>` closure so the composed Freehand
-// agent plugs cleanly into `createThread()`, `traced()`, `fallback()`, and `endpoint-*`.
+// Preserves full `Provider<AnyMessage, Part>` closure so the composed model/agent
+// plugs cleanly into `agentWith()`, `traced()`, `fallback()`, and `endpoint-*`.
 
 import {
   isEnd,

@@ -157,8 +157,23 @@ export const readTranscript = (
   return messages;
 };
 
+export type CommitOutcome =
+  | { readonly kind: "ok" }
+  | { readonly kind: "edited"; readonly before: number; readonly after: number }
+  | { readonly kind: "reverted"; readonly error: unknown };
+
+export type CommitOptions = {
+  readonly check?: HistoryCheck;
+  readonly footer?: string;
+};
+
 export type FreehandSession = Session & {
   readonly file: string;
+  commit?: (
+    reply: readonly AnyMessage[],
+    results: readonly ToolResult[],
+    opts?: CommitOptions,
+  ) => CommitOutcome;
   accept: () => void;
   rollback: (err: unknown) => readonly AnyMessage[] | undefined;
 };
@@ -194,6 +209,46 @@ export function freehandSession(
     writeAtomic(file, disk);
   };
 
+  const commit = (
+    reply: readonly AnyMessage[],
+    results: readonly ToolResult[],
+    opts?: CommitOptions,
+  ): CommitOutcome => {
+    const check = opts?.check ?? getCheck?.();
+    const beforeDisk = disk;
+    const beforeLive = live;
+    const footerLine = opts?.footer ?? footer?.();
+    const committed = footerLine ? withFooter(results, footerLine) : results;
+
+    try {
+      const edited = readTranscript(file, check, true);
+      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
+      const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
+      const next = attachTurn(base, reply, committed);
+      if (changed) {
+        parseMessages(next);
+        check?.(next);
+        emitEdit(beforeDisk.length, edited.length);
+      }
+      fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
+      project(next);
+      return changed
+        ? { kind: "edited", before: beforeDisk.length, after: edited.length }
+        : { kind: "ok" };
+    } catch (err) {
+      fallback = undefined;
+      emitRevert(err);
+      project(
+        appendRevertNotice(
+          attachTurn(beforeLive, reply, committed),
+          file,
+          err,
+        ),
+      );
+      return { kind: "reverted", error: err };
+    }
+  };
+
   return {
     file,
     messages: () => live,
@@ -203,35 +258,10 @@ export function freehandSession(
       project(next);
     },
 
-    commitTurn(reply, results) {
-      const check = getCheck?.();
-      const beforeDisk = disk;
-      const beforeLive = live;
-      const committed = footer ? withFooter(results, footer()) : results;
+    commit,
 
-      try {
-        const edited = readTranscript(file, check, true);
-        const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
-        const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
-        const next = attachTurn(base, reply, committed);
-        if (changed) {
-          parseMessages(next);
-          check?.(next);
-          emitEdit(beforeDisk.length, edited.length);
-        }
-        fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
-        project(next);
-      } catch (err) {
-        fallback = undefined;
-        emitRevert(err);
-        project(
-          appendRevertNotice(
-            attachTurn(beforeLive, reply, committed),
-            file,
-            err,
-          ),
-        );
-      }
+    commitTurn(reply, results) {
+      commit(reply, results);
     },
 
     accept() {

@@ -1006,3 +1006,92 @@ test("issue #331: /login <provider> auto-activates default model when none activ
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("startTui handles stop-and-resume approval modal and queued prompts cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-approval-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const marker = join(dir, "approved.txt");
+    let calls = 0;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ messages }) {
+        calls++;
+        const last = messages.at(-1);
+        if (calls === 1) {
+          yield {
+            type: "tool_call",
+            id: "c_tui_approve",
+            name: "bash",
+            input: { command: `printf ok > ${JSON.stringify(marker)}` },
+          } satisfies ToolCall;
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        if (last?.from === "tool") {
+          yield textPart("created file");
+          yield { type: "end", reason: "stop", usage: { input: 15, output: 5 } };
+          return;
+        }
+        yield textPart("queued-done");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const fake = createFakeTerminal();
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      "test/m1",
+      false,
+      "create marker",
+      [],
+      fake.terminal,
+    );
+
+    // Wait for turn 1 to pause on approval modal
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && calls < 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(existsSync(marker), false, "command must not run before approval");
+
+    // Press Enter on first approval option ("Allow once")
+    fake.sendInput("\r");
+
+    // Wait for marker file + turn 2 completion
+    const approveDeadline = Date.now() + 3000;
+    while (Date.now() < approveDeadline && calls < 2) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(existsSync(marker), true, "approved command must execute");
+    assert.equal(readFileSync(marker, "utf8"), "ok");
+
+    // Exit cleanly via Ctrl+D
+    fake.sendInput("\x04");
+    await tuiPromise;
+
+    const saved = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
+    assert.equal(pendingToolCalls(saved).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

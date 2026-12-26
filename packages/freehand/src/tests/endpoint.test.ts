@@ -20,7 +20,7 @@ import {
   type Provider,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import { agentWith, type Answer } from "@ai-patterns/agent-loop";
+import { agentWith } from "@ai-patterns/agent-loop";
 import { anthropicEndpoint } from "@ai-patterns/endpoint-anthropic";
 import { traced, type Seen } from "@ai-patterns/observer";
 import { strictSequential } from "../approval.ts";
@@ -31,7 +31,6 @@ import {
   resilient,
   withPromptGuard,
 } from "../decorators.ts";
-import { createCallProcesses } from "../handles.ts";
 import { createMeter } from "../meter.ts";
 import { freehandSystem } from "../prompt.ts";
 import { freehandSession } from "../session.ts";
@@ -73,19 +72,16 @@ test("Provider closure: composed Freehand agent plugs directly into traced() and
       yield stopEnd;
     };
 
-    // Exact same ~10-line flat composition root used by cli/tui/acp:
-    const processes = createCallProcesses();
+    // Direct `Provider<AnyMessage, Part>` composition over Freehand primitives:
     const meter = createMeter();
     const system = freehandSystem(file, dir);
-    const tools = [bashIn(dir, processes)];
+    const tools = [bashIn(dir)];
     const session = freehandSession(file, { footer: meter.line });
     const model = resilient(rawModel, session, meter);
 
     const traceEvents: Array<Seen<unknown, Part>> = [];
     const agent = pipe(
-      agentWith(model, tools, session, (answer: Answer) =>
-        strictSequential(answer, processes),
-      ),
+      agentWith(model, tools, session, strictSequential),
       capped(meter),
       withPromptGuard(session),
       (p) => traced(p, (ev) => traceEvents.push(ev)),

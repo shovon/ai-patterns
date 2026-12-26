@@ -1,7 +1,6 @@
 // Interactive `@earendil-works/pi-tui` frontend.
-// Composes `agentWith()` directly as a canonical `Provider<AnyMessage, Part>`
-// behind an agent-agnostic `createThread(agent, session, system)`, latching onto
-// `processes.of(call.id)` handles when `ToolCall` arrives on the stream.
+// Pure presentation + UX shell over a per-conversation `(FreehandSession, FreehandRunner)`
+// dyad (`Frontend --> Runner --> Session`) and side-by-side `Catalog` / `Store` helpers.
 
 import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
@@ -29,13 +28,8 @@ import {
   type AnyMessage,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
-import {
-  createBashPolicy,
-  withApproval,
-  type ApprovalReply,
-} from "./approval.ts";
-import { BASH_TOOL_SPEC, bashIn, commandOf } from "./bash.ts";
+import type { ApprovalReply } from "./approval.ts";
+import { commandOf } from "./bash.ts";
 import {
   MissingCredentialError,
   type ModelEntry,
@@ -43,20 +37,10 @@ import {
   type ResolvedCatalog,
 } from "./catalog.ts";
 import {
-  capped,
-  pipe,
-  resilient,
-  withPromptGuard,
-  type NoticeSink,
-} from "./decorators.ts";
-import {
-  createCallProcesses,
-  type CallProcessHandle,
-  type CallProcessRegistry,
-  type CallProcessScope,
-} from "./handles.ts";
-import { createMeter } from "./meter.ts";
-import { freehandSystem } from "./prompt.ts";
+  createFreehandRunner,
+  type FreehandRunner,
+  type RunnerEvent,
+} from "./runner.ts";
 import { freehandSession } from "./session.ts";
 import {
   listSessions,
@@ -66,11 +50,6 @@ import {
   setAuthApiKey,
   type XdgPaths,
 } from "./store.ts";
-import {
-  createThread,
-  type ThreadEvent,
-  type ThreadTarget,
-} from "./thread.ts";
 import {
   BashCard,
   SearchablePicker,
@@ -110,8 +89,6 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: "help", description: "Show commands and keybindings" },
   { name: "quit", description: "Exit Freehand TUI" },
 ];
-
-const ZERO_PRICE = { input: 0, cached: 0, caching: 0, output: 0 } as const;
 
 export async function startTui(
   cwd: string,
@@ -169,7 +146,7 @@ export async function startTui(
     scheduleRender(true);
   };
 
-  // Live UI state driven by the canonical thread stream + process handles + notices
+  // ── Per-conversation dyad (Session + Runner) & TUI-local prompt queue ────
   const bootNotices: string[] = [...startupNotices];
   let activeEntry: ModelEntry | undefined;
   if (initialModel !== undefined) {
@@ -195,12 +172,30 @@ export async function startTui(
   }
 
   let activeFile = sessionFile;
-  const meter = createMeter(activeEntry?.price ?? ZERO_PRICE);
-  const policyState = createBashPolicy(initialYolo);
+
+  const openRunner = (file: string, yolo: boolean): FreehandRunner =>
+    createFreehandRunner({
+      cwd,
+      session: freehandSession(file),
+      ...(activeEntry !== undefined && { model: activeEntry }),
+      yolo,
+    });
+
+  let runner: FreehandRunner = openRunner(activeFile, initialYolo);
+
+  const queued: string[] = [];
+  let activeAc: AbortController | undefined;
+  let activeRunPromise: Promise<void> | undefined;
+  let activePromptText: string | undefined;
+  let activeBeforeLen = 0;
+  let pendingApproval: ToolCall | undefined;
+
+  const isBusy = () => activeAc !== undefined || pendingApproval !== undefined;
 
   let currentThinking: ThinkingBlock | undefined;
   let currentMarkdown: Markdown | undefined;
   let currentText = "";
+  let currentCard: BashCard | undefined;
   let lastExpandable: BashCard | ThinkingBlock | undefined;
 
   let loader: Loader | undefined;
@@ -260,129 +255,23 @@ export async function startTui(
     currentThinking = undefined;
     currentMarkdown = undefined;
     currentText = "";
+    currentCard = undefined;
     scheduleRender(true);
   };
 
-  const openApprovalModal = (call: ToolCall, handle: CallProcessHandle) => {
-    hideLoader();
-    let settled = false;
-    const done = (reply: ApprovalReply) => {
-      if (settled) return;
-      settled = true;
-      restoreEditor();
-      handle.respond(reply);
-    };
-    const { root, initialFocus } = createApprovalWidget(
-      commandOf(call),
-      done,
-      (target: Component) => {
-        tui.setFocus(target);
-        scheduleRender(true);
-      },
-    );
-    activeModal = { cancel: () => done({ kind: "deny" }) };
-    inputSlot.clear();
-    inputSlot.addChild(root);
-    tui.setFocus(initialFocus);
-    scheduleRender(true);
-    return () => {
-      if (settled) return;
-      settled = true;
-      restoreEditor();
+  const snapshot = (): StatusSnapshot => {
+    const snap = runner.snapshot();
+    return {
+      ...(snap.modelId !== undefined && { modelId: snap.modelId }),
+      ...(snap.contextWindow !== undefined && {
+        contextWindow: snap.contextWindow,
+      }),
+      stats: snap.stats,
+      yolo: snap.yolo,
+      queuedCount: queued.length,
+      busy: isBusy(),
     };
   };
-
-  // ── Flat per-session combinator composition root (~10 lines, zero UI closures) ──
-  let activeProcesses!: CallProcessRegistry;
-  let activeScope!: CallProcessScope;
-
-  const onNotice: NoticeSink = (n) => {
-    if (shuttingDown) return;
-    refreshStatus();
-    switch (n.type) {
-      case "turn_start":
-        showLoader(`Waiting (turn ${n.turn})…`);
-        break;
-      case "retry_transient": {
-        const why =
-          n.error instanceof Error ? n.error.message : String(n.error);
-        appendNotice(
-          chalk.yellow(
-            `[harness] transient error (${why.slice(0, 100)}), retrying (${n.attempt}/${n.max})…`,
-          ),
-        );
-        break;
-      }
-      case "retry_empty":
-        currentThinking = undefined;
-        appendNotice(
-          chalk.yellow(
-            `[harness] empty reply, retrying (${n.attempt}/${n.max})…`,
-          ),
-        );
-        break;
-      case "transcript_edited":
-        appendNotice(
-          chalk.dim(
-            `[harness] transcript edited on disk (${n.before} → ${n.after} messages)`,
-          ),
-        );
-        break;
-      case "transcript_reverted": {
-        const why =
-          n.error instanceof Error ? n.error.message : String(n.error);
-        appendNotice(
-          chalk.yellow(`[harness] transcript edit reverted: ${why.slice(0, 160)}`),
-        );
-        break;
-      }
-    }
-  };
-
-  const composeForFile = (file: string): ThreadTarget => {
-    const processes = createCallProcesses();
-    const system = freehandSystem(file, cwd);
-    const tools = [bashIn(cwd, processes)];
-    const session = freehandSession(file, {
-      check: () => activeEntry?.makeCheck?.(system, [BASH_TOOL_SPEC]),
-      footer: meter.line,
-      onNotice,
-    });
-
-    const model = resilient(
-      (req) => {
-        if (!activeEntry) {
-          throw new Error(
-            "No model configured. Run /model (or Ctrl+L) to pick a model and enter an API key.",
-          );
-        }
-        return activeEntry.model(req);
-      },
-      session,
-      meter,
-      onNotice,
-    );
-    const agent = pipe(
-      agentWith(model, tools, session, withApproval(policyState, processes)),
-      capped(meter),
-      withPromptGuard(session),
-    );
-
-    activeProcesses = processes;
-    activeScope = processes.scope();
-    return { agent, session, system };
-  };
-
-  await using thread = createThread(composeForFile(activeFile));
-
-  const snapshot = (): StatusSnapshot => ({
-    ...(activeEntry !== undefined && { modelId: activeEntry.id }),
-    contextWindow: activeEntry?.meta?.contextWindow,
-    stats: meter.stats(),
-    yolo: policyState.isYolo(),
-    queuedCount: thread.queued().length,
-    busy: thread.isBusy(),
-  });
 
   const statusBar = new StatusBar(
     snapshot(),
@@ -391,6 +280,24 @@ export async function startTui(
   );
   const refreshStatus = () => {
     statusBar.update(snapshot());
+  };
+
+  const renderQueueSlot = () => {
+    queueSlot.clear();
+    if (queued.length > 0) {
+      const preview = queued[0]!.replace(/\s+/g, " ").slice(0, 60);
+      queueSlot.addChild(
+        new Text(
+          chalk.magenta(
+            `Queued (${queued.length}): ${preview}${queued[0]!.length > 60 ? "…" : ""}`,
+          ),
+          1,
+          0,
+        ),
+      );
+    }
+    refreshStatus();
+    scheduleRender(true);
   };
 
   tui.addChild(historyContainer);
@@ -403,6 +310,10 @@ export async function startTui(
   const renderSavedTranscript = (messages: readonly AnyMessage[]) => {
     historyContainer.clear();
     liveTurnContainer.clear();
+    currentThinking = undefined;
+    currentMarkdown = undefined;
+    currentText = "";
+    currentCard = undefined;
     const modelLabel = activeEntry
       ? chalk.white(activeEntry.id)
       : chalk.yellow("no model configured");
@@ -473,25 +384,87 @@ export async function startTui(
     scheduleRender(true);
   };
 
-  renderSavedTranscript(await thread.messages());
+  renderSavedTranscript(await runner.messages());
 
-  // ── Canonical thread subscription (latches onto process handles by call.id) ──
-  const unsubscribeThread = thread.subscribe((ev: ThreadEvent) => {
+  // ── Single-stream RunnerEvent consumer & stop-and-resume approval modal ──
+  const openApprovalModal = (call: ToolCall) => {
+    hideLoader();
+    pendingApproval = call;
+    refreshStatus();
+
+    let settled = false;
+    const decide = (reply: ApprovalReply) => {
+      if (settled) return;
+      settled = true;
+      pendingApproval = undefined;
+      restoreEditor();
+      if (shuttingDown) return;
+      startStream((signal) => runner.resume(call.id, reply, signal));
+    };
+
+    const { root, initialFocus } = createApprovalWidget(
+      commandOf(call),
+      decide,
+      (target: Component) => {
+        tui.setFocus(target);
+        scheduleRender(true);
+      },
+    );
+    activeModal = { cancel: () => decide({ kind: "deny" }) };
+    inputSlot.clear();
+    inputSlot.addChild(root);
+    tui.setFocus(initialFocus);
+    scheduleRender(true);
+  };
+
+  const applyEvent = (ev: RunnerEvent) => {
     refreshStatus();
     switch (ev.type) {
-      case "busy":
-        if (!ev.busy) {
-          activeScope.close();
-          hideLoader();
-          flushLiveTurnToHistory();
-        }
+      case "turn_start":
+        showLoader(`Waiting (turn ${ev.turn})…`);
         break;
-      case "user_message":
-        historyContainer.addChild(new Spacer(1));
-        historyContainer.addChild(
-          new Text(`${chalk.bold.cyan("›")} ${chalk.white(ev.text)}`, 1, 0),
-        );
-        scheduleRender(true);
+      case "notice":
+        switch (ev.notice.type) {
+          case "retry_transient": {
+            const why =
+              ev.notice.error instanceof Error
+                ? ev.notice.error.message
+                : String(ev.notice.error);
+            appendNotice(
+              chalk.yellow(
+                `[harness] transient error (${why.slice(0, 100)}), retrying (${ev.notice.attempt}/${ev.notice.max})…`,
+              ),
+            );
+            break;
+          }
+          case "retry_empty":
+            currentThinking = undefined;
+            appendNotice(
+              chalk.yellow(
+                `[harness] empty reply, retrying (${ev.notice.attempt}/${ev.notice.max})…`,
+              ),
+            );
+            break;
+          case "transcript_edited":
+            appendNotice(
+              chalk.dim(
+                `[harness] transcript edited on disk (${ev.notice.before} → ${ev.notice.after} messages)`,
+              ),
+            );
+            break;
+          case "transcript_reverted": {
+            const why =
+              ev.notice.error instanceof Error
+                ? ev.notice.error.message
+                : String(ev.notice.error);
+            appendNotice(
+              chalk.yellow(
+                `[harness] transcript edit reverted: ${why.slice(0, 160)}`,
+              ),
+            );
+            break;
+          }
+        }
         break;
       case "reasoning_delta":
         showLoader("Thinking…");
@@ -515,98 +488,175 @@ export async function startTui(
         }
         scheduleRender();
         break;
-      case "tool_call": {
-        let card: BashCard | undefined;
-        let dismissModal: (() => void) | undefined;
-
-        activeScope.watch(ev.call.id, (snap, delta, handle) => {
-          if (snap.status === "awaiting_approval" && !dismissModal) {
-            dismissModal = openApprovalModal(snap.call, handle);
-          } else if (snap.status === "running" && !card) {
-            const cmd = commandOf(snap.call);
-            card = new BashCard(ev.call.id, cmd);
-            lastExpandable = card;
-            liveTurnContainer.addChild(card);
-            showLoader(`Running: $ ${cmd.split("\n")[0]?.slice(0, 48) ?? ""}`);
-          }
-          if (delta && card) {
-            card.append(delta.text);
-            scheduleRender();
-          }
-          if (snap.status === "done") {
-            dismissModal?.();
-            dismissModal = undefined;
-            if (snap.denied) {
-              if (!card) {
-                const cmd = commandOf(snap.call) || snap.call.name;
-                card = new BashCard(ev.call.id, cmd);
-                lastExpandable = card;
-                liveTurnContainer.addChild(card);
-              }
-              card.deny(snap.output);
-              scheduleRender(true);
-            } else {
-              if (!card) {
-                const cmd = commandOf(snap.call) || snap.call.name;
-                card = new BashCard(ev.call.id, cmd);
-                if (snap.output) card.append(snap.output);
-                lastExpandable = card;
-                liveTurnContainer.addChild(card);
-              }
-              card.finish(snap.ok, snap.elapsedMs);
-              scheduleRender(true);
-            }
-          } else if (snap.status === "cancelled") {
-            dismissModal?.();
-            dismissModal = undefined;
-            if (card) {
-              card.finish(false, 0);
-              scheduleRender(true);
-            }
-          }
-        });
+      case "tool_start": {
+        const cmd = commandOf(ev.call);
+        currentCard = new BashCard(ev.call.id, cmd);
+        lastExpandable = currentCard;
+        liveTurnContainer.addChild(currentCard);
+        showLoader(`Running: $ ${cmd.split("\n")[0]?.slice(0, 48) ?? ""}`);
         break;
       }
-      case "tool_result":
+      case "bash_output":
+        if (currentCard) {
+          currentCard.append(ev.chunk.text);
+          scheduleRender();
+        }
+        break;
+      case "tool_done":
+        if (ev.denied) {
+          if (!currentCard) {
+            const cmd = commandOf(ev.call) || ev.call.name;
+            currentCard = new BashCard(ev.call.id, cmd);
+            lastExpandable = currentCard;
+            liveTurnContainer.addChild(currentCard);
+          }
+          currentCard.deny(ev.output);
+          currentCard = undefined;
+          scheduleRender(true);
+        } else {
+          if (!currentCard) {
+            const cmd = commandOf(ev.call) || ev.call.name;
+            currentCard = new BashCard(ev.call.id, cmd);
+            if (ev.output) currentCard.append(ev.output);
+            lastExpandable = currentCard;
+            liveTurnContainer.addChild(currentCard);
+          }
+          currentCard.finish(ev.ok, ev.elapsedMs);
+          currentCard = undefined;
+          scheduleRender(true);
+        }
         break;
       case "turn_end":
         flushLiveTurnToHistory();
         break;
-      case "aborted":
-        appendNotice(chalk.yellow("[harness] cancelled."));
-        break;
-      case "error":
-        appendNotice(chalk.red(`[harness] error: ${ev.message}`));
-        break;
-      case "restore_prompt":
-        if (!editor.getText().trim()) {
-          editor.setText(ev.text);
-          scheduleRender(true);
-        }
-        break;
-      case "queue_changed":
-        queueSlot.clear();
-        if (ev.queued.length > 0) {
-          const preview = ev.queued[0]!.replace(/\s+/g, " ").slice(0, 60);
-          queueSlot.addChild(
-            new Text(
-              chalk.magenta(
-                `Queued (${ev.queued.length}): ${preview}${ev.queued[0]!.length > 60 ? "…" : ""}`,
-              ),
-              1,
-              0,
-            ),
-          );
-        }
-        scheduleRender(true);
+      case "tool_call":
+      case "approval_needed":
         break;
     }
-  });
+  };
+
+  const kickQueue = () => {
+    if (shuttingDown || isBusy() || queued.length === 0) return;
+    const nextPrompt = queued.shift()!;
+    renderQueueSlot();
+    void startPrompt(nextPrompt);
+  };
+
+  const startStream = (
+    open: (signal: AbortSignal) => AsyncIterable<RunnerEvent>,
+  ) => {
+    const ac = new AbortController();
+    activeAc = ac;
+    refreshStatus();
+
+    const p = (async () => {
+      let pausedCall: ToolCall | undefined;
+      try {
+        for await (const ev of open(ac.signal)) {
+          if (shuttingDown) break;
+          applyEvent(ev);
+          if (ev.type === "approval_needed") {
+            pausedCall = ev.call;
+          }
+        }
+        activeAc = undefined;
+        hideLoader();
+        flushLiveTurnToHistory();
+
+        if (pausedCall && !shuttingDown) {
+          openApprovalModal(pausedCall);
+          return;
+        }
+        activePromptText = undefined;
+        refreshStatus();
+        kickQueue();
+      } catch (err) {
+        activeAc = undefined;
+        hideLoader();
+        if (currentCard) {
+          currentCard.finish(false, 0);
+          currentCard = undefined;
+        }
+        flushLiveTurnToHistory();
+
+        if (!shuttingDown) {
+          const rolledBack =
+            (await runner.messages()).length <= activeBeforeLen;
+          if (ac.signal.aborted) {
+            appendNotice(chalk.yellow("[harness] cancelled."));
+          } else {
+            appendNotice(
+              chalk.red(
+                `[harness] error: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
+          }
+          if (rolledBack && activePromptText && !editor.getText().trim()) {
+            editor.setText(activePromptText);
+            scheduleRender(true);
+          }
+        }
+        activePromptText = undefined;
+        refreshStatus();
+        if (!shuttingDown) kickQueue();
+      }
+    })();
+
+    activeRunPromise = p.finally(() => {
+      if (activeRunPromise === p) activeRunPromise = undefined;
+    });
+  };
+
+  const startPrompt = async (prompt: string) => {
+    activePromptText = prompt;
+    activeBeforeLen = (await runner.messages()).length;
+    historyContainer.addChild(new Spacer(1));
+    historyContainer.addChild(
+      new Text(`${chalk.bold.cyan("›")} ${chalk.white(prompt)}`, 1, 0),
+    );
+    scheduleRender(true);
+    startStream((signal) => runner.run(prompt, signal));
+  };
+
+  const enqueuePrompt = (raw: string) => {
+    const prompt = raw.trim();
+    if (!prompt || shuttingDown) return;
+    if (isBusy()) {
+      queued.push(prompt);
+      renderQueueSlot();
+      return;
+    }
+    void startPrompt(prompt);
+  };
+
+  const cancelActive = (): string | undefined => {
+    let restored: string | undefined;
+    if (queued.length > 0) {
+      restored = queued.splice(0, queued.length).join("\n\n");
+      renderQueueSlot();
+    }
+    if (activeAc && !activeAc.signal.aborted) {
+      const currentPrompt = activePromptText;
+      activeAc.abort(new DOMException("Cancelled by user", "AbortError"));
+      return restored ?? currentPrompt;
+    }
+    if (pendingApproval) {
+      const currentPrompt = activePromptText;
+      pendingApproval = undefined;
+      restoreEditor();
+      void runner.cancelPending().finally(() => {
+        activePromptText = undefined;
+        refreshStatus();
+      });
+      return restored ?? currentPrompt;
+    }
+    return restored;
+  };
 
   // ── App-level actions (/model, /login, /logout, Shift+Tab, /resume, /new, /yolo) ──
   const activateModel = (ref: string, options: { persist?: boolean } = {}) => {
     activeEntry = catalog.resolve(ref);
-    meter.setPrice(activeEntry.price);
+    runner.setModel(activeEntry);
     if (options.persist) {
       try {
         saveSettings(xdgPaths.settingsFile, { defaultModel: activeEntry.id });
@@ -628,14 +678,18 @@ export async function startTui(
   };
 
   const switchSession = async (nextFile: string) => {
-    activeScope.close();
-    activeProcesses.clear();
-    thread.swap(composeForFile(nextFile));
+    if (isBusy() || queued.length > 0) {
+      throw new Error("Cancel the active run before swapping sessions.");
+    }
     activeFile = nextFile;
-    meter.reset();
+    runner = openRunner(nextFile, runner.snapshot().yolo);
     refreshStatus();
-    renderSavedTranscript(await thread.messages());
+    renderSavedTranscript(await runner.messages());
     appendNotice(chalk.dim(`[session] ${nextFile}`));
+    const existingPending = await runner.pendingApproval();
+    if (existingPending && !shuttingDown) {
+      openApprovalModal(existingPending);
+    }
   };
 
   const describeProviderAuth = (p: ProviderListItem): string => {
@@ -875,7 +929,7 @@ export async function startTui(
           activateModel(fallback);
         } else {
           activeEntry = undefined;
-          meter.setPrice(ZERO_PRICE);
+          runner.setModel(undefined);
           refreshStatus();
           appendNotice(
             chalk.yellow(
@@ -963,7 +1017,8 @@ export async function startTui(
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    unsubscribeThread();
+    queued.length = 0;
+    pendingApproval = undefined;
     hideLoader();
     if (renderTimer) {
       clearTimeout(renderTimer);
@@ -974,9 +1029,9 @@ export async function startTui(
     } catch {
       // Terminal may already be closed (e.g. SIGHUP / broken PTY).
     }
-    void thread[Symbol.asyncDispose]();
-    activeScope.close();
-    activeProcesses.clear();
+    if (activeAc && !activeAc.signal.aborted) {
+      activeAc.abort(new DOMException("TUI shutdown", "AbortError"));
+    }
     exitResolve?.();
   };
 
@@ -1035,8 +1090,8 @@ export async function startTui(
         );
         return true;
       case "yolo": {
-        const next = !policyState.isYolo();
-        policyState.setYolo(next);
+        const next = !runner.snapshot().yolo;
+        runner.setYolo(next);
         refreshStatus();
         appendNotice(
           chalk.yellow(
@@ -1097,7 +1152,7 @@ export async function startTui(
       );
       return;
     }
-    void thread.send(trimmed).catch(() => {});
+    enqueuePrompt(trimmed);
   };
 
   tui.addInputListener((data) => {
@@ -1106,8 +1161,8 @@ export async function startTui(
         activeModal.cancel();
         return { consume: true };
       }
-      if (thread.isBusy()) {
-        const restored = thread.cancel();
+      if (isBusy()) {
+        const restored = cancelActive();
         if (restored && !editor.getText().trim()) editor.setText(restored);
         return { consume: true };
       }
@@ -1138,8 +1193,8 @@ export async function startTui(
     if (matchesKey(data, "escape")) {
       if (activeModal) return undefined;
       if (editor.isShowingAutocomplete()) return undefined;
-      if (thread.isBusy()) {
-        const restored = thread.cancel();
+      if (isBusy()) {
+        const restored = cancelActive();
         if (restored && !editor.getText().trim()) editor.setText(restored);
         return { consume: true };
       }
@@ -1220,9 +1275,12 @@ export async function startTui(
     tui.setFocus(editor);
     tui.start();
 
-    if (initialPrompt?.trim()) {
+    const existingPending = await runner.pendingApproval();
+    if (existingPending && !shuttingDown) {
+      openApprovalModal(existingPending);
+    } else if (initialPrompt?.trim()) {
       if (activeEntry) {
-        void thread.send(initialPrompt.trim()).catch(() => {});
+        enqueuePrompt(initialPrompt.trim());
       } else {
         editor.setText(initialPrompt.trim());
         scheduleRender(true);
@@ -1233,9 +1291,10 @@ export async function startTui(
     return exitSignal;
   } finally {
     shutdown();
-    await thread[Symbol.asyncDispose]();
-    activeScope.close();
-    activeProcesses.clear();
+    if (activeRunPromise) {
+      await activeRunPromise.catch(() => {});
+    }
+    await runner.cancelPending().catch(() => {});
     process.removeListener("uncaughtException", onFatal);
     process.removeListener("unhandledRejection", onFatal);
     process.removeListener("SIGTERM", onSigterm);
