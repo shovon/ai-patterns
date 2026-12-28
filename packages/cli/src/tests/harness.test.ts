@@ -536,8 +536,8 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
       "tail -n 5 src/index.ts",
       "wc -l src/index.ts",
       'rg "const x" src',
-      "rg -t ts export",
-      "rg -n export",
+      "rg -in export",
+      "rg -n -C 2 export src",
     ]) {
       assert.equal(p.policy(bashCall("ok", cmd)), "allow", `expected allow: ${cmd}`);
     }
@@ -552,10 +552,15 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
       "git log --output=/tmp/leak.txt",
       "git diff --ext-diff",
       "git diff --no-index /dev/null src/index.ts",
+      "git diff -O/etc/passwd",
       "git show HEAD:.env",
-      // Dangerous rg flags
+      // Dangerous / non-allowlisted rg flags
       "rg --pre sh foo",
       "rg --pre=sh foo",
+      "rg --hostname-bin /bin/sh foo",
+      "rg --type-add 'foo:*.env' -t foo SECRET .",
+      "rg -t sh SECRET .",
+      "rg -t all SECRET .",
       "rg --hidden foo",
       "rg -. foo",
       "rg --no-ignore foo",

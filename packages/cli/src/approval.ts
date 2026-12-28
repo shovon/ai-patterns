@@ -198,7 +198,9 @@ const isSafeGitCommand = (tokens: readonly Token[], cwd: string): boolean => {
         v === "--exec" ||
         v.startsWith("--exec=") ||
         v === "--config" ||
-        v.startsWith("--config=")
+        v.startsWith("--config=") ||
+        v === "-O" ||
+        v.startsWith("-O")
       ) {
         return false;
       }
@@ -216,25 +218,98 @@ const isSafeGitCommand = (tokens: readonly Token[], cwd: string): boolean => {
   return true;
 };
 
-const FILE_READER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
-  cat: new Set(),
-  head: new Set(["-n", "--lines", "-c", "--bytes"]),
-  tail: new Set(["-n", "--lines", "-c", "--bytes"]),
-  wc: new Set(),
-  ls: new Set([
-    "-I",
-    "--ignore",
-    "-T",
-    "--tabsize",
-    "-w",
-    "--width",
-    "--color",
-    "--sort",
-    "--time",
-    "--time-style",
-    "--format",
-    "--quoting-style",
-  ]),
+const CAT_SAFE_SHORT = /^-[benstuvAET]+$/;
+const CAT_SAFE_LONG = new Set([
+  "--number",
+  "--number-nonblank",
+  "--squeeze-blank",
+  "--show-ends",
+  "--show-tabs",
+  "--show-nonprinting",
+  "--show-all",
+]);
+
+const HEAD_TAIL_SAFE_SHORT = /^-(?:\d+|[qv]+|[nc]\d+)$/;
+const HEAD_TAIL_SAFE_LONG = new Set(["--quiet", "--silent", "--verbose"]);
+const HEAD_TAIL_VALUE_FLAGS = new Set(["-n", "--lines", "-c", "--bytes"]);
+const HEAD_TAIL_VALUE_PREFIXES = ["--lines=", "--bytes="] as const;
+
+const WC_SAFE_SHORT = /^-[lwcmL]+$/;
+const WC_SAFE_LONG = new Set([
+  "--lines",
+  "--words",
+  "--chars",
+  "--bytes",
+  "--max-line-length",
+]);
+
+const LS_SAFE_SHORT = /^-[aAdfFghHiklmnopqrsStuvx1C]+$/;
+const LS_SAFE_LONG = new Set([
+  "--all",
+  "--almost-all",
+  "--human-readable",
+  "--reverse",
+  "--recursive",
+  "--classify",
+  "--directory",
+  "--color",
+  "--group-directories-first",
+  "--no-group",
+]);
+const LS_SAFE_VALUE_FLAGS = new Set([
+  "-T",
+  "--tabsize",
+  "-w",
+  "--width",
+  "--color",
+  "--sort",
+  "--time",
+  "--time-style",
+  "--format",
+]);
+const LS_SAFE_VALUE_PREFIXES = [
+  "--tabsize=",
+  "--width=",
+  "--color=",
+  "--sort=",
+  "--time=",
+  "--time-style=",
+  "--format=",
+] as const;
+
+const isSafeFileReaderFlag = (
+  cmdName: string,
+  v: string,
+): "bool" | "value" | "reject" => {
+  switch (cmdName) {
+    case "cat":
+      return CAT_SAFE_SHORT.test(v) || CAT_SAFE_LONG.has(v) ? "bool" : "reject";
+    case "head":
+    case "tail":
+      if (HEAD_TAIL_VALUE_FLAGS.has(v)) return "value";
+      if (
+        HEAD_TAIL_SAFE_SHORT.test(v) ||
+        HEAD_TAIL_SAFE_LONG.has(v) ||
+        HEAD_TAIL_VALUE_PREFIXES.some((p) => v.startsWith(p))
+      ) {
+        return "bool";
+      }
+      return "reject";
+    case "wc":
+      return WC_SAFE_SHORT.test(v) || WC_SAFE_LONG.has(v) ? "bool" : "reject";
+    case "ls":
+      if (LS_SAFE_VALUE_FLAGS.has(v)) return "value";
+      if (
+        LS_SAFE_SHORT.test(v) ||
+        LS_SAFE_LONG.has(v) ||
+        LS_SAFE_VALUE_PREFIXES.some((p) => v.startsWith(p))
+      ) {
+        return "bool";
+      }
+      return "reject";
+    default:
+      return "reject";
+  }
 };
 
 const isSafeFileReaderCommand = (
@@ -242,8 +317,6 @@ const isSafeFileReaderCommand = (
   tokens: readonly Token[],
   cwd: string,
 ): boolean => {
-  const valueFlags = FILE_READER_VALUE_FLAGS[cmdName];
-  if (!valueFlags) return false;
   let afterDoubleDash = false;
 
   for (let i = 1; i < tokens.length; i++) {
@@ -254,21 +327,9 @@ const isSafeFileReaderCommand = (
       continue;
     }
     if (!afterDoubleDash && v.startsWith("-") && v.length > 1) {
-      if (cmdName === "wc" && (v === "--files0-from" || v.startsWith("--files0-from="))) {
-        return false;
-      }
-      if (cmdName === "ls" && (v === "--dereference" || (!v.startsWith("--") && v.slice(1).includes("L")))) {
-        return false;
-      }
-      if (
-        cmdName === "tail" &&
-        (v === "--follow" ||
-          v.startsWith("--follow=") ||
-          (!v.startsWith("--") && /[fF]/.test(v.slice(1))))
-      ) {
-        return false;
-      }
-      if (valueFlags.has(v)) {
+      const kind = isSafeFileReaderFlag(cmdName, v);
+      if (kind === "reject") return false;
+      if (kind === "value") {
         if (i + 1 >= tokens.length) return false;
         i++;
       }
@@ -279,13 +340,43 @@ const isSafeFileReaderCommand = (
   return true;
 };
 
-const RG_VALUE_FLAGS = new Set([
+// Strict allowlist for ripgrep flags: omits all ignore/hidden/type/glob/exec
+// overrides (`-g`, `--glob`, `-t`/`--type`, `--type-add`, `--hidden`, `--no-ignore*`,
+// `-u`, `-L`/`--follow`, `-f`/`--file`, `--pre`, `--hostname-bin`, etc.).
+const RG_SAFE_SHORT_BOOL = /^-[isSnNHIlcvwxFoqU0]+$/;
+const RG_SAFE_LONG_BOOL = new Set([
+  "--ignore-case",
+  "--case-sensitive",
+  "--smart-case",
+  "--line-number",
+  "--no-line-number",
+  "--with-filename",
+  "--no-filename",
+  "--files-with-matches",
+  "--files-without-match",
+  "--files",
+  "--count",
+  "--count-matches",
+  "--invert-match",
+  "--word-regexp",
+  "--line-regexp",
+  "--fixed-strings",
+  "--only-matching",
+  "--quiet",
+  "--multiline",
+  "--multiline-dotall",
+  "--no-heading",
+  "--heading",
+  "--vimgrep",
+  "--json",
+  "--stats",
+  "--column",
+  "--no-messages",
+  "--null",
+]);
+const RG_SAFE_VALUE_FLAGS = new Set([
   "-e",
   "--regexp",
-  "-t",
-  "--type",
-  "-T",
-  "--type-not",
   "-A",
   "--after-context",
   "-B",
@@ -295,41 +386,21 @@ const RG_VALUE_FLAGS = new Set([
   "-m",
   "--max-count",
   "--max-depth",
-  "--max-filesize",
   "--color",
-  "--colors",
-  "--encoding",
   "--sort",
   "--sortr",
-  "--type-add",
-  "--engine",
 ]);
-
-const RG_BLOCKED_LONG_FLAGS = [
-  "--pre",
-  "--pre-glob",
-  "--file",
-  "--hidden",
-  "--no-ignore",
-  "--unrestricted",
-  "--follow",
-  "--glob",
-  "--iglob",
-  "--glob-case-insensitive",
-  "--ignore-file",
-  "--ignore-file-case-insensitive",
+const RG_SAFE_VALUE_PREFIXES = [
+  "--regexp=",
+  "--after-context=",
+  "--before-context=",
+  "--context=",
+  "--max-count=",
+  "--max-depth=",
+  "--color=",
+  "--sort=",
+  "--sortr=",
 ] as const;
-
-const isBlockedRgFlag = (v: string): boolean => {
-  if (v.startsWith("--")) {
-    if (v.startsWith("--no-ignore")) return true;
-    return RG_BLOCKED_LONG_FLAGS.some((f) => v === f || v.startsWith(`${f}=`));
-  }
-  // Short flag or combined short flags (e.g. `-rn`, `-un`, `-f`, `-.`, `-L`, `-g`)
-  // `-g` is blocked because ripgrep globs override `.gitignore` and hidden-file rules.
-  const body = v.slice(1);
-  return /[ufL.g]/.test(body);
-};
 
 const isSafeRgCommand = (tokens: readonly Token[], cwd: string): boolean => {
   let afterDoubleDash = false;
@@ -344,15 +415,20 @@ const isSafeRgCommand = (tokens: readonly Token[], cwd: string): boolean => {
       continue;
     }
     if (!afterDoubleDash && v.startsWith("-") && v.length > 1) {
-      if (isBlockedRgFlag(v)) return false;
-      if (v === "-e" || v === "--regexp" || v.startsWith("--regexp=") || (v.startsWith("-e") && v.length > 2)) {
-        hasExplicitPattern = true;
-      }
-      if (RG_VALUE_FLAGS.has(v)) {
+      if (RG_SAFE_VALUE_FLAGS.has(v)) {
         if (i + 1 >= tokens.length) return false;
+        if (v === "-e" || v === "--regexp") hasExplicitPattern = true;
         i++;
+        continue;
       }
-      continue;
+      if (RG_SAFE_VALUE_PREFIXES.some((p) => v.startsWith(p))) {
+        if (v.startsWith("--regexp=")) hasExplicitPattern = true;
+        continue;
+      }
+      if (RG_SAFE_SHORT_BOOL.test(v) || RG_SAFE_LONG_BOOL.has(v)) {
+        continue;
+      }
+      return false;
     }
     positionals.push(t);
   }
