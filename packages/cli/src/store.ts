@@ -1,5 +1,5 @@
-// XDG storage seam: resolves ~/.config/freehand/{models,auth,settings}.json and
-// per-cwd session files under ~/.local/share/freehand/sessions/<cwd-slug>/ so target repositories stay clean.
+// XDG storage seam: resolves ~/.config/ai-patterns/{models,auth,settings}.json and
+// per-cwd session files under ~/.local/share/ai-patterns/sessions/<cwd-slug>/ so target repositories stay clean.
 
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -31,8 +31,8 @@ export function resolveXdgPaths(
 ): XdgPaths {
   const configHome = env.XDG_CONFIG_HOME || join(home, ".config");
   const dataHome = env.XDG_DATA_HOME || join(home, ".local", "share");
-  const configDir = join(configHome, "freehand");
-  const dataDir = join(dataHome, "freehand");
+  const configDir = join(configHome, "ai-patterns");
+  const dataDir = join(dataHome, "ai-patterns");
   return {
     configDir,
     dataDir,

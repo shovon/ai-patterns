@@ -1,6 +1,6 @@
 // Pluggable model catalog seam (implements the #180 `models.json` pattern):
 // - Zero-config built-in defaults for Anthropic, OpenAI, and Gemini with effort variants
-// - User overlay from `~/.config/freehand/models.json` (Ollama, OpenRouter, custom proxies)
+// - User overlay from `~/.config/ai-patterns/models.json` (Ollama, OpenRouter, custom proxies)
 // - Inverted `ProtocolFactory` bindings with per-provider `cleaned()` for safe mid-session cross-vendor swaps
 // - Credential readiness detection (`available` / `missingEnv`) for UI pickers & auto-default selection
 
@@ -106,7 +106,7 @@ export class MissingCredentialError extends Error {
     const varHint = envVar ? ` ($${envVar})` : "";
     const exportHint = envVar ? ` or export ${envVar}` : "";
     super(
-      `Missing API key for provider "${providerId}"${varHint}. Run \`freehand\` and use /model (or /login) to save a key${exportHint}.`,
+      `Missing API key for provider "${providerId}"${varHint}. Run \`aip\` and use /model (or /login) to save a key${exportHint}.`,
     );
     this.name = "MissingCredentialError";
     this.providerId = providerId;

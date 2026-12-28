@@ -839,7 +839,7 @@ test("RPC serializes Error instances in notice and run_end error payloads", asyn
   }
 });
 
-test("freehand --mode rpc CLI subprocess serves JSONL over stdio cleanly and rejects invalid mode combos", async () => {
+test("aip --mode rpc CLI subprocess serves JSONL over stdio cleanly and rejects invalid mode combos", async () => {
   const bin = resolve(import.meta.dirname, "../bin.ts");
   const env = makeTempEnv("freehand-rpc-cli-");
 

@@ -91,7 +91,7 @@ test("localExec streams stdout/stderr incrementally and kills process group imme
   }
 });
 
-test("catalog merges ~/.config/freehand/models.json overlay, detects available env keys, and cleans cross-vendor history", async () => {
+test("catalog merges ~/.config/ai-patterns/models.json overlay, detects available env keys, and cleans cross-vendor history", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-tui-cat-"));
   try {
     const overlayFile = join(dir, "models.json");
@@ -223,7 +223,7 @@ test("XDG store isolates sessions per cwd and lists newest first", async () => {
       },
       dir,
     );
-    assert.equal(paths.modelsFile, join(dir, "config", "freehand", "models.json"));
+    assert.equal(paths.modelsFile, join(dir, "config", "ai-patterns", "models.json"));
 
     const cwdA = join(dir, "repo-a");
     const cwdB = join(dir, "repo-b");
@@ -273,8 +273,8 @@ test("assertSupportedPlatform rejects native Windows with a WSL message and allo
 test("loadDotEnvIfPresent loads only cwd/.env and ignores parent directories", () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-dotenv-"));
   const childDir = join(dir, "child");
-  const parentKey = "FREEHAND_TEST_PARENT_ONLY_KEY";
-  const cwdKey = "FREEHAND_TEST_CWD_ONLY_KEY";
+  const parentKey = "AI_PATTERNS_TEST_PARENT_ONLY_KEY";
+  const cwdKey = "AI_PATTERNS_TEST_CWD_ONLY_KEY";
   delete process.env[parentKey];
   delete process.env[cwdKey];
   try {
@@ -303,10 +303,10 @@ test("issue #331: auth.json (0700 dir / 0600 file) and settings.json persist cle
       },
       dir,
     );
-    assert.equal(paths.authFile, join(dir, "config", "freehand", "auth.json"));
+    assert.equal(paths.authFile, join(dir, "config", "ai-patterns", "auth.json"));
     assert.equal(
       paths.settingsFile,
-      join(dir, "config", "freehand", "settings.json"),
+      join(dir, "config", "ai-patterns", "settings.json"),
     );
 
     assert.deepEqual(loadAuthStore(paths.authFile), { store: {} });

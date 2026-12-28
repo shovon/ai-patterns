@@ -29,7 +29,12 @@ for name in $names; do
   echo "Installs and imports: $name"
 done
 
+if [ -x "./node_modules/.bin/aip" ]; then
+  ./node_modules/.bin/aip --help > /dev/null
+  echo "Installs and runs CLI: aip --help"
+fi
+
 if [ -x "./node_modules/.bin/freehand" ]; then
-  ./node_modules/.bin/freehand --help > /dev/null
-  echo "Installs and runs CLI: freehand --help"
+  ./node_modules/.bin/freehand --help > /dev/null 2>&1
+  echo "Installs and runs deprecated shim: freehand --help"
 fi

@@ -1261,7 +1261,7 @@ export async function startTui(
       // ignore
     }
     const msg = err instanceof Error ? err.stack ?? err.message : String(err);
-    process.stderr.write(`\n[@ai-patterns/freehand] fatal error:\n${msg}\n`);
+    process.stderr.write(`\n[@ai-patterns/cli] fatal error:\n${msg}\n`);
     process.exit(1);
   };
   let exitSignal: NodeJS.Signals | undefined;

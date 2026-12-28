@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 
-import { assertSupportedPlatform, main } from "./cli.ts";
+process.stderr.write(
+  "[@ai-patterns/freehand] Renamed to @ai-patterns/cli — run `npx @ai-patterns/cli` (or `aip`) instead.\n",
+);
 
-if (!assertSupportedPlatform(process.platform, process.stderr)) {
-  process.exit(1);
-}
-
-await main();
+await import("@ai-patterns/cli/bin");
