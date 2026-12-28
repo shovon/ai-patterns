@@ -32,7 +32,7 @@ type Token = {
 };
 
 const HAS_SHELL_META = /[;&|`$<>()\n\r]/;
-const UNQUOTED_WILDCARD = /[*?[\]{}~\\]/;
+const UNQUOTED_WILDCARD = /[*?[\]{}\\]/;
 const SENSITIVE_SEGMENT =
   /^(?:\.env(?:\..+)?|\.envrc|auth\.json|credentials\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)|\.git|\.ssh|\.aws|\.gnupg|\.kube)$|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 
@@ -78,7 +78,11 @@ function tokenizeSimple(cmd: string): Token[] | undefined {
     }
 
     inToken = true;
-    if (UNQUOTED_WILDCARD.test(ch)) {
+    if (
+      UNQUOTED_WILDCARD.test(ch) ||
+      (ch === "~" &&
+        (cur.length === 0 || cur.endsWith("=") || cur.endsWith(":")))
+    ) {
       hasUnquotedWildcard = true;
     }
     cur += ch;
@@ -426,6 +430,7 @@ const isSafeRgCommand = (tokens: readonly Token[], cwd: string): boolean => {
         continue;
       }
       if (RG_SAFE_SHORT_BOOL.test(v) || RG_SAFE_LONG_BOOL.has(v)) {
+        if (v === "--files") hasExplicitPattern = true;
         continue;
       }
       return false;
@@ -442,10 +447,11 @@ const isSafeReadOnlyCommand = (cmd: string, cwd: string): boolean => {
   if (HAS_SHELL_META.test(cmd)) return false;
   const tokens = tokenizeSimple(cmd);
   if (!tokens || tokens.length === 0) return false;
+  // Reject any token with unquoted shell glob/brace/tilde/escape expansions
+  // so bash cannot expand a pattern or flag argument into extra path args.
+  if (tokens.some((t) => t.hasUnquotedWildcard)) return false;
 
-  const head = tokens[0]!;
-  if (head.hasUnquotedWildcard) return false;
-  const name = head.value;
+  const name = tokens[0]!.value;
 
   switch (name) {
     case "pwd":
