@@ -184,7 +184,8 @@ await assert.rejects(
   text(refined({ ...question, signal: aborted.signal })),
   /cancelled/,
 );
-const failEmpty: Model = async function* () {
+const failEmpty: Model = async function* ({ signal }) {
+  signal?.throwIfAborted();
   throw new Error("no providers configured");
 };
 await assert.rejects(
@@ -194,6 +195,16 @@ await assert.rejects(
 assert.equal(
   await text(([steady] as Model[]).reduce(fallback, failEmpty)(question)),
   "Lima",
+);
+// Left fold preserves the final provider's own error on non-aborted requests,
+// whereas right-composing `failEmpty` replaces `unreliable`'s error.
+await assert.rejects(
+  text(([unreliable] as Model[]).reduce(fallback, failEmpty)(question)),
+  /primary unavailable/,
+);
+await assert.rejects(
+  text(fallback(unreliable, failEmpty)(question)),
+  /no providers configured/,
 );
 
 // Verify that an `agentLoop()` nests cleanly inside a combinator too.
