@@ -60,7 +60,7 @@ invoke_agent lead
 > [!TIP]
 > **Placing `withOtelSpan("chat", ...)` inside vs. outside retries:** Place `withOtelSpan("chat", ...)` **inside** `fallback()`, `retryEmpty()`, or `withRollback()` to see every raw attempt (and disable hidden SDK-internal retries with `maxRetries: 0` on Anthropic/OpenAI clients). Place it **outside** to record one span per accepted turn.
 
-## Exporting to Datadog, Grafana, Honeycomb, Langfuse & Phoenix
+## Exporting to Braintrust, Datadog, Grafana, Honeycomb, Langfuse & Phoenix
 
 Bootstrap the OpenTelemetry Node SDK once at process startup using standard OTLP HTTP export. For short-lived CLIs or batch jobs, always call `await sdk.shutdown()` in a `finally` block so buffered spans flush before the process exits:
 
@@ -86,11 +86,22 @@ Switching observability backends requires **zero code changes**—only standard 
 
 | Backend | `OTEL_EXPORTER_OTLP_ENDPOINT` | `OTEL_EXPORTER_OTLP_HEADERS` / Auth |
 |---|---|---|
+| **Braintrust** | `https://api.braintrust.dev/otel` | `Authorization=Bearer <BRAINTRUST_API_KEY>,x-bt-parent=project_name:<name>` (or `project_id:<id>`) |
 | **Datadog** (Agent / OTel Collector) | `http://localhost:4318` (or Datadog OTLP intake) | Configured on Datadog Agent (`DD_API_KEY`) |
 | **Grafana Tempo / OTel Collector** | `http://localhost:4318` (or Grafana Cloud OTLP URL) | `Authorization=Basic <base64(instanceId:token)>` |
 | **Honeycomb** | `https://api.honeycomb.io` | `x-honeycomb-team=<api-key>` |
 | **Langfuse** | `https://cloud.langfuse.com/api/public/otel` (or self-hosted URL) | `Authorization=Basic <base64(pk:sk)>` |
 | **Arize Phoenix** | `http://localhost:6006` (or Phoenix Cloud OTLP URL) | `api_key=<key>` (for hosted Phoenix) |
+
+### Braintrust Span Attributes & Replayable Root Payloads
+
+Braintrust ingests standard `gen_ai.*` OTLP attributes directly. Adding three optional Braintrust attributes improves waterfall rendering and makes promoting failing production logs to a dataset lossless:
+
+- **Span classification (`braintrust.span_attributes`):** Set `JSON.stringify({ type: "llm" })` on leaf `withOtelSpan("chat", ...)` spans, `{ type: "task" }` on outer agent spans, and `{ type: "tool" }` on `withOtelTools()` spans so Braintrust groups LLM calls, agent tasks, and tool executions accurately.
+- **Opt-in redacted payloads (`braintrust.input_json` / `braintrust.output_json`):** When content capture is enabled (always behind a secret/PII redactor), attach `gen_ai.input.messages` / `gen_ai.output.messages` on leaf `llm` spans and `braintrust.input_json` / `braintrust.output_json` on outer `task` and `tool` spans.
+- **Canonical `AnyMessage[]` on root spans:** Store `{ messages: stripped(request.messages) }` in the root span's `braintrust.input_json`. When an operator clicks **Add to Dataset** on a failing trace, the resulting dataset row is already valid `@ai-patterns/conversation` JSON ready for `parseMessages()` and `cleaned()` in [`Eval()`](/patterns/evaluation#braintrust-eval-integration) without format translation:
+
+<<< ./opentelemetry.test.ts#braintrust-otel
 
 ## Production Practices
 

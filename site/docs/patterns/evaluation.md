@@ -4,6 +4,60 @@ Most production AI teams bring their own evaluation platform, dataset storage, a
 
 All runnable helpers on this page are verified by `site/docs/patterns/evaluation.test.ts`.
 
+## Continuous Evaluation Loop
+
+Production AI systems improve through a five-stage feedback loop: production traffic flows down the left spine (**Capture traces → Find problems → Monitor results**), while offline regression building and candidate testing step out to the right (**Build evals → Improve and deploy**).
+
+<div style="margin: 1.25rem 0;">
+<svg viewBox="0 0 396 414" style="width: 100%; max-width: 396px; height: auto; display: block; margin: 0 auto;" role="img" aria-label="Top-to-bottom evaluation loop with straight vertical connectors: Capture traces to Find problems, branching right to Build evals and Improve and deploy, returning to Monitor results and looping straight back up to Find problems">
+  <defs>
+    <marker id="eval-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M 1 1.2 L 9 5 L 1 8.8 Z" fill="var(--vp-c-text-1)" />
+    </marker>
+  </defs>
+  <g fill="none" stroke="var(--vp-c-text-1)" stroke-width="2" opacity="0.82">
+    <path d="M 154 67 L 154 91" marker-end="url(#eval-arrow)" />
+    <path d="M 242 151 L 242 175" marker-end="url(#eval-arrow)" />
+    <path d="M 242 235 L 242 259" marker-end="url(#eval-arrow)" />
+    <path d="M 242 319 L 242 343" marker-end="url(#eval-arrow)" />
+    <path d="M 66 345 L 66 153" marker-end="url(#eval-arrow)" />
+  </g>
+  <g>
+    <rect x="16" y="10" width="276" height="56" rx="28" fill="var(--vp-c-brand-soft)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
+    <text x="154" y="29" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-1)" font-size="15" font-weight="600">Capture traces</text>
+    <text x="154" y="48" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-2)" font-size="12">withOtelSpan · withOtelAnswer</text>
+  </g>
+  <g>
+    <rect x="16" y="94" width="276" height="56" rx="28" fill="var(--vp-c-brand-soft)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
+    <text x="154" y="113" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-1)" font-size="15" font-weight="600">Find problems</text>
+    <text x="154" y="132" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-2)" font-size="12">Logs · filters · feedback</text>
+  </g>
+  <g>
+    <rect x="104" y="178" width="276" height="56" rx="28" fill="var(--vp-c-brand-soft)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
+    <text x="242" y="197" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-1)" font-size="15" font-weight="600">Build evals</text>
+    <text x="242" y="216" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-2)" font-size="12">parseMessages · replayAnswer</text>
+  </g>
+  <g>
+    <rect x="104" y="262" width="276" height="56" rx="28" fill="var(--vp-c-brand-soft)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
+    <text x="242" y="281" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-1)" font-size="15" font-weight="600">Improve and deploy</text>
+    <text x="242" y="300" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-2)" font-size="12">Eval() · cleaned() · Provider</text>
+  </g>
+  <g>
+    <rect x="16" y="346" width="276" height="56" rx="28" fill="var(--vp-c-brand-soft)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
+    <text x="154" y="365" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-1)" font-size="15" font-weight="600">Monitor results</text>
+    <text x="154" y="384" text-anchor="middle" dominant-baseline="central" fill="var(--vp-c-text-2)" font-size="12">OTLP · online scoring</text>
+  </g>
+</svg>
+</div>
+
+| Stage | `@ai-patterns/*` Primitives | Platform Seam (e.g., Braintrust / OTel) |
+| --- | --- | --- |
+| **Capture traces** | [`withOtelSpan()` / `withOtelTools()`](/patterns/opentelemetry), `stripped(request.messages)` | OTLP `gen_ai.*` spans + `braintrust.span_attributes` |
+| **Find problems** | `toRoseTree()`, `spanResult()`, `spanEnd()`, plain-JSON logs | Logs UI, error/latency filters, user feedback |
+| **Build evals** | `parseMessages()`, `forkAtUserTurn()`, `replayAnswer()`, `summarizeTrajectory()` | Datasets (`initDataset()`) promoted from failing logs |
+| **Improve and deploy** | `cleaned()`, `runMatrix()`, `Provider` swap, `fallback()` | `Eval()` experiments comparing scores, cost, and cache reads |
+| **Monitor results** | Same OTLP spans + `judgeWith()` or deterministic scorers | Online scoring rules & alerts feeding back to **Find problems** |
+
 ## Evaluation Tiers
 
 Match the evaluation layer to the regression risk and execution budget:
@@ -47,6 +101,14 @@ Each entry is keyed by `system`, tool names, and `stripped(request.messages)`. I
 > [!TIP]
 > **Separate harness tests from behavioral evals:** Use `replayModel()` for fast, deterministic PR tests of context builders, routers, and tool dispatchers. Re-record cassettes (or run live Tier 2 evals) whenever you intentionally change prompts or model versions.
 
+### Tool Cassettes (`recordAnswer`, `replayAnswer`)
+
+`recordModel()` / `replayModel()` freezes the **model** so you can test the harness. When evaluating a **prompt or model change** against a production failure, you need the inverse: freeze the **tool environment** so a new model can run freely without hitting live databases or side-effecting APIs.
+
+Because tool execution enters `@ai-patterns/agent-loop` through a single `Answer` function (`(call, signal) => Promise<ToolResult | null>`), `recordAnswer()` and `replayAnswer()` wrap that seam directly. On replay, `replayAnswer()` matches calls by canonical `(name, input)` in FIFO order and rewrites `result.id` to match the candidate model's `call.id`—allowing a trace recorded on one vendor (for example OpenAI `call_*` IDs) to replay against another vendor (for example Anthropic `toolu_*` IDs):
+
+<<< ./evaluation.test.ts#tool-cassettes
+
 ## Trajectory & Tool Assertions (`toRoseTree`)
 
 Grading only the final response string misses silent regressions such as retry loops, unnecessary tool calls, forbidden side effects, or token-budget overruns.
@@ -88,6 +150,96 @@ Because every composed agent stays a standard `Provider`, external corporate too
 | **HTTP wire endpoints** | Promptfoo, red-team scanners (Garak, PyRIT), internal HTTP eval gateways. | Wrap the composed agent with `openaiEndpoint()` ([`/v1/responses`](/endpoints/openai/)), `chatCompletionsEndpoint()` ([`/v1/chat/completions`](/endpoints/chat-completions/)), or `anthropicEndpoint()` ([`/v1/messages`](/endpoints/anthropic/)). |
 | **Code-first eval & test runners** | `node:test`, Vitest, Braintrust / Langfuse TypeScript eval runners. | Pass `(messages) => collect(agent({ messages }))` directly as the task function and return `summarizeTrajectory(forest)` metadata alongside the final output. |
 | **Online production evals & trace capture** | Langfuse, Arize Phoenix, Datadog, Braintrust, Grafana Tempo. | Wrap `Provider` and tool dispatch with [`withOtelSpan()` and `withOtelTools()`](/patterns/opentelemetry) to emit OTLP `gen_ai.*` traces; export failing production conversations back to `AnyMessage[]` fixtures for [`replayTurn()`](#golden-transcripts-mid-conversation-replay-parsemessages-cleaned). |
+
+### Braintrust `Eval()` Integration
+
+When production traces are exported over OTLP with canonical `stripped(request.messages)` on the root span (see [Braintrust Span Attributes & Replayable Root Payloads](/patterns/opentelemetry#braintrust-span-attributes-replayable-root-payloads)), promoting a failing trace to a Braintrust Dataset produces rows that feed straight into Braintrust's `Eval()` runner:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { Eval, initDataset } from "braintrust";
+import {
+  collect,
+  isText,
+  parseMessages,
+  textPart,
+  type AnyMessage,
+  type Part,
+  type Reply,
+  type Request,
+} from "@ai-patterns/conversation";
+import { agentLoop, sequential, tool, type Answer } from "@ai-patterns/agent-loop";
+import { anthropic, cleaned } from "@ai-patterns/provider-anthropic";
+import { createSpans, foldSpan, type SpanForest } from "@ai-patterns/spans";
+import { nodeAmbient } from "@ai-patterns/spans/node";
+// Helpers defined in the sections above (Tool Cassettes & Trajectory Assertions).
+import { replayAnswer, summarizeTrajectory, type ToolCassetteEntry } from "./eval-helpers.ts";
+
+const replyText = (reply: Reply<Part>) =>
+  reply
+    .filter((m) => m.from === "model")
+    .flatMap((m) => m.content)
+    .filter(isText)
+    .map((p) => p.text)
+    .join("");
+
+const claude = anthropic(new Anthropic());
+const candidateModel = (request: Request<AnyMessage>) =>
+  claude({
+    ...request,
+    messages: cleaned(request.messages),
+    settings: { model: "claude-sonnet-5-5", max_tokens: 4096 },
+  });
+
+const lookupPolicy = tool(
+  {
+    name: "lookup_policy",
+    description: "Look up a company policy by topic.",
+    schema: {
+      type: "object",
+      properties: { topic: { type: "string" } },
+      required: ["topic"],
+    },
+  },
+  async ({ topic }) => [textPart(`Policy for ${topic}: 30-day refund window.`)],
+);
+
+Eval("support-agent", {
+  data: initDataset("support-agent", { dataset: "prod-regressions" }),
+  task: async (input: { messages: unknown; toolCassette?: ToolCassetteEntry[] }) => {
+    const messages = parseMessages(input.messages);
+    let forest: SpanForest = new Map();
+    const spans = createSpans(nodeAmbient(), (ev) => {
+      forest = foldSpan(forest, ev);
+    });
+
+    // Inject recorded tool outputs when present, or sandboxed eval tools otherwise.
+    const dispatch = (answer: Answer) =>
+      sequential(spans.answer(input.toolCassette ? replayAnswer(input.toolCassette) : answer));
+
+    const agent = spans.scope(
+      "support-agent",
+      agentLoop(spans.provider("chat", candidateModel), [lookupPolicy], dispatch),
+    );
+    const reply = await collect(agent({ messages }));
+
+    return {
+      text: replyText(reply),
+      trajectory: summarizeTrajectory(forest),
+    };
+  },
+  scores: [
+    ({ output }) => ({
+      name: "no_tool_errors",
+      score: output.trajectory.toolCalls.every((c) => !c.error) ? 1 : 0,
+    }),
+    ({ output }) => ({
+      name: "token_budget",
+      score: output.trajectory.inputTokens <= 16_000 ? 1 : 0,
+    }),
+  ],
+});
+```
 
 ### Exposing an Agent to HTTP Eval & Red-Team Tools
 
