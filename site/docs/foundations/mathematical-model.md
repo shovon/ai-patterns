@@ -109,7 +109,7 @@ Sequential laws survive this jump because `StateT` bind (`>>=`) uses each $S_t$ 
 | **Fixed-point (`loop` / `loopWith`)** | Holds (trace over $M$) | Holds (trace over $\text{StateT}\langle S, M \rangle$) |
 | **Execution plane (`traced`, `@ai-patterns/spans`, `ask`)** | Orthogonal Rose Tree / Interaction Tree | Unchanged — still composes out-of-band |
 | **Stream vs. authoritative state** | `collect(stream)` / `append()` *is* the new history | `Session` is authoritative; compaction, disk edits, or rollbacks can diverge $S$ from the emitted stream |
-| **Re-entrancy (`fanOut`, `fastest`, parallel reuse)** | Holds (duplicable arrow in $\mathcal{K}(M)$) | Breaks on a shared `Session` (`activeSessions` rejects overlap); each branch requires its own `Session` |
+| **Re-entrancy (`fanOut`, `fastest`, parallel reuse)** | Holds when the `Provider` and its tools hold no shared mutable state (an implementation invariant, not enforced by the `Provider` type) | Breaks on a shared `Session` (`activeSessions` rejects overlap); each branch requires its own `Session` |
 | **Failure recovery (`fallback(a, b)`, retries)** | Clean monoid (`b` sees untouched `request.messages`) | Outer `fallback()` still switches cleanly on pre-chunk failures when `Session.set()` has no surviving side effects; breaks when pre-chunk mutations survive failure or on mid-run/cross-turn retries (requiring explicit rollback such as `withRollback()` or versioned state) |
 
 #### State Spectrum: Endomorphism Monoids to Linear Existential Coalgebras
