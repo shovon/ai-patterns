@@ -79,16 +79,53 @@ Knowing which algebraic laws hold—and exactly where real systems break them—
 | `cleaned()`, `fitted()`, `stripped()` | **Idempotent retractions** | $f(f(x)) = f(x)$ | Lossy projections onto vendor-safe subsets (intentionally drop vendor-private `NativePart` or unsupported schema keywords). |
 | `traced(provider, sink)` | **Observational identity** | Emits the exact same `Part \| End` stream as `provider` | Side-effecting observer (`sink`) runs out-of-band. |
 
-### Monadic Fixed-Point Loop & Contravariant Decorators
+### Monadic Fixed-Point Loop, Encapsulated Trace Laws & Contravariant Decorators
 
-- **Monadic fixed-point (`loop`, `agentLoop`):** `loop(model, answer)` is a **trace / fixed-point operator** in $\mathcal{K}(M)$:
+- **Operational fixed-point loop & encapsulated trace (`loop`, `agentLoop`):** On its raw stream, `loop(model, answer)` is a **transparent operational fixed-point loop** in $\mathcal{K}(M)$: it iterates `model` and `answer` until `pendingToolCalls(messages)` contains no owned calls while yielding *every* model chunk—including `ToolCall`s—and every executed `ToolResult` onto the output stream. Because those internal tool events remain observable on the raw stream, `loop()` itself does not hide its feedback wire. When a caller **projects out intermediate tool turns**—for example, via `text()`, `pipeline()`, or wrapping an `agentLoop()` inside a sub-agent `Tool`—the internal channel $T_{\text{int}}$ is hidden, and the encapsulated boundary behaves like a Joyal–Street–Verity **categorical trace** over $T_{\text{int}}$:
 
   $$
-  \text{loop} : (A \to M(A)) \to (A \to M(A))
+  \operatorname{Tr}^{T_{\text{int}}}_{X,Y} : \left(X + T_{\text{int}} \to Y + T_{\text{int}}\right) \;\longrightarrow\; (X \to Y)
   $$
 
-  It iterates `model` and `answer` until `pendingToolCalls(messages)` is empty (or an unowned tool call remains pending) and closes the entire multi-turn cycle back into a single stateless `Provider`.
+  Under that encapsulated projection (and with explicit operational boundaries on the raw stream), the trace laws guide safe refactorings:
+  - **Vanishing:** On clean histories with no pending tool calls (and non-paused turns), `loop(m, () => null)` is an identity over `m`, and `agentLoop(m, [])` matches `m` whenever `request.tools` is already provided (because `withTools()` normalizes an omitted `request.tools` to `tools: []`). If `request.messages` already contains unanswered tool calls, `loop()` exits without calling `m` (whereas calling `m` directly would invoke it), and `loop()` also auto-continues `end === "pause"` turns. Tracing two disjoint, independent toolsets sequentially equals tracing their union up to mixed-batch result ordering and cross-layer sequentialization (see below).
+  - **Tightening (naturality):** Pure Data-Plane outer transforms that do not inspect internal tool calls or `ToolResult`s (such as attaching constant `system` instructions or `settings` defaults) commute across the loop boundary whenever the `Execute` dispatcher does not read the transformed request fields (which holds for the default `parallel` and `sequential` dispatchers, since they ignore `Execute`'s third `request` argument; custom request-aware `Execute` dispatchers that read `system` or `settings` observe whether the transform wraps the outer loop or only the inner `model`). Sideband observers such as `traced()` also do *not* commute: wrapping the outer `agentLoop()` records one combined trace including `ToolResult`s, whereas wrapping the inner `model` records per-turn model calls without `ToolResult`s.
+  - **Sliding (dinaturality):** Under the encapsulated projection, for transforms that preserve the schema-validation and tool-ownership/deferral boundary—such as post-execution `ToolResult` transforms or input transforms that do not alter whether `answerWith()` validates or defers a `ToolCall`—applying the transform inside a `Tool` wrapper versus before feeding results back into the loop is equivalent. Pre-validation input rewrites do *not* slide freely across `answerWith()`, because `answerWith()` validates raw `ToolCall.input` against `ToolSpec.schema` before invoking `Tool.run()`, and on the raw `loop()` stream callers can still observe whether a transform ran before or after the emitted `ToolCall` / `ToolResult`.
+  - **Int-construction (Geometry of Interaction):** Any traced category generates bidirectional dialogue morphisms, formally modeling two encapsulated `Provider`s conversing with each other (such as critic/actor pairs or simulated users against an agent).
 - **Contravariance (`Execute` wrappers):** A `Provider` decorator (`Provider -> Provider`) is covariant in control flow—outer wrappers run before inner wrappers on entry. An `Execute` decorator (`(Answer => Execute) => (Answer => Execute)`) wraps the incoming `Answer` callback *before* passing it inward, making it **contravariant**: syntactic outer wrappers execute *after* syntactic inner wrappers at runtime. Keep `Execute` decorators to at most one wrapper (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns#contravariant-wrapper-order-execute-and-answer)).
+
+### Algebraic Effect Handlers & Partial Tool Discharge
+
+In `loop()`, any `ToolCall` that `answer` returns `null` for causes the loop to stop and yield the unanswered call upward to the caller. Formally, `ToolCall`s act as **unhandled algebraic effect operations** $\Sigma$, and a stateless `agentLoop(model, T_1)` is a **deep algebraic effect handler** (Plotkin & Pretnar) that discharges $T_1 \subseteq \Sigma$ while re-emitting $\Sigma \setminus T_1$:
+
+$$
+\text{agentLoop}\!\left(\text{agentLoop}(m, T_1),\, T_2\right) \;\simeq\; \text{agentLoop}(m,\, T_1 \cup T_2) \quad (T_1 \cap T_2 = \emptyset,\;\text{independent tools, up to mixed-batch order})
+$$
+
+- **Staged capability discharge:** Inner `agentLoop()` layers can discharge pure or local tools (search, calculation, read-only queries) while outer layers discharge privileged or UI-bound tools (approvals, client-side tools, human-in-the-loop waits) without changing the `Provider` signature between layers.
+- **Disjointness & collision boundary:** Nested `agentLoop()` enforces $T_1 \cap T_2 = \emptyset$ strictly: the outer loop forwards its specs in `request.tools`, and the inner `withTools()` throws a duplicate-name error before invoking `model` when names overlap. Scoped shadowing (inner overriding outer) requires composing raw `loop()` / `firstAnswer()` handlers without registering duplicate specs.
+- **Mixed-batch ordering & concurrency boundary:** When a single model turn emits calls from both layers—for example, `[outerCall, innerCall]`—the nested inner `loop()` runs `innerCall` to completion first, yields its `ToolResult`, and returns with `outerCall` pending so the outer `loop()` runs `outerCall` strictly afterward (`[result(innerCall), result(outerCall)]`). By contrast, a union `agentLoop(m, T_1 ∪ T_2)` dispatches both calls concurrently in one `parallel` batch (sharing a single batch `AbortController`) and emits `ToolResult`s in original call order (`[result(outerCall), result(innerCall)]`). Equivalence therefore requires independent tools (no shared mutable state or cross-tool races between $T_1$ and $T_2$) and holds strictly on single-handler turns and up to result/spec permutation on mixed batches.
+
+### Operads, Guarded Recursion & Iteration Theories
+
+Closing `agentLoop(model, tools)` back into a stateless `Provider` lets multi-turn agents compose hierarchically and algebraically without introducing a separate `Agent` container type:
+
+- **Operadic composition (sub-agents as tools):** Wrapping any `Provider` (including another `agentLoop()`) inside a `Tool` turns a `Provider` parameterized by $n$ sub-agent tools into an $n$-ary operation $(P_1, \dots, P_n) \to P_0$. Substituting composite agents into tool slots forms a **symmetric operad**—associative, unital tree substitution capturing arbitrary hierarchies of specialist agents.
+- **Guarded recursion (bounded self-delegation):** A `Provider` can receive a tool that invokes a depth-decremented copy of itself for recursive divide-and-conquer. Formally, the depth index acts like Nakano's later modality ($\triangleright$ / step-indexed recursion), bounding the **delegation tree depth** so self-delegation is well-founded. Depth alone does not bound non-delegating tool cycles or `end === "pause"` continuations inside an individual `agentLoop()`; full termination additionally requires either bounded internal loops at each level or a leaf-level global budget (`withGlobalBudget()`, see [Generator-Level Invariants](#generator-level-invariants-structural-induction)) covering every model invocation across all turns and depths.
+- **Elgot iteration & rewrite boundaries:** `loop(model, answer)` behaves as a **tool-call Elgot fixed point** ($f^\dagger = [\mathrm{id},\, f^\dagger] \circ f$): run one model turn, discharge owned `ToolCall`s and re-enter, or exit when none remain. It is *not* a generic Kleene star ($a^* = 1 + a \cdot a^*$) over `pipeline()`: because `pipeline()` has no general identity (`1`) and `fallback()` does not distribute over streaming `pipeline()`, declarative graph compilers such as `demos/flow-studio` should restrict rewrites to laws that actually hold—associativity of `pipeline()`, hoisting constant request transforms across `loop()` when `Execute` ignores the transformed fields, and eliminating unreachable tools—rather than arbitrary Kleene-algebra star identities.
+
+### Observational Equivalence & Markov Categories
+
+Because a tool-injected `agentLoop()` keeps the uniform `Provider` signature (`Request -> AsyncIterable<Part | End>`), downstream stages that consume only the final reply (`text()`, `pipeline()`, or sub-agent `Tool` wrappers) observe external input/output behavior rather than internal loop structure:
+
+- **Representation independence & bisimulation:** Under a final-answer projection (discarding the raw stream's intermediate `ToolCall` and `ToolResult` turns), a multi-turn `agentLoop(smallModel, [search, calc])`, a single-shot frontier model, a fine-tuned model, and a deterministic replay cache share the same external contract. Under **bisimulation** (or behavioral distance on evals) at that projection, one can be distilled into or substituted for another—and cached or mocked—without changing downstream callers.
+- **Markov categories & request copying ($\Delta_A$):** Real LLMs are stochastic, so a stateless `Provider` is a **Markov kernel** $\kappa : A \to \mathcal{P}(B)$ in Fritz's Markov categories. A stochastic `Provider` does *not* preserve copying ($\Delta_B \circ \kappa \neq (\kappa \otimes \kappa) \circ \Delta_A$—copying one output differs from drawing two independent outputs, so a graph optimizer must never collapse parallel invocations into one). Instead, because plain-JSON `Request` objects admit a copy map $\Delta_A : A \to A \times A$ and stateless tool-injected `Provider`s with pure, read-only, or isolated tools remain re-entrant, callers can copy the `Request` and evaluate $\kappa$ independently across parallel branches:
+
+  $$
+  (\kappa \otimes \kappa) \circ \Delta_A : A \to \mathcal{P}(B \times B)
+  $$
+
+  That independent re-invocation is what makes **Best-of-$N$**, **self-consistency / majority voting**, **tree search (MCTS / beam search over `AnyMessage[]`)**, and **`fanOut()` / `fastest()` ensembles** generic combinators over `Provider`. Crossing into mutable stateful providers below breaks $(\kappa \otimes \kappa) \circ \Delta$ because a shared `Session` has no safe copy map $\Delta_S$.
 
 ### Stateful Providers & Linear `StateT` (`loopWith`, `agentWith`, `Session`)
 
@@ -138,6 +175,18 @@ $$
 
 - **Same-vendor round-trip:** $\text{encode} \circ \text{decode}$ preserves text, reasoning, tool calls, usage, and signed `NativePart` thinking blocks across Anthropic, OpenAI Responses, Chat Completions, and Vercel UI streams.
 - **Cross-vendor transfer:** Applying the idempotent retraction `cleaned()` projects vendor-private `NativePart` blocks onto portable `AnyMessage[]`, allowing any composed `Provider` (including a multi-agent loop or fallback stack) to sit behind any `endpoint-*` HTTP handler with zero application changes.
+
+### Profunctor Optics (`dimap`, Lenses & Prisms)
+
+Because `Provider<M, Out>` is **contravariant** in `Request<M>` and **covariant** in `AsyncIterable<Out | End>`, it forms a **Profunctor**:
+
+$$
+\text{Provider}(-, +) : \mathcal{C}^{\text{op}} \times \mathcal{C} \to \mathbf{Set}
+$$
+
+- **Adapters (`dimap(pre, post)`):** Request/stream boundary transforms—`cleaned()`, `fitted()`, system-prompt scoping, and `provider-*` ↔ `endpoint-*` codecs—are instances of profunctor `dimap` that apply identically to bare models and tool-injected `agentLoop()` instances.
+- **Lenses (`Strong`):** Focusing a sub-agent `Provider` onto a slice of a larger conversation or workspace (`Request` projection in, folded summary or `ToolResult` merged back out) lifts a local `Provider` into a wider context without exposing outer state.
+- **Prisms (`Choice`) vs. dynamic dispatch (`routed()`):** A profunctor Prism lifts a handler over one branch of an explicit tagged sum ($A + C \to B + C$) while forwarding unmatched $C$ branches untouched. By contrast, `routed(pick)` is a **dynamic request dispatcher**: it inspects the full `Request`, selects a target `Provider`, and forwards the `Request` unchanged rather than lifting a partial handler over a sum type (so Prism laws apply only when an explicit tagged-union optic is constructed, not to `routed()` itself).
 
 ## Execution Plane: Rose Trees & Ambient Effects
 
@@ -232,13 +281,18 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 |---|---|---|
 | `Provider` (`Request -> AsyncIterable<Part \| End>`) | Kleisli arrow ($A \to M(B)$) / Kleisli endomorphism ($A \to M(A)$) | [Overview & Core Model](/guide/) |
 | `append()` / `collect()` | Turn fold boundary (stream → coherent `AnyMessage[]`) | [Streaming & Folding](/guide/streaming) |
-| `loop()` / `agentLoop()` | Stateless monadic fixed-point / trace operator in $\mathcal{K}(M)$ | [Custom Agent Loop](/patterns/agent-loop) |
+| `loop()` / `agentLoop()` | Transparent operational fixed-point loop (raw stream logs `ToolCall`/`ToolResult`); categorical trace ($\operatorname{Tr}^{T_{\text{int}}}$) under final-answer / encapsulated projection | [Custom Agent Loop](/patterns/agent-loop) |
+| Partial `answer` returning `null` / stacked `agentLoop()` | Deep algebraic effect handler discharging $T_1 \subseteq \Sigma$ and forwarding $\Sigma \setminus T_1$ | [Custom Agent Loop](/patterns/agent-loop) |
+| Sub-agents wrapped as `Tool`s / depth-capped self-calls | Symmetric operad composition + guarded / step-indexed recursion ($\triangleright$) | [Nested Agents & Span Trees](/patterns/nested-agents) |
+| `loop()` / `agentLoop()` (unfolding) | Tool-call Elgot fixed point ($f^\dagger = [\mathrm{id},\, f^\dagger] \circ f$); scoped graph rewrites (`pipeline()` associativity, constant hoisting) | [Combinators](/foundations/combinators) |
+| Stateless `Provider` (raw or pure-tool `agentLoop()`) | Bisimulation / representation independence + stochastic Markov kernel ($\kappa : A \to \mathcal{P}(B)$) supporting independent re-invocation $(\kappa \otimes \kappa) \circ \Delta_A$ (Best-of-$N$, MCTS, `fanOut`) | [Combinators](/foundations/combinators) |
 | `loopWith()` / `agentWith()` / `Session` | Linear `StateT` ($A \otimes S \multimap M(B \otimes S)$) + endomorphism monoid $\text{End}(S)$ (enforced via `activeSessions`) | [`@ai-patterns/agent-loop`](/packages/agent-loop) |
 | `createThread()` / `Thread` | Level 3 stateful conversation handle (`idle ↔ running ↔ awaiting`) with explicit `beforePrompt` rollback over `(Provider, Session)` | [`@ai-patterns/agent-loop`](/packages/agent-loop#createthreadagent-session-thread) |
 | Live `AsyncGenerator` / closure / `Promise` (`ask()`) | Linear existential coalgebra / one-shot Mealy machine ($P \cong A \multimap M(B \otimes P)$) | [Stateful Providers & Linear `StateT`](#state-spectrum-endomorphism-monoids-to-linear-existential-coalgebras) |
 | `pipeline()` / `transparentPipeline()` | Endomorphism semigroup (idempotent `demote` to `ReasoningPart`) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `fallback()` | Monoid with absorbing primary | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
-| `cleaned()` / `fitted()` / `stripped()` | Idempotent retractions ($f \circ f = f$) | [Settings & History Cleanup](/guide/settings-and-history) |
+| `cleaned()` / `fitted()` / `stripped()` | Idempotent retractions ($f \circ f = f$) & profunctor `dimap` adapters over `Provider(-, +)` | [Settings & History Cleanup](/guide/settings-and-history) |
+| `routed()` | Dynamic request dispatch over `Provider`s (inspects full `Request`, forwards unchanged; not a `Choice` Prism) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `provider-*` ↔ `endpoint-*` | Bidirectional codec / approximate isomorphism | [Endpoints](/endpoints/anthropic/) |
 | `Execute` wrapper (`(Answer => Execute)`) | Contravariant higher-order decorator | [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns) |
 | `traced()` | Observational identity / push sideband | [Tracing Providers](/patterns/tracing) |
