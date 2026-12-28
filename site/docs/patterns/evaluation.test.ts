@@ -34,6 +34,8 @@ import {
   type ReasoningPart,
   type Reply,
   type Takes,
+  type ToolCall,
+  type ToolResult,
   type ToolSpec,
   type Usage,
 } from "@ai-patterns/conversation";
@@ -240,6 +242,65 @@ export const replayModel = (cassette: readonly CassetteEntry[]): Model => {
   };
 };
 // #endregion record-replay
+
+// ── 3b. Tool Cassettes (recordAnswer / replayAnswer) ────────────────────────
+
+// #region tool-cassettes
+export type ToolCassetteEntry = {
+  readonly key: string;
+  readonly result: ToolResult | null;
+};
+
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+};
+
+const toolCallKey = (call: Pick<ToolCall, "name" | "input">): string =>
+  canonicalJson({ name: call.name, input: call.input ?? {} });
+
+/**
+ * Records each tool invocation and its `ToolResult` (or `null` for deferred
+ * calls) into a plain-JSON `cassette` array while executing `inner` live.
+ */
+export const recordAnswer =
+  (inner: Answer, cassette: ToolCassetteEntry[]): Answer =>
+  async (call, signal) => {
+    const result = await inner(call, signal);
+    cassette.push({ key: toolCallKey(call), result });
+    return result;
+  };
+
+/**
+ * Replays recorded tool outputs deterministically without touching live APIs
+ * or databases, while letting a new prompt or model run freely.
+ * Matches calls by canonical `(name, input)` in FIFO order and rewrites
+ * `result.id` to match the candidate model's `call.id`.
+ */
+export const replayAnswer = (cassette: readonly ToolCassetteEntry[]): Answer => {
+  const queues = new Map<string, (ToolResult | null)[]>();
+  for (const entry of cassette) {
+    const list = queues.get(entry.key) ?? [];
+    list.push(entry.result);
+    queues.set(entry.key, list);
+  }
+  return async (call) => {
+    const key = toolCallKey(call);
+    const queue = queues.get(key);
+    if (!queue || queue.length === 0) {
+      throw new Error(`No recorded tool result for ${call.name}(${canonicalJson(call.input ?? {})})`);
+    }
+    const recorded = queue.shift()!;
+    return recorded === null ? null : { ...recorded, id: call.id };
+  };
+};
+// #endregion tool-cassettes
 
 // ── 4. Trajectory & Tool Assertions (@ai-patterns/spans) ────────────────────
 
@@ -736,4 +797,89 @@ test("runDeployEval drives AskChannel approvals headlessly in CI for both approv
   assert.equal(denied.output, "Deployment of billing-api cancelled by policy.");
   assert.deepEqual(denied.asked, ["Approve deploy for billing-api"]);
   assert.equal(denied.trajectory.toolCalls.length, 1);
+});
+
+test("recordAnswer + replayAnswer freezes tool outputs across model/vendor swaps and catches unrecorded calls", async () => {
+  let liveDbHits = 0;
+  let attempts = 0;
+
+  const queryOrder = tool(
+    {
+      name: "query_order",
+      description: "Fetch order status from the database.",
+      schema: {
+        type: "object",
+        properties: {
+          orderId: { type: "string" },
+          region: { type: "string" },
+        },
+        required: ["orderId", "region"],
+      },
+    },
+    async ({ orderId, region }) => {
+      liveDbHits++;
+      attempts++;
+      if (attempts === 1) throw new Error("transient timeout");
+      return [textPart(`order ${orderId} (${region}): shipped`)];
+    },
+  );
+
+  // Baseline model (OpenAI-style call IDs) records a retry + success against the live tool
+  const baselineModel: Model = standIn((messages) => {
+    const replies = toldSince(messages);
+    if (replies.length === 0) {
+      return [calls("call_openai_1", "query_order", { orderId: "42", region: "us" })];
+    }
+    if (replies.length === 1) {
+      return [calls("call_openai_2", "query_order", { orderId: "42", region: "us" })];
+    }
+    return [textPart(`Baseline: ${replies[1]}`)];
+  });
+
+  const cassette: ToolCassetteEntry[] = [];
+  const recordingAgent = agentLoop(baselineModel, [queryOrder], (answer) =>
+    sequential(recordAnswer(answer, cassette)),
+  );
+  const baselineOut = await text(
+    recordingAgent({ messages: [user(textPart("Check order 42"))] }),
+  );
+  assert.equal(baselineOut, "Baseline: order 42 (us): shipped");
+  assert.equal(liveDbHits, 2);
+  assert.equal(cassette.length, 2);
+  assert.equal(cassette[0]!.result?.error, true);
+
+  // Candidate model (Anthropic-style call IDs, reversed JSON key order in arguments)
+  // replays recorded tool outputs with zero live DB calls
+  const loaded = JSON.parse(JSON.stringify(cassette)) as ToolCassetteEntry[];
+  const candidateModel: Model = standIn((messages) => {
+    const replies = toldSince(messages);
+    if (replies.length === 0) {
+      return [calls("toolu_claude_a", "query_order", { region: "us", orderId: "42" })];
+    }
+    if (replies.length === 1) {
+      return [calls("toolu_claude_b", "query_order", { region: "us", orderId: "42" })];
+    }
+    return [textPart(`Candidate: ${replies[1]}`)];
+  });
+
+  const replayingAgent = agentLoop(candidateModel, [queryOrder], () =>
+    sequential(replayAnswer(loaded)),
+  );
+  const candidateOut = await text(
+    replayingAgent({ messages: [user(textPart("Check order 42"))] }),
+  );
+  assert.equal(candidateOut, "Candidate: order 42 (us): shipped");
+  assert.equal(liveDbHits, 2);
+
+  // Unrecorded arguments fail loudly instead of hitting production
+  const unexpectedModel: Model = standIn(() => [
+    calls("toolu_claude_x", "query_order", { orderId: "99", region: "eu" }),
+  ]);
+  const unexpectedAgent = agentLoop(unexpectedModel, [queryOrder], () =>
+    sequential(replayAnswer(loaded)),
+  );
+  await assert.rejects(
+    () => text(unexpectedAgent({ messages: [user(textPart("Check order 99"))] })),
+    /No recorded tool result for query_order/,
+  );
 });

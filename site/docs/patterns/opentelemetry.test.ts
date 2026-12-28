@@ -27,13 +27,17 @@ import {
 } from "@ai-patterns/agent-loop";
 import {
   isEnd,
+  parseMessages,
+  stripped,
   text,
   textPart,
   user,
   type AnyMessage,
   type End,
+  type NativePart,
   type Part,
   type Provider,
+  type Request,
   type Takes,
 } from "@ai-patterns/conversation";
 import { calls, standIn, toldSince } from "./stand-ins.ts";
@@ -434,4 +438,88 @@ test("parallel swarm branches keep independent AsyncLocalStorage parent spans an
   assert.equal(cleanedUp, true);
   assert.equal(recordedSpans.length, 1);
   assert.equal(recordedSpans[0]!.ended, true);
+});
+
+// #region braintrust-otel
+export const braintrustSpanAttributes = (
+  kind: "llm" | "task" | "tool",
+): Attributes => ({
+  "braintrust.span_attributes": JSON.stringify({ type: kind }),
+});
+
+/**
+ * Wraps an outer agent `Provider` to record a redacted, vendor-neutral
+ * `AnyMessage[]` snapshot (`stripped(request.messages)`) on the root OTel span.
+ * Traces promoted to a Braintrust Dataset replay directly through `parseMessages()`
+ * and `cleaned()` without format translation.
+ */
+export const withBraintrustRootInput = <
+  R extends Pick<Request<AnyMessage>, "messages">,
+  Out extends Part,
+>(
+  name: string,
+  provider: Takes<R, Out>,
+  redact: (raw: string) => string = (raw) => raw,
+  tracer: Tracer = trace.getTracer("ai-patterns"),
+): Takes<R, Out> =>
+  async function* (request) {
+    const wrapped = withOtelSpan(
+      name,
+      provider,
+      {
+        "gen_ai.operation.name": "invoke_agent",
+        ...braintrustSpanAttributes("task"),
+        "braintrust.input_json": redact(
+          JSON.stringify({ messages: stripped(request.messages) }),
+        ),
+      },
+      tracer,
+    );
+    yield* wrapped(request);
+  };
+// #endregion braintrust-otel
+
+test("withBraintrustRootInput records redacted stripped AnyMessage[] that round-trips through parseMessages", async () => {
+  recordedSpans.length = 0;
+
+  const foreignNative: NativePart = {
+    type: "native",
+    provider: "openai",
+    value: { encrypted_content: "opaque" },
+  };
+  const redactSecrets = (raw: string) => raw.replaceAll("sk-secret-123", "[REDACTED]");
+
+  const agent = withBraintrustRootInput(
+    "invoke_agent support",
+    standIn(() => [textPart("Handled.")]),
+    redactSecrets,
+  );
+
+  const history: AnyMessage[] = [
+    user(textPart("Check token sk-secret-123")),
+    { from: "model", content: [foreignNative, textPart("Checking.")], end: "stop" },
+    user(textPart("Status?")),
+  ];
+
+  const reply = await text(agent({ messages: history }));
+  assert.equal(reply, "Handled.");
+
+  const root = recordedSpans.find((s) => s.name === "invoke_agent support");
+  assert.ok(root);
+  assert.equal(root.ended, true);
+  assert.equal(root.attributes["braintrust.span_attributes"], JSON.stringify({ type: "task" }));
+
+  const rawInput = root.attributes["braintrust.input_json"];
+  assert.equal(typeof rawInput, "string");
+  assert.equal((rawInput as string).includes("sk-secret-123"), false);
+  assert.equal((rawInput as string).includes("[REDACTED]"), true);
+
+  const parsedPayload = JSON.parse(rawInput as string) as { messages: unknown };
+  const replayedHistory = parseMessages(parsedPayload.messages);
+  assert.equal(replayedHistory.length, 3);
+  assert.equal(
+    replayedHistory[1]!.from === "model" &&
+      replayedHistory[1]!.content.some((p) => p.type === "native"),
+    false,
+  );
 });
