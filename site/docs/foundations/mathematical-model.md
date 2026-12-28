@@ -104,7 +104,8 @@ Sequential laws survive this jump because `StateT` bind (`>>=`) uses each $S_t$ 
 
 | Property / Combinator | Stateless `Provider` (`loop`, `agentLoop`) | Stateful `Provider` (`loopWith`, `agentWith`) |
 |---|---|---|
-| **Sequential composition (`pipeline`, `>>=`)** | Holds (associative semigroup) | Holds (`StateT` bind threads $S$ linearly) |
+| **Sequential turns (`>>=`, multi-turn calls)** | Holds (caller folds `append()` / `collect()` between calls) | Holds (`StateT` bind threads $S$ linearly across internal turns and consecutive calls reading `session.messages()`) |
+| **Stage sequencing (`pipeline(a, b)`)** | Holds (associative semigroup; `b` receives only `[user(textPart(answer))]`) | Isolates stages rather than threading `Session`: each stateful stage needs its own `Session` so `b`'s entry `session.set(request.messages)` does not overwrite `a`'s history |
 | **Fixed-point (`loop` / `loopWith`)** | Holds (trace over $M$) | Holds (trace over $\text{StateT}\langle S, M \rangle$) |
 | **Execution plane (`traced`, `@ai-patterns/spans`, `ask`)** | Orthogonal Rose Tree / Interaction Tree | Unchanged — still composes out-of-band |
 | **Stream vs. authoritative state** | `collect(stream)` / `append()` *is* the new history | `Session` is authoritative; compaction, disk edits, or rollbacks can diverge $S$ from the emitted stream |
