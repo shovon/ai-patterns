@@ -34,7 +34,7 @@ type Token = {
 const HAS_SHELL_META = /[;&|`$<>()\n\r]/;
 const UNQUOTED_WILDCARD = /[*?[\]{}~\\]/;
 const SENSITIVE_SEGMENT =
-  /^(?:\.env(?:\..+)?|\.envrc|auth\.json|credentials\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)|\.ssh|\.aws|\.gnupg|\.kube)$|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
+  /^(?:\.env(?:\..+)?|\.envrc|auth\.json|credentials\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)|\.git|\.ssh|\.aws|\.gnupg|\.kube)$|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 
 /**
  * Splits a simple metacharacter-free command into tokens while tracking whether
@@ -89,9 +89,6 @@ function tokenizeSimple(cmd: string): Token[] | undefined {
   return tokens;
 }
 
-const SENSITIVE_GLOB =
-  /(?:\.env\b|\.envrc|auth\.json|credentials\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)|\.ssh|\.aws|\.gnupg|\.kube|\.(?:pem|key|p12|pfx|jks|keystore)(?:$|[*?[\]{}]))/i;
-
 const isSensitivePathText = (raw: string): boolean => {
   const normalized = raw.replaceAll("\\", "/");
   for (const part of normalized.split("/")) {
@@ -105,9 +102,6 @@ const isSensitivePathText = (raw: string): boolean => {
   }
   return false;
 };
-
-const isSensitiveGlob = (glob: string): boolean =>
-  isSensitivePathText(glob) || SENSITIVE_GLOB.test(glob);
 
 const isWithinDir = (baseDir: string, targetPath: string): boolean => {
   const rel = relative(baseDir, targetPath);
@@ -288,9 +282,6 @@ const isSafeFileReaderCommand = (
 const RG_VALUE_FLAGS = new Set([
   "-e",
   "--regexp",
-  "-g",
-  "--glob",
-  "--iglob",
   "-t",
   "--type",
   "-T",
@@ -322,6 +313,11 @@ const RG_BLOCKED_LONG_FLAGS = [
   "--no-ignore",
   "--unrestricted",
   "--follow",
+  "--glob",
+  "--iglob",
+  "--glob-case-insensitive",
+  "--ignore-file",
+  "--ignore-file-case-insensitive",
 ] as const;
 
 const isBlockedRgFlag = (v: string): boolean => {
@@ -329,9 +325,10 @@ const isBlockedRgFlag = (v: string): boolean => {
     if (v.startsWith("--no-ignore")) return true;
     return RG_BLOCKED_LONG_FLAGS.some((f) => v === f || v.startsWith(`${f}=`));
   }
-  // Short flag or combined short flags (e.g. `-rn`, `-un`, `-f`, `-.`, `-L`)
+  // Short flag or combined short flags (e.g. `-rn`, `-un`, `-f`, `-.`, `-L`, `-g`)
+  // `-g` is blocked because ripgrep globs override `.gitignore` and hidden-file rules.
   const body = v.slice(1);
-  return /[ufL.]/.test(body);
+  return /[ufL.g]/.test(body);
 };
 
 const isSafeRgCommand = (tokens: readonly Token[], cwd: string): boolean => {
@@ -351,19 +348,9 @@ const isSafeRgCommand = (tokens: readonly Token[], cwd: string): boolean => {
       if (v === "-e" || v === "--regexp" || v.startsWith("--regexp=") || (v.startsWith("-e") && v.length > 2)) {
         hasExplicitPattern = true;
       }
-      if (
-        ((v.startsWith("--glob=") || v.startsWith("--iglob=")) &&
-          isSensitiveGlob(v.slice(v.indexOf("=") + 1))) ||
-        (v.startsWith("-g") && v.length > 2 && isSensitiveGlob(v.slice(2)))
-      ) {
-        return false;
-      }
       if (RG_VALUE_FLAGS.has(v)) {
         if (i + 1 >= tokens.length) return false;
-        const val = tokens[++i]!;
-        if ((v === "-g" || v === "--glob" || v === "--iglob") && isSensitiveGlob(val.value)) {
-          return false;
-        }
+        i++;
       }
       continue;
     }
