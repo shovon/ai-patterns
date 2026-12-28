@@ -79,6 +79,48 @@ Knowing which algebraic laws hold—and exactly where real systems break them—
 | `cleaned()`, `fitted()`, `stripped()` | **Idempotent retractions** | $f(f(x)) = f(x)$ | Lossy projections onto vendor-safe subsets (intentionally drop vendor-private `NativePart` or unsupported schema keywords). |
 | `traced(provider, sink)` | **Observational identity** | Emits the exact same `Part \| End` stream as `provider` | Side-effecting observer (`sink`) runs out-of-band. |
 
+### Big-Operator Folds & Conditional Loops
+
+In algebra, any associative binary operation $\oplus : T \times T \to T$ lifts canonically into an $n$-ary "big operator" (just as $+$ lifts to $\sum$ and $\times$ lifts to $\prod$):
+
+$$
+\bigoplus_{i=1}^{n} p_i \;=\; p_1 \oplus p_2 \oplus \cdots \oplus p_n
+$$
+
+Because every `Provider` combinator is closed under composition and associative, callers can iterate a binary combinator either **over an array** (a finite fold / list catamorphism) or **over a runtime condition** (guarded iteration / conditional fold) while keeping the result a single `Provider`.
+
+#### Folding Over Arrays (`reduce` / Semigroup vs. Monoid)
+
+Associativity guarantees that `providers.reduce(op)` and `providers.reduceRight(op)` produce the same composite `Provider`, independent of parenthesization. The algebraic structure from [Algebraic Laws & Honest Boundaries](#algebraic-laws-honest-boundaries) determines the empty-array boundary ($n = 0$):
+
+| Binary Operator | Structure | Big-Operator Form | Empty-Array Boundary ($n = 0$) | TypeScript Realization |
+|---|---|---|---|---|
+| `pipeline(a, b)`, `transparentPipeline(a, b)` | **Semigroup** (no general two-sided identity) | $\bigodot_{i=1}^{n} p_i \;\;(n \ge 1)$ | **Non-empty arrays only:** `[]` has no neutral `Provider` on arbitrary histories because `pipeline()` isolates `system`, `tools`, and prior turns (and `transparentPipeline()` demotes primary text to `ReasoningPart`). | `stages.reduce(pipeline)` (throws on `[]` without an explicit base stage) |
+| `fallback(a, b)` | **Monoid** (identity = pre-chunk throwing `Provider`) | $\bigoplus_{i=1}^{n} p_i \;\;(n \ge 0)$ | **Arbitrary arrays ($n \ge 0$):** folding `[]` returns the neutral failing `Provider` (`failEmpty`), which throws before yielding chunks. | `models.reduce(fallback, failEmpty)` |
+| `pipe(...wraps)` over `Provider -> Provider` | **Endomorphism monoid** (identity = `p => p`) | $w_n \circ \cdots \circ w_1 \;\;(n \ge 0)$ | **Arbitrary arrays ($n \ge 0$):** folding `[]` returns the identity decorator `p => p`. | `wraps.reduce((p, wrap) => wrap(p), base)` |
+
+Because big operators remain closed over `Provider`, they nest like $\sum$ and $\prod$ expressions—for example, a multi-stage pipeline in which each stage has its own fallback chain:
+
+$$
+\bigodot_{i=1}^{n} \left(\bigoplus_{j=1}^{m_i} p_{i,j}\right)
+$$
+
+Because `fallback()` does not distribute over `pipeline()`, swapping the outer $\bigodot$ and inner $\bigoplus$ changes the failure boundary from per-stage failover to whole-pipeline failover (see [Nesting Order: `fallback()` and `pipeline()`](/foundations/combinators#nesting-order-fallback-and-pipeline)).
+
+#### Looping Over Conditions (`while` / `until` Iteration)
+
+Instead of iterating over a fixed index set $i \in \{1, \dots, n\}$, a combinator can iterate a binary operation dynamically until a runtime predicate `done` holds (up to an explicit bound $N_{\max}$):
+
+- **Sequential refinement (`pipeline`-style `do ... while` / Kleene plus $a^+$):** Run an initial stage, fold its turn output, and repeatedly chain the next stage via `pipeline`-style turn handoff while `!done(output)` and `attempt < maxIterations` (see [`refineUntil()`](/foundations/combinators#condition-driven-iteration-refineuntil)). Because `pipeline()` is a semigroup with no general identity ($1$), conditional pipeline iteration executes **at least once**—a guarded Kleene plus ($a^+ = a \circ (1 + a^+)$) rather than a zero-step Kleene star ($a^* = 1 + a \circ a^*$). A zero-step pass-through only exists when the caller explicitly defines a base output for zero iterations.
+- **Conditional failover (`fallback`-style retry loop):** Generate candidate attempts lazily while an error predicate `retryable(err)` holds and `attempt < maxAttempts`, folding them under `fallback()`'s commit-on-first-chunk semantics:
+
+  $$
+  \bigoplus_{k=1}^{K} p_k, \qquad K = \min\!\left(\{k \ge 1 \mid p_k \text{ yields or } \neg\,\text{retryable}(e_k)\} \cup \{N_{\max}\}\right)
+  $$
+
+  Unlike a static `models.reduce(fallback)`, each subsequent candidate $p_{k+1}$ can incorporate backoff, jitter, or failure context from $e_k$—an unfold-then-fold (**hylomorphism**) closed into one `Provider`.
+- **Honest boundaries (buffering & termination):** Evaluating `done(output)` on a completed turn requires either buffering intermediate turns (like `pipeline()`) or demoting intermediate `TextPart` chunks to `ReasoningPart` chunks (like `transparentPipeline()`, which commits an outer `fallback()` on the first chunk). Because stochastic model outputs may never satisfy `done(output)`, condition-driven loops are partial unless paired with an explicit `maxIterations` bound, `request.signal` checks, or a leaf-level `withGlobalBudget()` circuit breaker.
+
 ### Monadic Fixed-Point Loop, Encapsulated Trace Laws & Contravariant Decorators
 
 - **Operational fixed-point loop & encapsulated trace (`loop`, `agentLoop`):** On its raw stream, `loop(model, answer)` is a **transparent operational fixed-point loop** in $\mathcal{K}(M)$: it iterates `model` and `answer` until `pendingToolCalls(messages)` contains no owned calls while yielding *every* model chunk—including `ToolCall`s—and every executed `ToolResult` onto the output stream. Because those internal tool events remain observable on the raw stream, `loop()` itself does not hide its feedback wire. When a caller **projects out intermediate tool turns**—for example, via `text()`, `pipeline()`, or wrapping an `agentLoop()` inside a sub-agent `Tool`—the internal channel $T_{\text{int}}$ is hidden, and the encapsulated boundary behaves like a Joyal–Street–Verity **categorical trace** over $T_{\text{int}}$:
@@ -112,7 +154,7 @@ Closing `agentLoop(model, tools)` back into a stateless `Provider` lets multi-tu
 
 - **Operadic composition (sub-agents as tools):** Wrapping any `Provider` (including another `agentLoop()`) inside a `Tool` turns a `Provider` parameterized by $n$ sub-agent tools into an $n$-ary operation $(P_1, \dots, P_n) \to P_0$. Substituting composite agents into tool slots forms a **symmetric operad**—associative, unital tree substitution capturing arbitrary hierarchies of specialist agents.
 - **Guarded recursion (bounded self-delegation):** A `Provider` can receive a tool that invokes a depth-decremented copy of itself for recursive divide-and-conquer. Formally, the depth index acts like Nakano's later modality ($\triangleright$ / step-indexed recursion), bounding the **delegation tree depth** so self-delegation is well-founded. Depth alone does not bound non-delegating tool cycles or `end === "pause"` continuations inside an individual `agentLoop()`; full termination additionally requires either bounded internal loops at each level or a leaf-level global budget (`withGlobalBudget()`, see [Generator-Level Invariants](#generator-level-invariants-structural-induction)) covering every model invocation across all turns and depths.
-- **Elgot iteration & rewrite boundaries:** `loop(model, answer)` behaves as a **tool-call Elgot fixed point** ($f^\dagger = [\mathrm{id},\, f^\dagger] \circ f$): run one model turn, discharge owned `ToolCall`s and re-enter, or exit when none remain. It is *not* a generic Kleene star ($a^* = 1 + a \cdot a^*$) over `pipeline()`: because `pipeline()` has no general identity (`1`) and `fallback()` does not distribute over streaming `pipeline()`, declarative graph compilers such as `demos/flow-studio` should restrict rewrites to laws that actually hold—associativity of `pipeline()`, hoisting constant request transforms across `loop()` when `Execute` ignores the transformed fields, and eliminating unreachable tools—rather than arbitrary Kleene-algebra star identities.
+- **Elgot iteration & rewrite boundaries:** `loop(model, answer)` behaves as a **tool-call Elgot fixed point** ($f^\dagger = [\mathrm{id},\, f^\dagger] \circ f$): run one model turn, discharge owned `ToolCall`s and re-enter, or exit when none remain. It is *not* a generic Kleene star ($a^* = 1 + a \cdot a^*$) over `pipeline()`: because `pipeline()` has no general identity (`1`) (see [Big-Operator Folds & Conditional Loops](#big-operator-folds-conditional-loops)) and `fallback()` does not distribute over streaming `pipeline()`, declarative graph compilers such as `demos/flow-studio` should restrict rewrites to laws that actually hold—associativity of `pipeline()`, hoisting constant request transforms across `loop()` when `Execute` ignores the transformed fields, and eliminating unreachable tools—rather than arbitrary Kleene-algebra star identities.
 
 ### Observational Equivalence & Markov Categories
 
@@ -291,6 +333,8 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 | Live `AsyncGenerator` / closure / `Promise` (`ask()`) | Linear existential coalgebra / one-shot Mealy machine ($P \cong A \multimap M(B \otimes P)$) | [Stateful Providers & Linear `StateT`](#state-spectrum-endomorphism-monoids-to-linear-existential-coalgebras) |
 | `pipeline()` / `transparentPipeline()` | Endomorphism semigroup (idempotent `demote` to `ReasoningPart`) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `fallback()` | Monoid with absorbing primary | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
+| `stages.reduce(pipeline)` / `models.reduce(fallback, failEmpty)` / `pipe(...wraps)` | Big-operator fold / list catamorphism ($\bigodot_{i=1}^n p_i$, $\bigoplus_{i=1}^n p_i$): non-empty semigroup fold ($n \ge 1$) vs. monoid fold ($n \ge 0$) | [Combinators](/foundations/combinators#closure-under-composition-opacity), [Big-Operator Folds & Conditional Loops](#big-operator-folds-conditional-loops) |
+| `refineUntil()` / conditional retry loop over `pipeline()` or `fallback()` | Condition-driven guarded iteration: Kleene plus ($a^+$) over a semigroup (`pipeline()`) or lazy unfold/fold hylomorphism over a monoid (`fallback()`) | [Combinators](/foundations/combinators#condition-driven-iteration-refineuntil), [Big-Operator Folds & Conditional Loops](#big-operator-folds-conditional-loops) |
 | `cleaned()` / `fitted()` / `stripped()` | Idempotent retractions ($f \circ f = f$) & profunctor `dimap` adapters over `Provider(-, +)` | [Settings & History Cleanup](/guide/settings-and-history) |
 | `routed()` | Dynamic request dispatch over `Provider`s (inspects full `Request`, forwards unchanged; not a `Choice` Prism) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `provider-*` ↔ `endpoint-*` | Bidirectional codec / approximate isomorphism | [Endpoints](/endpoints/anthropic/) |

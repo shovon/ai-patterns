@@ -31,7 +31,7 @@ This critique targets **separate, non-`Provider` runtime interfaces**, not decla
 
 ## Closure Under Composition & Opacity
 
-Because every combinator returns a `Provider`, binary operators chain across arbitrary lists with `Array.prototype.reduce()`, and distinct combinators nest freely. Downstream helpers (`text()`, `collect()`, `append()`) never know whether a `Provider` is a single model call or a multi-stage resilient workflow:
+Because every combinator returns a `Provider`, associative binary operators lift into array folds with `Array.prototype.reduce()` (see [Big-Operator Folds & Conditional Loops](/foundations/mathematical-model#big-operator-folds-conditional-loops)), and distinct combinators nest freely. Downstream helpers (`text()`, `collect()`, `append()`) never know whether a `Provider` is a single model call or a multi-stage resilient workflow:
 
 <<< ./combinators.test.ts#closure
 
@@ -53,6 +53,12 @@ Any control-flow strategy over models can be written as a 15–25 line combinato
 
 <<< ./combinators.test.ts#fanout
 
+### Condition-Driven Iteration (`refineUntil`)
+
+`refineUntil(initial, refine, done, maxIterations)` iterates `pipeline()`-style turn handoffs until `done(output)` holds or `maxIterations` runs complete, buffering each turn so `done` inspects the full answer before yielding the final chunks:
+
+<<< ./combinators.test.ts#refine-until
+
 ## Design Rules for Custom Combinators
 
 When writing a new combinator over `Provider`, preserve four invariants so callers can nest your combinator safely:
@@ -60,8 +66,8 @@ When writing a new combinator over `Provider`, preserve four invariants so calle
 | Rule | Why It Matters |
 |---|---|
 | **Always forward `request.signal`** | Aborting the outer stream or breaking out of `for await` must cancel inner requests (as `fastest()` does with `AbortSignal.any()`). |
-| **Document buffering vs. streaming** | Combinators that inspect a completed turn (`fastest`, `fanOut`) must buffer inner turns before yielding, trading first-token latency for rollback or comparison. |
-| **Document request-field policy** | State explicitly whether `request.system`, `request.tools`, `request.shape`, and `request.settings` are forwarded unchanged (`fallback`, `routed`) or isolated between stages (`pipeline`, `fanOut`). |
+| **Document buffering vs. streaming** | Combinators that inspect a completed turn (`fastest`, `fanOut`, `refineUntil`) must buffer inner turns before yielding, trading first-token latency for rollback, comparison, or loop predicates. |
+| **Document request-field policy** | State explicitly whether `request.system`, `request.tools`, `request.shape`, and `request.settings` are forwarded unchanged (`fallback`, `routed`) or isolated between stages (`pipeline`, `fanOut`, `refineUntil`). |
 | **Stay stateless across calls** | Never store conversation history in closure variables inside a combinator; derive every decision from the incoming `Request`. |
 
 ## Algebraic Laws & Composition Order
@@ -71,7 +77,7 @@ Because `ai-patterns` primitives share a small set of algebraic properties, you 
 | Property | Primitives | Practical Guarantee |
 |---|---|---|
 | **Closure** | `fallback()`, `pipeline()`, `routed()`, `loop()`, `traced()` | Every operator accepts and returns a `Provider`, so any composed workflow drops into `agentLoop()`, `traced()`, `text()`, or an HTTP endpoint unchanged. |
-| **Associativity** | `fallback()`, `pipeline()`, `transparentPipeline()`, `join()` | Grouping `(a ∘ b) ∘ c` vs. `a ∘ (b ∘ c)` produces identical results, so `providers.reduce(op)` depends only on order, not parenthesization. |
+| **Associativity** | `fallback()`, `pipeline()`, `transparentPipeline()`, `join()` | Grouping `(a ∘ b) ∘ c` vs. `a ∘ (b ∘ c)` produces identical results, so `providers.reduce(op)` depends only on order, not parenthesization (see [Big-Operator Folds & Conditional Loops](/foundations/mathematical-model#big-operator-folds-conditional-loops)). |
 | **Identity** | `fallback()` (pre-chunk error), `traced()` (observational) | An immediately-throwing provider is a two-sided identity for `fallback()`; `traced(provider, sink)` yields the exact same stream as `provider`. An echo provider is a `pipeline()` identity only on single-turn text requests, not arbitrary histories (because `pipeline()` isolates `system`, `tools`, and prior turns). |
 | **Absorbing primary** | `fallback()` | A healthy `first` provider absorbs `fallback(first, second)` completely; `second` is never invoked. |
 | **Idempotency** | `cleaned()`, `fitted()`, `stripped()` | Applying history or schema normalization twice produces the same value as applying it once (`f(f(x)) === f(x)`). |
