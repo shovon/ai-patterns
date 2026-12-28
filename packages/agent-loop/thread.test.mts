@@ -21,6 +21,7 @@ import {
   agentWith,
   createThread,
   loop,
+  loopWith,
   memorySession,
   sequential,
   tool,
@@ -605,4 +606,152 @@ test("createThread releases activeRun on external in-yield cancel() even if the 
 
   // If the abandoned iterator is eventually resumed later, it rejects cleanly without disturbing the thread.
   await assert.rejects(() => abandonedIter.next(), /AbortError|external stop/i);
+});
+
+test("createThread preserves caller-supplied resume results when cancelled before resumed model emits text or End", async () => {
+  let resumedModelStarted!: () => void;
+  const resumedStarted = new Promise<void>((r) => {
+    resumedModelStarted = r;
+  });
+
+  const model: Provider<AnyMessage, Part> = async function* ({
+    messages,
+    signal,
+  }) {
+    if (messages.at(-1)?.from === "tool") {
+      resumedModelStarted();
+      await new Promise<void>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal?.addEventListener(
+          "abort",
+          () =>
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
+      return;
+    }
+    yield toolCall("c1", "side_effect");
+    yield stopEnd;
+  };
+
+  // Defer all tool calls for caller execution.
+  const deferAll: Execute = async function* () {};
+
+  const session = memorySession();
+  const baseAgent = loopWith(model, deferAll, session);
+  // Strip End from stream (e.g. a custom provider wrapper) so promptProgressed stays false after send().
+  const agent: Provider<AnyMessage, Part> = async function* (request) {
+    for await (const chunk of baseAgent(request)) {
+      if (chunk.type === "end") continue;
+      yield chunk;
+    }
+  };
+  const thread = createThread(agent, session);
+
+  // Initial send pauses with c1 pending without yielding text or End.
+  await drain(thread.send("perform side effect"));
+  const [pending] = pendingToolCalls(await thread.messages());
+  assert.equal(pending?.id, "c1");
+
+  // Caller executes c1 externally and resumes with its ToolResult, then cancels before model responds.
+  const supplied = toolResult(pending!, [textPart("already-ran")]);
+  const resumePromise = drain(thread.resume([supplied]));
+  await resumedStarted;
+  await thread.cancel("cancelled during resumed model turn");
+  await assert.rejects(() => resumePromise, /AbortError|cancelled/i);
+
+  const history = await thread.messages();
+  assert.equal(pendingToolCalls(history).length, 0);
+  assert.equal(history.length, 3);
+  assert.equal(history[2]?.from, "tool");
+  const results = history[2]?.content as readonly ToolResult[];
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.id, "c1");
+  assert.equal(results[0]?.error, undefined);
+  assert.equal(
+    results[0]?.content
+      .filter(isText)
+      .map((p) => p.text)
+      .join(""),
+    "already-ran",
+  );
+});
+
+test("createThread preserves caller-supplied partial resume results when remaining tool call is cancelled", async () => {
+  let secondToolStarted!: () => void;
+  const started = new Promise<void>((r) => {
+    secondToolStarted = r;
+  });
+
+  const model: Provider<AnyMessage, Part> = async function* ({ messages }) {
+    if (messages.at(-1)?.from === "tool") {
+      yield textPart("done");
+      yield stopEnd;
+      return;
+    }
+    yield toolCall("c1", "side_effect_1");
+    yield toolCall("c2", "side_effect_2");
+    yield stopEnd;
+  };
+
+  let firstCall = true;
+  const execute: Execute = async function* (calls, signal) {
+    if (firstCall) {
+      firstCall = false;
+      return; // Pause all calls on initial send.
+    }
+    assert.deepEqual(
+      calls.map((c) => c.id),
+      ["c2"],
+    );
+    secondToolStarted();
+    await new Promise<void>((_resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      signal?.addEventListener(
+        "abort",
+        () =>
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  };
+
+  const session = memorySession();
+  const thread = createThread(loopWith(model, execute, session), session);
+
+  await drain(thread.send("run both"));
+  const pending = pendingToolCalls(await thread.messages());
+  assert.equal(pending.length, 2);
+
+  // Supply result for c1 only; c2 begins running in execute and is cancelled.
+  const supplied = toolResult(pending[0]!, [textPart("c1-ok")]);
+  const resumePromise = drain(thread.resume([supplied]));
+  await started;
+  await thread.cancel("cancelled on c2");
+  await assert.rejects(() => resumePromise, /AbortError|cancelled/i);
+
+  const history = await thread.messages();
+  assert.equal(pendingToolCalls(history).length, 0);
+  assert.equal(history.length, 3);
+  assert.equal(history[2]?.from, "tool");
+  const results = history[2]?.content as readonly ToolResult[];
+  assert.equal(results.length, 2);
+  assert.equal(results[0]?.id, "c1");
+  assert.equal(results[0]?.error, undefined);
+  assert.equal(results[1]?.id, "c2");
+  assert.equal(results[1]?.error, true);
+  assert.match(
+    results[1]?.content
+      .filter(isText)
+      .map((p) => p.text)
+      .join("") ?? "",
+    /cancelled on c2/,
+  );
 });

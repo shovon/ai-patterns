@@ -181,7 +181,14 @@ export function createThread<R extends LoopRequest, C extends Part>(
             // ignore teardown errors from aborted iterator
           }
           if (started && !completedNormally) {
-            await rollbackOnFailure(rollbackReason);
+            const effectiveReason =
+              rollbackReason ??
+              (localAc.signal.aborted &&
+              localAc.signal.reason instanceof Error &&
+              localAc.signal.reason.message
+                ? localAc.signal.reason.message
+                : undefined);
+            await rollbackOnFailure(effectiveReason);
             beforePrompt = undefined;
             promptProgressed = false;
             promptHadToolResult = false;
@@ -281,9 +288,12 @@ export function createThread<R extends LoopRequest, C extends Part>(
         if (pending.length === 0) {
           throw new Error("No pending tool calls to resume.");
         }
-        return results && results.length > 0
-          ? attachTurn(existing, [], results)
-          : existing;
+        if (results && results.length > 0) {
+          promptProgressed = true;
+          promptHadToolResult = true;
+          return attachTurn(existing, [], results);
+        }
+        return existing;
       }, options);
     },
 
