@@ -119,13 +119,13 @@ Closing `agentLoop(model, tools)` back into a stateless `Provider` lets multi-tu
 Because injected tools are hidden behind the uniform `Provider` signature (`Request -> AsyncIterable<Part | End>`), callers observe only the external input/output behavior rather than the internal loop structure:
 
 - **Representation independence & bisimulation:** A multi-turn `agentLoop(smallModel, [search, calc])`, a single-shot frontier model, a fine-tuned model, and a deterministic replay cache share the same external contract. Under **bisimulation** (or behavioral distance on evals), one can be distilled into or substituted for another—and cached or mocked—without changing downstream callers.
-- **Markov categories & the copy map ($\Delta$):** Real LLMs are stochastic, so a stateless `Provider` is a **Markov kernel** $\kappa : A \to \mathcal{P}(B)$ in Fritz's Markov categories. Crucially, when all injected tools are pure, read-only, or isolated, injecting tools into a stateless `Provider` preserves the **copy map**:
+- **Markov categories & request copying ($\Delta_A$):** Real LLMs are stochastic, so a stateless `Provider` is a **Markov kernel** $\kappa : A \to \mathcal{P}(B)$ in Fritz's Markov categories. A stochastic `Provider` does *not* preserve copying ($\Delta_B \circ \kappa \neq (\kappa \otimes \kappa) \circ \Delta_A$—copying one output differs from drawing two independent outputs, so a graph optimizer must never collapse parallel invocations into one). Instead, because plain-JSON `Request` objects admit a copy map $\Delta_A : A \to A \times A$ and stateless tool-injected `Provider`s with pure, read-only, or isolated tools remain re-entrant, callers can copy the `Request` and evaluate $\kappa$ independently across parallel branches:
 
   $$
-  \Delta : A \to A \times A
+  (\kappa \otimes \kappa) \circ \Delta_A : A \to \mathcal{P}(B \times B)
   $$
 
-  Preserving $\Delta$ lets callers evaluate the same tool-using `Provider` independently $N$ times on the same `Request`—making **Best-of-$N$**, **self-consistency / majority voting**, **tree search (MCTS / beam search over `AnyMessage[]`)**, and **`fanOut()` / `fastest()` ensembles** generic combinators over `Provider`. Crossing into mutable stateful providers below breaks $\Delta$ because a shared `Session` cannot be copied safely.
+  That independent re-invocation is what makes **Best-of-$N$**, **self-consistency / majority voting**, **tree search (MCTS / beam search over `AnyMessage[]`)**, and **`fanOut()` / `fastest()` ensembles** generic combinators over `Provider`. Crossing into mutable stateful providers below breaks $(\kappa \otimes \kappa) \circ \Delta$ because a shared `Session` has no safe copy map $\Delta_S$.
 
 ### Stateful Providers & Linear `StateT` (`loopWith`, `agentWith`, `Session`)
 
@@ -285,7 +285,7 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 | Partial `answer` returning `null` / stacked `agentLoop()` | Deep algebraic effect handler discharging $T_1 \subseteq \Sigma$ and forwarding $\Sigma \setminus T_1$ | [Custom Agent Loop](/patterns/agent-loop) |
 | Sub-agents wrapped as `Tool`s / depth-capped self-calls | Symmetric operad composition + guarded / step-indexed recursion ($\triangleright$) | [Nested Agents & Span Trees](/patterns/nested-agents) |
 | `loop()` / `agentLoop()` (unfolding) | Tool-call Elgot fixed point ($f^\dagger = [\mathrm{id},\, f^\dagger] \circ f$); scoped graph rewrites (`pipeline()` associativity, constant hoisting) | [Combinators](/foundations/combinators) |
-| Stateless `Provider` (raw or pure-tool `agentLoop()`) | Bisimulation / representation independence + Markov kernel ($\kappa : A \to \mathcal{P}(B)$) preserving copy map $\Delta$ (Best-of-$N$, MCTS, `fanOut`) | [Combinators](/foundations/combinators) |
+| Stateless `Provider` (raw or pure-tool `agentLoop()`) | Bisimulation / representation independence + stochastic Markov kernel ($\kappa : A \to \mathcal{P}(B)$) supporting independent re-invocation $(\kappa \otimes \kappa) \circ \Delta_A$ (Best-of-$N$, MCTS, `fanOut`) | [Combinators](/foundations/combinators) |
 | `loopWith()` / `agentWith()` / `Session` | Linear `StateT` ($A \otimes S \multimap M(B \otimes S)$) + endomorphism monoid $\text{End}(S)$ (enforced via `activeSessions`) | [`@ai-patterns/agent-loop`](/packages/agent-loop) |
 | `createThread()` / `Thread` | Level 3 stateful conversation handle (`idle ↔ running ↔ awaiting`) with explicit `beforePrompt` rollback over `(Provider, Session)` | [`@ai-patterns/agent-loop`](/packages/agent-loop#createthreadagent-session-thread) |
 | Live `AsyncGenerator` / closure / `Promise` (`ask()`) | Linear existential coalgebra / one-shot Mealy machine ($P \cong A \multimap M(B \otimes P)$) | [Stateful Providers & Linear `StateT`](#state-spectrum-endomorphism-monoids-to-linear-existential-coalgebras) |
