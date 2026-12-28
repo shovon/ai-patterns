@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   isText,
+  isToolResult,
   pendingToolCalls,
   textPart,
   toolFailure,
@@ -21,6 +22,7 @@ import {
   createThread,
   loop,
   memorySession,
+  sequential,
   tool,
   type Answer,
   type Execute,
@@ -477,4 +479,105 @@ test("createThread enforces required Extra request fields and forwards them to m
   const thread = createThread(agent, session);
   await drain(thread.send("hi", { tenantId: "acme" }));
   assert.deepEqual(seen, ["model:acme", "exec:acme", "model:acme"]);
+});
+
+test("createThread preserves already-yielded ToolResult on cancellation and attaches toolFailure for remaining batch calls", async () => {
+  const ran: string[] = [];
+  const step1 = tool(
+    { name: "step1", description: "Side effect 1.", schema: { type: "object", properties: {} } },
+    async () => {
+      ran.push("step1");
+      return [textPart("effect-1-done")];
+    },
+  );
+  const step2 = tool(
+    { name: "step2", description: "Side effect 2.", schema: { type: "object", properties: {} } },
+    async () => {
+      ran.push("step2");
+      return [textPart("effect-2-done")];
+    },
+  );
+
+  const model: Provider<AnyMessage, Part> = async function* ({ messages }) {
+    if (messages.at(-1)?.from === "tool") {
+      yield textPart("continued");
+      yield stopEnd;
+      return;
+    }
+    yield toolCall("c1", "step1");
+    yield toolCall("c2", "step2");
+    yield stopEnd;
+  };
+
+  const session = memorySession();
+  const thread = createThread(
+    agentWith(model, [step1, step2], session, sequential),
+    session,
+  );
+
+  // Cancel immediately after receiving ToolResult for c1 (before c2 executes or loopWith finishes batch).
+  for await (const chunk of thread.send("run both")) {
+    if (isToolResult(chunk) && chunk.id === "c1") {
+      await thread.cancel("stop after c1");
+      break;
+    }
+  }
+
+  assert.deepEqual(ran, ["step1"]);
+  const history = await thread.messages();
+  assert.equal(pendingToolCalls(history).length, 0);
+  assert.equal(history.length, 3);
+  assert.equal(history[2]?.from, "tool");
+  const results = history[2]?.content as readonly ToolResult[];
+  assert.equal(results.length, 2);
+  assert.equal(results[0]?.id, "c1");
+  assert.equal(results[0]?.error, undefined);
+  assert.equal(
+    results[0]?.content
+      .filter(isText)
+      .map((p) => p.text)
+      .join(""),
+    "effect-1-done",
+  );
+  assert.equal(results[1]?.id, "c2");
+  assert.equal(results[1]?.error, true);
+  assert.match(
+    results[1]?.content
+      .filter(isText)
+      .map((p) => p.text)
+      .join("") ?? "",
+    /stop after c1/,
+  );
+});
+
+test("createThread releases activeRun on external in-yield cancel() even if the old iterator is never resumed", async () => {
+  let turn = 0;
+  const model: Provider<AnyMessage, Part> = async function* () {
+    turn++;
+    yield textPart(`chunk-${turn}-a`);
+    yield textPart(`chunk-${turn}-b`);
+    yield stopEnd;
+  };
+
+  const session = memorySession();
+  const thread = createThread(agentWith(model, [], session), session);
+
+  // Pull one chunk manually and leave the iterator suspended at `yield` (inYield = true).
+  const abandonedIter = thread.send("first")[Symbol.asyncIterator]();
+  const first = await abandonedIter.next();
+  assert.equal(first.done, false);
+
+  // External caller cancels while the consumer never resumes or closes `abandonedIter`.
+  await thread.cancel("external stop");
+
+  // Thread must be immediately idle for a new send().
+  const nextChunks = await drain(thread.send("second"));
+  assert.ok(nextChunks.some((c) => isText(c) && c.text === "chunk-2-a"));
+  assert.ok(nextChunks.some((c) => isText(c) && c.text === "chunk-2-b"));
+  const history = await thread.messages();
+  assert.equal(history.length, 2);
+  assert.equal(history[0]?.from, "user");
+
+  // If the abandoned iterator is eventually resumed later, it rejects cleanly without disturbing the thread.
+  await assert.rejects(() => abandonedIter.next(), /AbortError|external stop/i);
 });

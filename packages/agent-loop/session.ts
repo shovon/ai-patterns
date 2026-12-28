@@ -126,12 +126,20 @@ export const loopWith =
       for (;;) {
         if (calls.length > 0) {
           const results: ToolResult[] = [];
-          for await (const result of execute(calls, signal, {
-            ...request,
-            messages: await session.messages(),
-          })) {
-            results.push(result);
-            yield result;
+          let committed = false;
+          try {
+            for await (const result of execute(calls, signal, {
+              ...request,
+              messages: await session.messages(),
+            })) {
+              results.push(result);
+              yield result;
+            }
+          } finally {
+            if (!committed && results.length > 0) {
+              committed = true;
+              await session.commitTurn(reply, results);
+            }
           }
 
           // Single source of truth for partial approval pauses, omitted calls,
@@ -141,9 +149,7 @@ export const loopWith =
           for (const result of results) after = append(after, result);
           const remaining = pendingToolCalls(after);
 
-          if (results.length > 0) {
-            await session.commitTurn(reply, results);
-          } else if (reply.length > 0) {
+          if (results.length === 0 && reply.length > 0) {
             // All calls deferred for caller approval: persist the model's tool_call turn.
             await session.set([...(await session.messages()), ...reply]);
           }

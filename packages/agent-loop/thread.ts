@@ -8,6 +8,7 @@
 import {
   isEnd,
   isText,
+  isToolResult,
   pendingToolCalls,
   textPart,
   toolFailure,
@@ -98,7 +99,7 @@ const normalizeInput = (input: ThreadInput): readonly Part[] => {
 type ActiveRun = {
   readonly ac: AbortController;
   readonly done: Promise<void>;
-  readonly abortInYield: () => Promise<void>;
+  readonly abortInYield: (reason?: string) => Promise<void>;
   inYield: boolean;
 };
 
@@ -120,10 +121,11 @@ export function createThread<R extends LoopRequest, C extends Part>(
   let activeRun: ActiveRun | undefined;
   let beforePrompt: readonly AnyMessage[] | undefined;
   let promptProgressed = false;
+  let promptHadToolResult = false;
 
   const rollbackOnFailure = async (reason = "aborted"): Promise<void> => {
     const current = await session.messages();
-    if (!beforePrompt) {
+    if (!beforePrompt || promptHadToolResult) {
       const pending = pendingToolCalls(current);
       if (pending.length > 0) {
         const failures = pending.map((c) => toolFailure(c, new Error(reason)));
@@ -182,7 +184,10 @@ export function createThread<R extends LoopRequest, C extends Part>(
             await rollbackOnFailure(rollbackReason);
             beforePrompt = undefined;
             promptProgressed = false;
+            promptHadToolResult = false;
           }
+          unlink();
+          if (activeRun === run) activeRun = undefined;
         })();
         return cleanedUp;
       };
@@ -191,7 +196,7 @@ export function createThread<R extends LoopRequest, C extends Part>(
         ac: localAc,
         done,
         inYield: false,
-        abortInYield: () => teardown("cancelled"),
+        abortInYield: (reason) => teardown(reason ?? "cancelled"),
       };
       activeRun = run;
 
@@ -212,6 +217,10 @@ export function createThread<R extends LoopRequest, C extends Part>(
           if (isText(chunk) || isEnd(chunk)) {
             promptProgressed = true;
           }
+          if (isToolResult(chunk)) {
+            promptProgressed = true;
+            promptHadToolResult = true;
+          }
           run.inYield = true;
           try {
             yield chunk;
@@ -231,6 +240,7 @@ export function createThread<R extends LoopRequest, C extends Part>(
         if (remaining.length === 0) {
           beforePrompt = undefined;
           promptProgressed = false;
+          promptHadToolResult = false;
         }
       } catch (err) {
         await teardown();
@@ -240,8 +250,6 @@ export function createThread<R extends LoopRequest, C extends Part>(
           localAc.abort(new DOMException("Consumer stopped", "AbortError"));
         }
         await teardown();
-        unlink();
-        if (activeRun === run) activeRun = undefined;
         resolveDone();
       }
     },
@@ -260,6 +268,7 @@ export function createThread<R extends LoopRequest, C extends Part>(
         }
         beforePrompt = [...existing];
         promptProgressed = false;
+        promptHadToolResult = false;
         return parts.length > 0 ? [...existing, user(...parts)] : existing;
       }, options);
     },
@@ -285,7 +294,7 @@ export function createThread<R extends LoopRequest, C extends Part>(
           run.ac.abort(new DOMException(reason ?? "Cancelled", "AbortError"));
         }
         if (run.inYield) {
-          await run.abortInYield();
+          await run.abortInYield(reason);
         } else {
           await run.done;
         }
@@ -297,12 +306,14 @@ export function createThread<R extends LoopRequest, C extends Part>(
       if (pending.length === 0) {
         beforePrompt = undefined;
         promptProgressed = false;
+        promptHadToolResult = false;
         return;
       }
 
       // If turn 1 itself paused before any tool completed, roll back cleanly to beforePrompt.
       if (
         beforePrompt !== undefined &&
+        !promptHadToolResult &&
         current.length <= beforePrompt.length + 2
       ) {
         await session.set(beforePrompt);
@@ -314,6 +325,7 @@ export function createThread<R extends LoopRequest, C extends Part>(
       }
       beforePrompt = undefined;
       promptProgressed = false;
+      promptHadToolResult = false;
     },
 
     async messages() {
