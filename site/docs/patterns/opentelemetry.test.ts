@@ -459,7 +459,7 @@ export const withBraintrustRootInput = <
 >(
   name: string,
   provider: Takes<R, Out>,
-  redact: (raw: string) => string = (raw) => raw,
+  redact: (raw: string) => string,
   tracer: Tracer = trace.getTracer("ai-patterns"),
 ): Takes<R, Out> =>
   async function* (request) {
