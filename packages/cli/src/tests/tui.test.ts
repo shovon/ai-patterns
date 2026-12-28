@@ -17,7 +17,7 @@ import {
   type Terminal,
 } from "@earendil-works/pi-tui";
 import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "../catalog.ts";
-import { parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
+import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import {
   loadAuthStore,
   loadSettings,
@@ -67,6 +67,14 @@ test("BashCard streams bounded tail, collapses on finish, and expands on toggle"
   const expanded = card.render(80).map(stripTerminalSequences);
   assert.ok(expanded.some((l) => l.includes("test line 1")));
   assert.ok(expanded.some((l) => l.includes("test line 15")));
+
+  // Resumed finish without elapsedMs omits duration suffix
+  const resumedCard = new BashCard("c2", "git status");
+  resumedCard.append("On branch main\n");
+  resumedCard.finish(true);
+  const resumedLines = resumedCard.render(80).map(stripTerminalSequences);
+  assert.equal(resumedLines[0], "✓ $ git status");
+  assert.ok(resumedLines.some((l) => l.includes("On branch main")));
 });
 
 test("issue #238: BashCard.deny renders visible denied badge, command, and reason", () => {
@@ -137,7 +145,7 @@ test("StatusBar stays within viewport width and surfaces model, ctx %, cache %, 
   }
 });
 
-test("parseCliArgs handles --mode, -p, -m, -c, --resume, --auto-approve/--yolo, --models-file, and prompt", () => {
+test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, --max-dollars, -q, --auto-approve/--yolo, --models-file, -V, --, and strict errors", () => {
   assert.deepEqual(
     parseCliArgs([
       "-p",
@@ -154,24 +162,67 @@ test("parseCliArgs handles --mode, -p, -m, -c, --resume, --auto-approve/--yolo, 
       print: true,
       model: "openai/gpt-6-astra:low",
       continueLast: true,
+      quiet: false,
       autoApprove: true,
       modelsFile: "/tmp/m.json",
+      version: false,
       help: false,
       prompt: "check status",
     },
   );
   assert.equal(parseCliArgs(["--help"]).help, true);
+  assert.equal(parseCliArgs(["-V"]).version, true);
+  assert.equal(parseCliArgs(["--version"]).version, true);
   assert.deepEqual(parseCliArgs(["--mode", "rpc", "--yolo", "-m", "openai"]), {
     mode: "rpc",
     print: false,
     model: "openai",
     continueLast: false,
+    quiet: false,
     autoApprove: true,
+    version: false,
     help: false,
     prompt: "",
   });
   assert.equal(parseCliArgs(["--mode=rpc"]).mode, "rpc");
   assert.equal(parseCliArgs(["--mode", "json"]).mode, "json");
+
+  // --flag=value, new flags, combined shorts, and `--` separator
+  assert.deepEqual(
+    parseCliArgs([
+      "-pq",
+      "--model=gemini/gemini-4-carbon",
+      "--cwd=/tmp/repo",
+      "--max-turns=12",
+      "--max-dollars=2.5",
+      "--",
+      "--not-a-flag",
+      "hello",
+    ]),
+    {
+      print: true,
+      model: "gemini/gemini-4-carbon",
+      continueLast: false,
+      cwd: "/tmp/repo",
+      maxTurns: 12,
+      maxDollars: 2.5,
+      quiet: true,
+      autoApprove: false,
+      version: false,
+      help: false,
+      prompt: "--not-a-flag hello",
+    },
+  );
+
+  // Strict unknown flags, missing values, and invalid numeric flags throw
+  assert.throws(() => parseCliArgs(["--modle", "openai"]), /Unknown option/i);
+  assert.throws(() => parseCliArgs(["-m"]), /argument/i);
+  assert.throws(() => parseCliArgs(["--max-turns", "0"]), /positive integer/i);
+  assert.throws(() => parseCliArgs(["--max-turns", "abc"]), /positive integer/i);
+  assert.throws(() => parseCliArgs(["--max-turns", "1.5"]), /positive integer/i);
+  assert.throws(() => parseCliArgs(["--max-dollars", "0"]), /positive number/i);
+  assert.throws(() => parseCliArgs(["--max-dollars=-1"]), /positive number/i);
+  assert.throws(() => parseCliArgs(["--max-dollars", "NaN"]), /positive number/i);
 });
 
 const createFakeTerminal = () => {
@@ -1090,7 +1141,6 @@ test("startTui handles stop-and-resume approval modal and queued prompts cleanly
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test("runPrint resolves persisted pending approval before running new prompt", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-print-persisted-"));
   try {
@@ -1150,7 +1200,6 @@ test("runPrint resolves persisted pending approval before running new prompt", a
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test("startTui queues initialPrompt behind a recovered persisted approval and runs it after resolution", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-tui-recovered-queue-"));
   try {
@@ -1243,6 +1292,253 @@ test("startTui queues initialPrompt behind a recovered persisted approval and ru
 
     const saved = parseMessages(JSON.parse(readFileSync(sessionFile, "utf8")));
     assert.equal(pendingToolCalls(saved).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #355: CLI handles --version, unknown flags, --resume missing file, -c/--resume conflict, and invalid --cwd", async () => {
+  const binPath = resolve(import.meta.dirname, "..", "bin.ts");
+  const runCli = (args: string[]) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((res) => {
+      const child = spawn(
+        process.execPath,
+        ["-C", "@ai-patterns/source", binPath, ...args],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c: Buffer) => {
+        stdout += c.toString("utf8");
+      });
+      child.stderr.on("data", (c: Buffer) => {
+        stderr += c.toString("utf8");
+      });
+      child.on("close", (code) => res({ code, stdout, stderr }));
+    });
+
+  const ver = await runCli(["--version"]);
+  assert.equal(ver.code, 0);
+  assert.equal(ver.stdout.trim(), CLI_VERSION);
+
+  const unknown = await runCli(["--modle", "openai"]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /Unknown option/i);
+
+  const dir = mkdtempSync(join(tmpdir(), "freehand-cli-flags-"));
+  try {
+    const missingResume = join(dir, "does-not-exist.json");
+    const badResume = await runCli(["-p", "--resume", missingResume, "hi"]);
+    assert.equal(badResume.code, 1);
+    assert.match(badResume.stderr, /session file not found/i);
+    assert.equal(existsSync(missingResume), false);
+
+    const conflict = await runCli(["-c", "--resume", missingResume]);
+    assert.equal(conflict.code, 1);
+    assert.match(conflict.stderr, /cannot be combined/i);
+
+    const badCwd = await runCli(["--cwd", join(dir, "no-such-dir"), "-p", "hi"]);
+    assert.equal(badCwd.code, 1);
+    assert.match(badCwd.stderr, /not an existing directory/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #355: runPrint supports --quiet and enforces --max-turns", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-print-quiet-"));
+  try {
+    let calls = 0;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        calls++;
+        if (calls === 1) {
+          yield {
+            type: "reasoning",
+            text: "thinking silently",
+          };
+          yield textPart("clean answer");
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        // Infinite tool call loop for maxTurns test
+        yield {
+          type: "tool_call",
+          id: `c_${calls}`,
+          name: "bash",
+          input: { command: "pwd" },
+        } satisfies ToolCall;
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    let out = "";
+    let err = "";
+    const code = await runPrint(
+      dir,
+      catalog,
+      join(dir, "t1.json"),
+      "hello",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        stdout: { write: (s: string | Uint8Array) => { out += String(s); return true; } },
+        stderr: { write: (s: string | Uint8Array) => { err += String(s); return true; } },
+      },
+    );
+    assert.equal(code, 0);
+    assert.equal(out, "clean answer\n");
+    assert.equal(err, "");
+
+    // Enforce maxTurns = 1 (still reports fatal error to stderr even in quiet mode)
+    let err2 = "";
+    const failCode = await runPrint(
+      dir,
+      catalog,
+      join(dir, "t2.json"),
+      "loop",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        maxTurns: 1,
+        stdout: { write: () => true },
+        stderr: { write: (s: string | Uint8Array) => { err2 += String(s); return true; } },
+      },
+    );
+    assert.equal(failCode, 1);
+    assert.match(err2, /maxTurns \(1\) reached/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #355: startTui renderSavedTranscript restores tool outputs, error state, and denied state without fake 0.0s", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-resumed-tools-"));
+  try {
+    const { writeFileSync } = await import("node:fs");
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    writeFileSync(
+      sessionFile,
+      JSON.stringify([
+        { from: "user", content: [{ type: "text", text: "inspect repo" }] },
+        {
+          from: "model",
+          content: [
+            {
+              type: "tool_call",
+              id: "c_ok",
+              name: "bash",
+              input: { command: "pwd" },
+            },
+            {
+              type: "tool_call",
+              id: "c_err",
+              name: "bash",
+              input: { command: "false" },
+            },
+            {
+              type: "tool_call",
+              id: "c_deny",
+              name: "bash",
+              input: { command: "rm -rf /tmp/x" },
+            },
+          ],
+          end: "stop",
+        },
+        {
+          from: "tool",
+          content: [
+            {
+              type: "tool_result",
+              id: "c_ok",
+              content: [{ type: "text", text: "/repo/path" }],
+            },
+            {
+              type: "tool_result",
+              id: "c_err",
+              error: true,
+              content: [{ type: "text", text: "boom\n(exit 1)" }],
+            },
+            {
+              type: "tool_result",
+              id: "c_deny",
+              error: true,
+              content: [
+                { type: "text", text: "user denied command: keep files" },
+                {
+                  type: "text",
+                  text: "\n[harness] turn 1 | context 10 tokens | total in 10 (cached 0) out 5 | $0.00 | 0.0 min elapsed",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          from: "model",
+          content: [{ type: "text", text: "All done." }],
+          end: "stop",
+        },
+      ]),
+    );
+
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart("unused");
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const fake = createFakeTerminal();
+    const tuiPromise = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      sessionFile,
+      "test/m1",
+      false,
+      undefined,
+      [],
+      fake.terminal,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    fake.sendInput("\x04");
+    await tuiPromise;
+
+    const rendered = fake.getOutput();
+    assert.ok(rendered.includes("✓ $ pwd"), "ok command badge");
+    assert.ok(rendered.includes("/repo/path"), "ok command output restored");
+    assert.ok(rendered.includes("✗ $ false"), "error command badge");
+    assert.ok(rendered.includes("boom"), "error command output restored");
+    assert.ok(rendered.includes("⊘ $ rm -rf /tmp/x (denied)"), "denied badge");
+    assert.ok(rendered.includes("user denied command: keep files"), "denied reason restored");
+    assert.ok(!rendered.includes("(0.0s)"), "resumed cards omit fake 0.0s duration");
+    assert.ok(!rendered.includes("[harness] turn 1 |"), "meter footer stripped from card body");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

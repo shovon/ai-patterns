@@ -88,7 +88,7 @@ export class BashCard implements Component {
   private partial = "";
   private totalLines = 0;
   private status: "running" | "ok" | "error" | "denied" = "running";
-  private elapsedMs = 0;
+  private elapsedMs: number | undefined = 0;
   private startedAt = Date.now();
   private expanded = false;
 
@@ -113,7 +113,7 @@ export class BashCard implements Component {
     if (this.lines.length > MAX_STORED_LINES) this.lines.shift();
   }
 
-  finish(ok: boolean, elapsedMs: number): void {
+  finish(ok: boolean, elapsedMs?: number): void {
     if (this.partial) {
       this.pushLine(this.partial);
       this.partial = "";
@@ -152,11 +152,6 @@ export class BashCard implements Component {
     const out: string[] = [];
     const firstCmd = this.command.split("\n")[0] ?? "";
     const multiLineNote = this.command.includes("\n") ? " …" : "";
-    const sec = (
-      (this.status === "running" ? Date.now() - this.startedAt : this.elapsedMs) /
-      1000
-    ).toFixed(1);
-
     const badge =
       this.status === "running"
         ? chalk.yellow("●")
@@ -167,14 +162,15 @@ export class BashCard implements Component {
             : chalk.red("✗");
     const suffix =
       this.status === "denied"
-        ? chalk.yellow("(denied)")
-        : chalk.dim(`(${sec}s)`);
+        ? ` ${chalk.yellow("(denied)")}`
+        : this.status === "running"
+          ? ` ${chalk.dim(`(${((Date.now() - this.startedAt) / 1000).toFixed(1)}s)`)}`
+          : this.elapsedMs !== undefined
+            ? ` ${chalk.dim(`(${(this.elapsedMs / 1000).toFixed(1)}s)`)}`
+            : "";
     const detail = firstCmd ? ` ${chalk.white(firstCmd + multiLineNote)}` : "";
     out.push(
-      truncateToWidth(
-        `${badge} ${chalk.bold(this.prefix)}${detail} ${suffix}`,
-        w,
-      ),
+      truncateToWidth(`${badge} ${chalk.bold(this.prefix)}${detail}${suffix}`, w),
     );
 
     const allVisible = this.partial ? [...this.lines, this.partial] : this.lines;

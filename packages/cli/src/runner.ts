@@ -260,7 +260,7 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
 
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
-  const policy = createBashPolicy(options.autoApprove ?? false);
+  const policy = createBashPolicy(options.autoApprove ?? false, { cwd });
   const system = freehandSystem(session.file, cwd);
   const exec = options.exec ?? localExec(cwd);
 
