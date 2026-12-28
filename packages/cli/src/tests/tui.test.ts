@@ -1418,6 +1418,70 @@ test("issue #355: runPrint supports --quiet and enforces --max-turns", async () 
     );
     assert.equal(failCode, 1);
     assert.match(err2, /maxTurns \(1\) reached/i);
+
+    // Quiet mode still surfaces failed and denied tool diagnostics on stderr
+    let toolCalls = 0;
+    const toolFailFactory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        toolCalls++;
+        if (toolCalls === 1) {
+          yield {
+            type: "tool_call",
+            id: "c_ok_quiet",
+            name: "bash",
+            input: { command: "pwd" },
+          } satisfies ToolCall;
+          yield {
+            type: "tool_call",
+            id: "c_fail_quiet",
+            name: "bash",
+            input: { command: "cat missing-file.txt" },
+          } satisfies ToolCall;
+          yield {
+            type: "tool_call",
+            id: "c_deny_quiet",
+            name: "bash",
+            input: { command: "touch should-not-run.txt" },
+          } satisfies ToolCall;
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        yield textPart("recovered answer");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const toolFailCatalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: toolFailFactory },
+      {},
+    );
+
+    let out3 = "";
+    let err3 = "";
+    const code3 = await runPrint(
+      dir,
+      toolFailCatalog,
+      join(dir, "t3.json"),
+      "check tools",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        stdout: { write: (s: string | Uint8Array) => { out3 += String(s); return true; } },
+        stderr: { write: (s: string | Uint8Array) => { err3 += String(s); return true; } },
+      },
+    );
+    assert.equal(code3, 0);
+    assert.equal(out3, "recovered answer\n");
+    assert.ok(!err3.includes("$ pwd"), "successful tool stays silent in quiet mode");
+    assert.ok(err3.includes("$ cat missing-file.txt"), "failed tool label shown in quiet mode");
+    assert.match(err3, /\[bash error/i);
+    assert.ok(err3.includes("$ touch should-not-run.txt"), "denied tool label shown in quiet mode");
+    assert.match(err3, /\[bash denied\]/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

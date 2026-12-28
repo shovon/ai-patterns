@@ -340,12 +340,22 @@ export async function runPrint(
             break;
           case "tool_done":
             if (ev.denied) {
-              log(
+              stderr.write(
                 `\n${formatToolCall(ev.call).label}\n[${ev.call.name} denied] ${ev.output}\n`,
               );
+            } else if (!ev.ok) {
+              if (quiet) {
+                stderr.write(
+                  `${formatToolCall(ev.call).label}\n${ev.output ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                );
+              } else {
+                stderr.write(
+                  `[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                );
+              }
             } else {
               log(
-                `[${ev.call.name} ${ev.ok ? "ok" : "error"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                `[${ev.call.name} ok · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
             break;
