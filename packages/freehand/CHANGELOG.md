@@ -1,5 +1,11 @@
 # @ai-patterns/freehand
 
+## 0.4.2
+
+### Patch Changes
+
+- f23854a: Replace `@ai-patterns/freehand` with a forwarding shim that prints a deprecation notice to `stderr` and delegates to `@ai-patterns/cli` (`aip`). Run `npx @ai-patterns/cli` instead.
+
 ## 0.4.1
 
 ### Patch Changes
