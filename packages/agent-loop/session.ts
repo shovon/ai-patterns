@@ -128,9 +128,13 @@ export const loopWith =
           const results: ToolResult[] = [];
           let committed = false;
           try {
+            const currentMessages = await session.messages();
             for await (const result of execute(calls, signal, {
               ...request,
-              messages: await session.messages(),
+              messages:
+                reply.length > 0
+                  ? [...currentMessages, ...reply]
+                  : currentMessages,
             })) {
               results.push(result);
               yield result;

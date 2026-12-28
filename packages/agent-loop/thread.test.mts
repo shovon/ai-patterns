@@ -77,6 +77,31 @@ test("Execute receives request as optional 3rd argument in both loop() and agent
   );
   assert.deepEqual(seenInStateless, [["c1"]]);
   assert.ok(chunks.some((c) => isText(c) && c.text === "done"));
+
+  // In stateful agentWith()/loopWith(), execute's request.messages must also include the in-flight model tool_call turn.
+  const seenInStateful: (readonly AnyMessage[] | undefined)[] = [];
+  const actTool = tool(
+    { name: "act", description: "Act.", schema: { type: "object", properties: {} } },
+    async () => [textPart("ok")],
+  );
+  const session = memorySession();
+  const stateful = agentWith(
+    model,
+    [actTool],
+    session,
+    (ans): Execute<Req> =>
+      async function* (calls, signal, req) {
+        seenInStateful.push(req?.messages);
+        for (const call of calls) {
+          const res = await ans(call, signal);
+          if (res) yield res;
+        }
+      },
+  );
+  await drain(stateful({ messages: [user(textPart("go"))], approved: ["c1"] }));
+  assert.equal(seenInStateful.length, 1);
+  assert.equal(seenInStateful[0]?.at(-1)?.from, "model");
+  assert.equal(pendingToolCalls(seenInStateful[0] ?? [])[0]?.id, "c1");
 });
 
 test("createThread handles multi-turn send(), multimodal parts, and read-only messages()", async () => {
