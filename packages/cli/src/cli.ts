@@ -8,6 +8,7 @@ import { constants as osConstants } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { ToolCall } from "@ai-patterns/conversation";
+import { cleanEnv, localExec, type ShellExecutor } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
@@ -216,6 +217,7 @@ export type RunPrintOptions = {
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly quiet?: boolean;
+  readonly exec?: ShellExecutor;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
@@ -253,6 +255,7 @@ export async function runPrint(
     autoApprove,
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
+    ...(options.exec !== undefined && { exec: options.exec }),
   });
 
   const ac = new AbortController();
@@ -487,8 +490,13 @@ export async function main(
     }
   }
 
+  // Snapshot the host environment BEFORE loading workspace `.env` so project
+  // `.env` files can supply provider credentials without poisoning XDG paths
+  // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  const shellExec = localExec(cwd, cleanEnv(undefined, undefined, baseEnv));
   loadDotEnvIfPresent(cwd);
-  const xdgPaths = resolveXdgPaths();
+  const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
     ? resolve(args.modelsFile)
     : xdgPaths.modelsFile;
@@ -536,6 +544,7 @@ export async function main(
       autoApprove: args.autoApprove,
       ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
       ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+      exec: shellExec,
     });
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -560,6 +569,7 @@ export async function main(
       {
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+        exec: shellExec,
       },
     );
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
@@ -589,6 +599,7 @@ export async function main(
         quiet: args.quiet,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+        exec: shellExec,
       },
     ),
   );

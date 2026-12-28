@@ -76,14 +76,18 @@ const SAFE_ENV_KEYS = [
   "MISE_DATA_DIR",
   "ASDF_DIR",
   "ASDF_DATA_DIR",
+  // Non-config XDG runtime/cache/data paths (XDG_CONFIG_HOME is intentionally
+  // omitted so workspace-influenced config roots cannot inject git hooks).
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
 ] as const;
 
 const SAFE_ENV_KEY_SET: ReadonlySet<string> = new Set(SAFE_ENV_KEYS);
 
 const isSafeEnvKey = (key: string): boolean =>
-  SAFE_ENV_KEY_SET.has(key) ||
-  key.startsWith("LC_") ||
-  key.startsWith("XDG_");
+  SAFE_ENV_KEY_SET.has(key) || key.startsWith("LC_");
 
 export const cleanEnv = (
   home: string = homedir(),

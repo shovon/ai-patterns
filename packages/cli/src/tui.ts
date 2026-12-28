@@ -30,6 +30,7 @@ import {
   type ToolResult,
 } from "@ai-patterns/conversation";
 import type { ApprovalReply } from "./approval.ts";
+import type { ShellExecutor } from "./bash.ts";
 import {
   MissingCredentialError,
   type ModelEntry,
@@ -95,6 +96,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
 export type StartTuiOptions = {
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly exec?: ShellExecutor;
 };
 
 const METER_FOOTER_PART = /^\n?\[harness\] turn \d+ \| /;
@@ -202,6 +204,7 @@ export async function startTui(
       ...(options.maxDollars !== undefined && {
         maxDollars: options.maxDollars,
       }),
+      ...(options.exec !== undefined && { exec: options.exec }),
     });
 
   let runner: Runner = openRunner(activeFile, initialAutoApprove);

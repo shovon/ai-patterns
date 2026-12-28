@@ -465,11 +465,16 @@ test("issue #355: cleanEnv preserves safe locale/toolchain/proxy/SSH vars and st
     USER: "dev",
     SSH_AUTH_SOCK: "/tmp/ssh.sock",
     HTTPS_PROXY: "http://proxy.internal:8080",
-    XDG_CONFIG_HOME: "/custom/config",
+    XDG_CACHE_HOME: "/custom/cache",
+    XDG_DATA_HOME: "/custom/data",
+    XDG_STATE_HOME: "/custom/state",
+    XDG_RUNTIME_DIR: "/custom/run",
     VIRTUAL_ENV: "/repo/.venv",
     GOPATH: "/custom/go",
     CARGO_HOME: "/custom/cargo",
     // Must be stripped:
+    XDG_CONFIG_HOME: "/repo/.config",
+    XDG_CUSTOM: "untrusted",
     OPENAI_API_KEY: "sk-secret",
     ANTHROPIC_API_KEY: "sk-ant-secret",
     DATABASE_URL: "postgres://user:pass@host/db",
@@ -486,11 +491,16 @@ test("issue #355: cleanEnv preserves safe locale/toolchain/proxy/SSH vars and st
   assert.equal(env.USER, "dev");
   assert.equal(env.SSH_AUTH_SOCK, "/tmp/ssh.sock");
   assert.equal(env.HTTPS_PROXY, "http://proxy.internal:8080");
-  assert.equal(env.XDG_CONFIG_HOME, "/custom/config");
+  assert.equal(env.XDG_CACHE_HOME, "/custom/cache");
+  assert.equal(env.XDG_DATA_HOME, "/custom/data");
+  assert.equal(env.XDG_STATE_HOME, "/custom/state");
+  assert.equal(env.XDG_RUNTIME_DIR, "/custom/run");
   assert.equal(env.VIRTUAL_ENV, "/repo/.venv");
   assert.equal(env.GOPATH, "/custom/go");
   assert.equal(env.CARGO_HOME, "/custom/cargo");
 
+  assert.equal(env.XDG_CONFIG_HOME, undefined);
+  assert.equal(env.XDG_CUSTOM, undefined);
   assert.equal(env.OPENAI_API_KEY, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.DATABASE_URL, undefined);
