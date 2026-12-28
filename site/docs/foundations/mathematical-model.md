@@ -109,7 +109,7 @@ Sequential laws survive this jump because `StateT` bind (`>>=`) uses each $S_t$ 
 | **Execution plane (`traced`, `@ai-patterns/spans`, `ask`)** | Orthogonal Rose Tree / Interaction Tree | Unchanged — still composes out-of-band |
 | **Stream vs. authoritative state** | `collect(stream)` / `append()` *is* the new history | `Session` is authoritative; compaction, disk edits, or rollbacks can diverge $S$ from the emitted stream |
 | **Re-entrancy (`fanOut`, `fastest`, parallel reuse)** | Holds (duplicable arrow in $\mathcal{K}(M)$) | Breaks on a shared `Session` (`activeSessions` rejects overlap); each branch requires its own `Session` |
-| **Failure recovery (`fallback(a, b)`, retries)** | Clean monoid (`b` sees untouched `request.messages`) | Breaks once `a` mutates `Session`; requires explicit rollback (such as `withRollback()`) or versioned state |
+| **Failure recovery (`fallback(a, b)`, retries)** | Clean monoid (`b` sees untouched `request.messages`) | Outer `fallback()` still switches cleanly on pre-chunk failures when `Session.set()` has no surviving side effects; breaks when pre-chunk mutations survive failure or on mid-run/cross-turn retries (requiring explicit rollback such as `withRollback()` or versioned state) |
 
 #### Endomorphism Monoids vs. Persistent Revisions
 
