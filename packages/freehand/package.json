@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/freehand",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Deprecated: renamed to @ai-patterns/cli. Forwarding shim that delegates to @ai-patterns/cli.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
