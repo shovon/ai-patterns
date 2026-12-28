@@ -105,7 +105,7 @@ const activeSessions = new WeakSet<Session>();
 export const loopWith =
   <R extends LoopRequest, C extends Part>(
     model: (request: R) => AsyncIterable<C>,
-    execute: Execute,
+    execute: Execute<R>,
     session: Session,
   ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   async function* (request) {
@@ -126,7 +126,10 @@ export const loopWith =
       for (;;) {
         if (calls.length > 0) {
           const results: ToolResult[] = [];
-          for await (const result of execute(calls, signal)) {
+          for await (const result of execute(calls, signal, {
+            ...request,
+            messages: await session.messages(),
+          })) {
             results.push(result);
             yield result;
           }

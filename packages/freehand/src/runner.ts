@@ -12,21 +12,20 @@ import {
   isText,
   isToolCall,
   pendingToolCalls,
-  textPart,
   toolFailure,
-  user,
   type AnyMessage,
   type End,
   type FilePart,
   type Part,
   type Provider,
+  type Request,
   type TextPart,
   type ToolCall,
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
   agentWith,
-  attachTurn,
+  createThread,
   type Answer,
   type Execute,
 } from "@ai-patterns/agent-loop";
@@ -265,15 +264,8 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
   const system = freehandSystem(session.file, cwd);
   const exec = options.exec ?? localExec(cwd);
 
-  let inFlight = false;
-  let beforePrompt: readonly AnyMessage[] | undefined;
-  let promptProgressed = false;
-
-  // Per-stream mutable slots (bound only while a single run/resume is in flight).
+  // Per-stream event sink bound only while a single run/resume is in flight.
   let activeEmit: ((ev: RunnerEvent) => void) | undefined;
-  let pendingDecision:
-    | { readonly callId: string; readonly reply: ApprovalReply }
-    | undefined;
 
   const emit = (ev: RunnerEvent) => {
     activeEmit?.(ev);
@@ -350,15 +342,24 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
     options.resilient,
   );
 
-  const execute = (answer: Answer): Execute =>
-    async function* (calls, signal) {
+  type FreehandApproval = {
+    readonly callId: string;
+    readonly reply: ApprovalReply;
+  };
+  type FreehandRequest = Request<AnyMessage> & {
+    readonly approval?: FreehandApproval;
+  };
+
+  const execute = (answer: Answer): Execute<FreehandRequest> =>
+    async function* (calls, signal, request) {
+      let approval = request?.approval;
       for (const call of calls) {
         signal?.throwIfAborted();
 
         const decision =
-          pendingDecision?.callId === call.id ? pendingDecision.reply : undefined;
+          approval?.callId === call.id ? approval.reply : undefined;
         if (decision) {
-          pendingDecision = undefined;
+          approval = undefined;
           if (decision.kind === "deny") {
             const msg = decision.reason
               ? `user denied command: ${decision.reason}`
@@ -430,40 +431,26 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
       }
     };
 
-  const agent = agentWith(model, tools, boundSession, execute);
-
-  const rollbackIfNeeded = async () => {
-    const current = await session.messages();
-    if (!beforePrompt) {
-      const pending = pendingToolCalls(current);
-      if (pending.length > 0) {
-        const failures = pending.map((c) =>
-          toolFailure(c, new Error("aborted")),
-        );
-        await session.set(attachTurn(current, [], failures));
-      }
-      return;
-    }
-    const hasTrailingUnansweredUser =
-      current.length > beforePrompt.length && current.at(-1)?.from === "user";
-    if (
-      !promptProgressed ||
-      pendingToolCalls(current).length > 0 ||
-      hasTrailingUnansweredUser
-    ) {
-      await session.set(beforePrompt);
-    }
-  };
+  const agent = agentWith(
+    (req: FreehandRequest) => model(req),
+    tools,
+    boundSession,
+    execute,
+  );
+  const thread = createThread(agent, boundSession);
 
   const drive = (
-    buildMessages: () => Promise<readonly AnyMessage[]>,
+    openStream: (signal: AbortSignal) => Promise<{
+      readonly stream: AsyncIterable<Part | End>;
+      readonly initialTurns: number;
+      readonly approvedCallId?: string;
+    }>,
     externalSignal?: AbortSignal,
   ): AsyncIterable<RunnerEvent> => ({
     async *[Symbol.asyncIterator]() {
-      if (inFlight) {
+      if (activeEmit) {
         throw new Error("Runner already has an active run.");
       }
-      inFlight = true;
 
       const localAc = new AbortController();
       const { signal, unlink } = combineSignals(
@@ -474,27 +461,24 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
       activeEmit = (ev) => ch.push(ev);
 
       const pump = (async () => {
-        let started = false;
         try {
-          const messages = await buildMessages();
-          started = true;
-          let completedTurns = turnsSinceLastUser(messages);
+          const { stream, initialTurns, approvedCallId } =
+            await openStream(signal);
+          let completedTurns = initialTurns;
           let turnHadToolCalls = false;
 
-          for await (const chunk of agent({ system, messages, signal })) {
+          for await (const chunk of stream) {
             if (isReasoning(chunk)) {
               ch.push({ type: "reasoning_delta", text: chunk.text });
             } else if (isText(chunk)) {
-              promptProgressed = true;
               ch.push({ type: "text_delta", text: chunk.text });
             } else if (isToolCall(chunk)) {
               turnHadToolCalls = true;
               const needsApproval =
                 policy.policy(chunk) === "ask" &&
-                pendingDecision?.callId !== chunk.id;
+                approvedCallId !== chunk.id;
               ch.push({ type: "tool_call", call: chunk, needsApproval });
             } else if (isEnd(chunk)) {
-              promptProgressed = true;
               ch.push({ type: "turn_end", end: chunk });
               completedTurns++;
               const willContinue =
@@ -511,21 +495,12 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
             }
           }
 
-          const remaining = pendingToolCalls(await session.messages());
+          const remaining = pendingToolCalls(await thread.messages());
           if (remaining.length > 0) {
             ch.push({ type: "approval_needed", call: remaining[0]! });
-          } else {
-            beforePrompt = undefined;
-            promptProgressed = false;
           }
           ch.close();
         } catch (err) {
-          pendingDecision = undefined;
-          if (started) {
-            await rollbackIfNeeded();
-            beforePrompt = undefined;
-            promptProgressed = false;
-          }
           ch.fail(err);
         }
       })();
@@ -541,82 +516,55 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
         await pump.catch(() => {});
         unlink();
         activeEmit = undefined;
-        pendingDecision = undefined;
-        inFlight = false;
       }
     },
   });
 
-  const normalizeParts = (
-    input: string | readonly (TextPart | FilePart)[],
-  ): readonly (TextPart | FilePart)[] => {
-    if (typeof input === "string") {
-      const trimmed = input.trim();
-      return trimmed ? [textPart(trimmed)] : [];
-    }
-    return input;
-  };
-
   return {
     run(input, signal) {
-      const parts = normalizeParts(input);
-      return drive(async () => {
-        const existing = await session.messages();
+      return drive(async (combinedSignal) => {
+        const existing = await thread.messages();
         if (pendingToolCalls(existing).length > 0) {
           throw new Error(
             "Cannot start a new prompt while a tool call is awaiting approval. Call resume() or cancelPending() first.",
           );
         }
-        beforePrompt = [...existing];
-        promptProgressed = false;
-        return parts.length > 0 ? [...existing, user(...parts)] : existing;
+        return {
+          stream: thread.send(input, { system, signal: combinedSignal }),
+          initialTurns: 0,
+        };
       }, signal);
     },
 
     resume(callId, reply, signal) {
-      return drive(async () => {
-        const existing = await session.messages();
+      return drive(async (combinedSignal) => {
+        const existing = await thread.messages();
         const pending = pendingToolCalls(existing);
         const target = pending[0];
         if (!target || target.id !== callId) {
-          throw new Error(
-            `No pending approval for call "${callId}".`,
-          );
+          throw new Error(`No pending approval for call "${callId}".`);
         }
-        pendingDecision = { callId, reply };
-        return existing;
+        return {
+          stream: thread.resume([], {
+            system,
+            approval: { callId, reply },
+            signal: combinedSignal,
+          }),
+          initialTurns: turnsSinceLastUser(existing),
+          approvedCallId: callId,
+        };
       }, signal);
     },
 
     async cancelPending() {
-      if (inFlight) {
+      if (activeEmit) {
         throw new Error("Cannot cancel pending approval while a run is active.");
       }
-      const current = await session.messages();
-      const pending = pendingToolCalls(current);
-      if (pending.length === 0) {
-        beforePrompt = undefined;
-        promptProgressed = false;
-        return;
-      }
-      // If turn 1 itself paused before any tool completed, roll back cleanly to beforePrompt.
-      if (
-        beforePrompt !== undefined &&
-        current.length <= beforePrompt.length + 2
-      ) {
-        await session.set(beforePrompt);
-      } else {
-        const failures = pending.map((c) =>
-          toolFailure(c, new Error("user cancelled command")),
-        );
-        await session.set(attachTurn(current, [], failures));
-      }
-      beforePrompt = undefined;
-      promptProgressed = false;
+      await thread.cancel("user cancelled command");
     },
 
     async pendingApproval() {
-      const pending = pendingToolCalls(await session.messages());
+      const pending = pendingToolCalls(await thread.messages());
       return pending[0];
     },
 
@@ -640,8 +588,8 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
       };
     },
 
-    async messages() {
-      return session.messages();
+    messages() {
+      return thread.messages();
     },
   };
 }

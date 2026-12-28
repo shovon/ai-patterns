@@ -622,6 +622,129 @@ const answer = await text(agent({ messages: history }));
 - **`attachTurn(base, reply, results)`:** Folds `[...base, ...reply]` and each `ToolResult` using `append()`, handling both fresh turns (`reply = [modelTurn]`) and resumed partial turns (`reply = []`, merging new results into an existing trailing `ToolMessage`).
 - **`memorySession(initial?)`:** Creates an in-memory `Session` backed by `attachTurn()`, defensively cloning `initial` and `set()` arrays. Use it for tests, prototypes, or as the inner store for wrappers such as `compactingSession(memorySession(), ...)`. For concurrent runs without shared session state, prefer stateless `loop()` / `agentLoop()` (with optional `dispatch`) or construct a fresh `memorySession()` per run.
 
+### `createThread(agent, session)` (`Thread`)
+
+Wraps an already-composed stateful `Provider` (`agentWith()` or `loopWith()`) and its `Session` into a minimal, 4-method interactive conversation handle (`Thread`). Unlike `agentWith()`, `Thread` is deliberately **not** a `Provider`: it owns conversation-level transaction safety—delta user input (`send`), durable stop-and-resume (`resume`), teardown-awaiting cancellation with `beforePrompt` rollback (`cancel`), and read-only transcript inspection (`messages`)—while streaming the wrapped `Provider`'s canonical `C | End` chunks directly.
+
+```ts
+export type ThreadInput = string | readonly Part[];
+
+export type ThreadOptions<Extra extends object = Record<never, never>> =
+  Extra & {
+    readonly signal?: AbortSignal;
+  };
+
+export type Thread<
+  C extends Part = Part | ToolResult,
+  Extra extends object = Record<never, never>,
+> = {
+  readonly send: (
+    input: ThreadInput,
+    options?: ThreadOptions<Extra>,
+  ) => AsyncIterable<C | End>;
+  readonly resume: (
+    results?: readonly ToolResult[],
+    options?: ThreadOptions<Extra>,
+  ) => AsyncIterable<C | End>;
+  readonly cancel: (reason?: string) => Promise<void>;
+  readonly messages: () => Promise<readonly AnyMessage[]>;
+};
+
+export function createThread<R extends LoopRequest, C extends Part>(
+  agent: (request: R) => AsyncIterable<C | End>,
+  session: Session,
+): Thread<C, Omit<R, "messages" | "signal">>;
+```
+
+`Execute<R>` accepts an optional 3rd `request?: R` parameter (`(calls, signal?, request?) => AsyncIterable<ToolResult>`), forwarded automatically by `loop()` and `loopWith()`. That lets per-call resolution data (such as approved tool call IDs) flow through `thread.resume([], { approved: [call.id] })` as plain request data with zero mutable closure slots:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  anthropic,
+  type AnthropicRequest,
+} from "@ai-patterns/provider-anthropic";
+import {
+  pendingToolCalls,
+  textPart,
+  toolFailure,
+  type AnyMessage,
+} from "@ai-patterns/conversation";
+import {
+  agentWith,
+  createThread,
+  memorySession,
+  tool,
+  type Execute,
+} from "@ai-patterns/agent-loop";
+
+type ApprovalRequest = Omit<AnthropicRequest, "settings"> & {
+  readonly approved?: readonly string[];
+};
+
+const claude = anthropic(new Anthropic());
+const model = (request: ApprovalRequest) =>
+  claude({
+    ...request,
+    settings: { model: "claude-opus-5-5", max_tokens: 64000 },
+  });
+
+const writeFile = tool(
+  {
+    name: "write_file",
+    description: "Write a file.",
+    schema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  async ({ path }) => [textPart(`wrote ${path}`)],
+);
+
+const session = memorySession();
+const agent = agentWith(
+  model,
+  [writeFile],
+  session,
+  (answer): Execute<ApprovalRequest> =>
+    async function* (calls, signal, req) {
+      const approved = new Set(req?.approved ?? []);
+      for (const call of calls) {
+        if (!approved.has(call.id)) return;
+        const res = await answer(call, signal);
+        if (res !== null) yield res;
+      }
+    },
+);
+
+const thread = createThread(agent, session);
+
+for await (const chunk of thread.send("Create notes.md")) {
+  void chunk;
+}
+
+// Derive pending calls directly from `thread.messages()` (works across process restarts).
+const [pending] = pendingToolCalls(await thread.messages());
+if (pending) {
+  // Approve via Extra data, deny via ToolResult[], or abort via `await thread.cancel()`.
+  for await (const chunk of thread.resume([], { approved: [pending.id] })) {
+    void chunk;
+  }
+}
+
+// Or deny without executing:
+// for await (const chunk of thread.resume([toolFailure(pending, new Error("denied"))])) {}
+void toolFailure;
+void ([] as AnyMessage[]);
+```
+
+- **Behavioral invariants:**
+  - `send()` rejects if a run is active or if `pendingToolCalls(await session.messages()).length > 0`.
+  - `resume(results?, options?)` rejects if a run is active or if no pending tool calls exist; caller-supplied `results` are folded onto `session` via `attachTurn()`.
+  - `cancel(reason?)` is idempotent: aborts and awaits full teardown + rollback when running, rolls back turn-1 pauses cleanly to `beforePrompt` (or attaches `toolFailure` for multi-turn / post-restart pauses), and is a no-op when idle.
+  - Because `Thread` is a plain 4-method interface, applications using Level 2 revision-DAG `Session`s (such as SQLite branching stores) can implement `Thread` directly with custom rollback semantics while keeping Views unchanged.
+
 ## Request Forwarding, System Prompts & Tool Merging
 
 `agentLoop()` accepts the same request shape as its underlying `model`:
