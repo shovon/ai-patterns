@@ -105,13 +105,13 @@ Keeping `Provider` streams strictly `Part | End` gives you three clean ways to d
 - **Composable agents preserving outer `Provider` closure:** Keep `agent` a pure `Provider`, publish live tool stdout and approval requests into a scoped handle registry keyed by `call.id` (`scope.watch(call.id, fn)`), and pass one typed `NoticeSink` for non-tool notices.
 - **App-level runners (`packages/freehand/src/runner.ts`, `demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated event union consumed by a single UI loop.
 
-### Agent-Agnostic Thread Runners (When They Fit)
+### Agent-Agnostic Thread Runners (`createThread`)
 
-When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards—an agent-agnostic runner over `(Provider, Session)` keeps `send()`, `cancel()`, prompt queueing, and history access reusable across every agent:
+When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—for example, a multi-card canvas mixing tool-free chat cards with shell-enabled worker cards, or an interactive harness delegating turn-transaction safety—`createThread(agent, session)` from [`@ai-patterns/agent-loop`](/packages/agent-loop#createthreadagent-session-thread) keeps `send()`, `resume()`, `cancel()`, `beforePrompt` rollback, and read-only `messages()` reusable across every agent:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#thread-boundary
 
-Notice why this works cleanly with scoped call handles: `createThread` emits canonical `tool_call` events without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly inside its single `thread.subscribe()` handler. If instead you use a per-conversation runner without outer `Provider` closure (as in `packages/freehand/src/runner.ts`), let the runner own its domain event union directly rather than pushing 6–8 sideband closures around an "agnostic" wrapper.
+Notice why this works cleanly with scoped call handles: `createThread` streams canonical `Part | ToolResult | End` without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly (or an app-local `Runner` ViewModel such as `packages/freehand/src/runner.ts` wraps `createThread()` to merge domain sidebands into one `RunnerEvent` union rather than pushing 6–8 sideband closures around each View).
 
 ### Multi-Session Single-Flight Registry
 

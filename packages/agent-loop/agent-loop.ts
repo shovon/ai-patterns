@@ -32,9 +32,16 @@ import {
   memorySession,
   type Session,
 } from "./session.ts";
+import {
+  createThread,
+  type Thread,
+  type ThreadInput,
+  type ThreadOptions,
+} from "./thread.ts";
 
 export {
   attachTurn,
+  createThread,
   loop,
   loopWith,
   memorySession,
@@ -44,6 +51,9 @@ export {
   type Execute,
   type LoopRequest,
   type Session,
+  type Thread,
+  type ThreadInput,
+  type ThreadOptions,
 };
 
 // ── A tool, and answering calls to a list of them ───────────────────────────
@@ -314,7 +324,7 @@ export const agentLoop = <
 >(
   model: (request: R) => AsyncIterable<C>,
   tools: T,
-  dispatch: (answer: Answer) => Execute = parallel,
+  dispatch: (answer: Answer) => Execute<R> = parallel,
 ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   withTools(loop(model, answerWith(tools), dispatch), tools);
 
@@ -343,6 +353,6 @@ export const agentWith = <
   model: (request: R) => AsyncIterable<C>,
   tools: T,
   session: Session,
-  dispatch: (answer: Answer) => Execute = parallel,
+  dispatch: (answer: Answer) => Execute<R> = parallel,
 ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   withTools(loopWith(model, dispatch(answerWith(tools)), session), tools);

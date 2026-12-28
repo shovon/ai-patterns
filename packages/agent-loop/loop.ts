@@ -27,9 +27,10 @@ export type Answer = (
  * approval states out-of-band via keyed `call.id` handles or use an imperative
  * turn loop when multiple ordered steps are needed.
  */
-export type Execute = (
+export type Execute<R extends LoopRequest = LoopRequest> = (
   calls: readonly ToolCall[],
   signal?: AbortSignal,
+  request?: R,
 ) => AsyncIterable<ToolResult>;
 
 /** Minimum request shape required by `loop()` and `loopWith()`. */
@@ -95,7 +96,7 @@ const isPaused = (message: AnyMessage | undefined) =>
 export const loop = <R extends LoopRequest, C extends Part>(
   model: (request: R) => AsyncIterable<C>,
   answer: Answer,
-  dispatch: (answer: Answer) => Execute = parallel,
+  dispatch: (answer: Answer) => Execute<R> = parallel,
 ): ((request: R) => AsyncIterable<C | ToolResult>) => {
   const execute = dispatch(answer);
   return async function* (request) {
@@ -104,7 +105,10 @@ export const loop = <R extends LoopRequest, C extends Part>(
     let calls = pendingToolCalls(messages);
     for (;;) {
       if (calls.length > 0) {
-        for await (const result of execute(calls, signal)) {
+        for await (const result of execute(calls, signal, {
+          ...request,
+          messages,
+        })) {
           yield result;
           messages = append(messages, result);
         }
