@@ -116,6 +116,108 @@ assert.equal(
 );
 // #endregion fanout
 
+// #region refine-until
+/** Runs `initial`, then chains `refine` until `done(output)` holds or `maxIterations` runs finish. */
+const refineUntil =
+  (
+    initial: Model,
+    refine: Model,
+    done: (output: string) => boolean,
+    maxIterations = 3,
+  ): Model =>
+  async function* ({ signal, ...request }) {
+    if (maxIterations < 1) {
+      throw new RangeError("maxIterations must be at least 1");
+    }
+
+    const run = async (provider: Model, input: Parameters<Model>[0]) => {
+      signal?.throwIfAborted();
+      const chunks: Part[] = [];
+      for await (const chunk of provider(input)) {
+        chunks.push(chunk);
+      }
+      const output = await text(
+        (async function* () {
+          yield* chunks;
+        })(),
+      );
+      return { chunks, output };
+    };
+
+    let current = await run(initial, { ...request, signal });
+    for (let attempt = 1; attempt < maxIterations && !done(current.output); attempt += 1) {
+      current = await run(refine, {
+        messages: [user(textPart(current.output))],
+        signal,
+      });
+    }
+    yield* current.chunks;
+  };
+
+const draft = standIn(() => [textPart("lima")]);
+const polishOnce = standIn((messages) => {
+  const prev = lastAsked(messages);
+  return [textPart(prev === "lima" ? "Lima" : `${prev}.`)];
+});
+
+const refined = refineUntil(
+  draft,
+  polishOnce,
+  (output) => output.endsWith("."),
+  3,
+);
+assert.equal(await text(refined(question)), "Lima.");
+// #endregion refine-until
+
+// Verify `refineUntil` honors `maxIterations` and `signal`, and `fallback` folds empty arrays with a pre-chunk throwing identity.
+assert.equal(
+  await text(refineUntil(draft, polishOnce, (output) => output.endsWith("."), 2)(question)),
+  "Lima",
+);
+await assert.rejects(
+  text(refineUntil(draft, polishOnce, () => false, 0)(question)),
+  RangeError,
+);
+const aborted = new AbortController();
+aborted.abort(new Error("cancelled"));
+await assert.rejects(
+  text(refined({ ...question, signal: aborted.signal })),
+  /cancelled/,
+);
+const failEmpty: Model = async function* ({ signal }) {
+  signal?.throwIfAborted();
+  throw new Error("no providers configured");
+};
+await assert.rejects(
+  text(([] as Model[]).reduce(fallback, failEmpty)(question)),
+  /no providers configured/,
+);
+assert.equal(
+  await text(([steady] as Model[]).reduce(fallback, failEmpty)(question)),
+  "Lima",
+);
+// Left fold preserves the final provider's own error on non-aborted requests,
+// whereas right-composing `failEmpty` replaces `unreliable`'s error.
+await assert.rejects(
+  text(([unreliable] as Model[]).reduce(fallback, failEmpty)(question)),
+  /primary unavailable/,
+);
+await assert.rejects(
+  text(fallback(unreliable, failEmpty)(question)),
+  /no providers configured/,
+);
+// Associativity: left-associated and right-associated folds preserve operand order and match.
+const stages = [steady, polish, polishOnce];
+assert.equal(
+  await text(stages.reduce(pipeline)(question)),
+  await text(stages.reduceRight((right, left) => pipeline(left, right))(question)),
+);
+const backups = [unreliable, overloaded, steady];
+assert.equal(
+  await text(backups.reduce(fallback)(question)),
+  await text(backups.reduceRight((right, left) => fallback(left, right))(question)),
+);
+
 // Verify that an `agentLoop()` nests cleanly inside a combinator too.
 const echoTool = tool(
   {
