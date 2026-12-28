@@ -86,7 +86,7 @@ Switching observability backends requires **zero code changes**—only standard 
 
 | Backend | `OTEL_EXPORTER_OTLP_ENDPOINT` | `OTEL_EXPORTER_OTLP_HEADERS` / Auth |
 |---|---|---|
-| **Braintrust** | `https://api.braintrust.dev/otel/v1/traces` | `Authorization=Bearer <BRAINTRUST_API_KEY>,x-bt-parent=project_name:<name>` (or `project_id:<id>`) |
+| **Braintrust** | `https://api.braintrust.dev/otel` | `Authorization=Bearer <BRAINTRUST_API_KEY>,x-bt-parent=project_name:<name>` (or `project_id:<id>`) |
 | **Datadog** (Agent / OTel Collector) | `http://localhost:4318` (or Datadog OTLP intake) | Configured on Datadog Agent (`DD_API_KEY`) |
 | **Grafana Tempo / OTel Collector** | `http://localhost:4318` (or Grafana Cloud OTLP URL) | `Authorization=Basic <base64(instanceId:token)>` |
 | **Honeycomb** | `https://api.honeycomb.io` | `x-honeycomb-team=<api-key>` |
