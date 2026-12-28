@@ -87,11 +87,11 @@ $$
 \bigoplus_{i=1}^{n} p_i \;=\; p_1 \oplus p_2 \oplus \cdots \oplus p_n
 $$
 
-Because every `Provider` combinator is closed under composition and associative, callers can iterate a binary combinator either **over an array** (a finite fold / list catamorphism) or **over a runtime condition** (guarded iteration / conditional fold) while keeping the result a single `Provider`.
+Because `ai-patterns`'s binary `Provider` combinators (`pipeline()`, `transparentPipeline()`, `fallback()`) are closed under composition and associative, callers can iterate them either **over an array** (a finite fold / list catamorphism) or **over a runtime condition** (guarded iteration / conditional fold) while keeping the result a single `Provider`.
 
 #### Folding Over Arrays (`reduce` / Semigroup vs. Monoid)
 
-For any non-empty array, associativity guarantees that `providers.reduce(op)` and `providers.reduceRight(op)` produce the same composite `Provider`, independent of parenthesization. The algebraic structure from [Algebraic Laws & Honest Boundaries](#algebraic-laws-honest-boundaries) determines the empty-array boundary ($n = 0$):
+For any non-empty array, associativity guarantees that left-associated grouping (`providers.reduce(op)`) and right-associated grouping (`providers.reduceRight((right, left) => op(left, right))`, flipping callback arguments to preserve operand order for non-commutative operators) produce the same composite `Provider`, independent of parenthesization. The algebraic structure from [Algebraic Laws & Honest Boundaries](#algebraic-laws-honest-boundaries) determines the empty-array boundary ($n = 0$):
 
 | Binary Operator | Structure | Big-Operator Form | Empty-Array Boundary ($n = 0$) | TypeScript Realization |
 |---|---|---|---|---|

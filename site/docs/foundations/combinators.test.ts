@@ -206,6 +206,17 @@ await assert.rejects(
   text(fallback(unreliable, failEmpty)(question)),
   /no providers configured/,
 );
+// Associativity: left-associated and right-associated folds preserve operand order and match.
+const stages = [steady, polish, polishOnce];
+assert.equal(
+  await text(stages.reduce(pipeline)(question)),
+  await text(stages.reduceRight((right, left) => pipeline(left, right))(question)),
+);
+const backups = [unreliable, overloaded, steady];
+assert.equal(
+  await text(backups.reduce(fallback)(question)),
+  await text(backups.reduceRight((right, left) => fallback(left, right))(question)),
+);
 
 // Verify that an `agentLoop()` nests cleanly inside a combinator too.
 const echoTool = tool(
