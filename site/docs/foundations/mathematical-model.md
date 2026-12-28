@@ -112,12 +112,18 @@ Sequential laws survive this jump because `StateT` bind (`>>=`) uses each $S_t$ 
 | **Re-entrancy (`fanOut`, `fastest`, parallel reuse)** | Holds (duplicable arrow in $\mathcal{K}(M)$) | Breaks on a shared `Session` (`activeSessions` rejects overlap); each branch requires its own `Session` |
 | **Failure recovery (`fallback(a, b)`, retries)** | Clean monoid (`b` sees untouched `request.messages`) | Outer `fallback()` still switches cleanly on pre-chunk failures when `Session.set()` has no surviving side effects; breaks when pre-chunk mutations survive failure or on mid-run/cross-turn retries (requiring explicit rollback such as `withRollback()` or versioned state) |
 
-#### Endomorphism Monoids vs. Persistent Revisions
+#### State Spectrum: Endomorphism Monoids to Linear Existential Coalgebras
 
-History transformations—appends, compaction, `cleaned()` retractions, and out-of-band transcript edits—form a **non-invertible endomorphism monoid** $\text{End}(S)$, not a group: lossy rewrites have no algebraic inverse $f^{-1}$.
+History transformations—appends, compaction, `cleaned()` retractions, and out-of-band transcript edits—form a **non-invertible endomorphism monoid** $\text{End}(S)$, not a group: lossy rewrites have no algebraic inverse $f^{-1}$. Depending on how much structural control over $S$ a runtime keeps, agents fall along a four-level spectrum:
 
-- **Mutable-cell `Session`:** Strictly forward-only once $S_t$ is overwritten; recovery requires explicit snapshot/rollback hooks (such as Freehand's `fallback` slot) and cannot branch concurrently.
-- **Persistent revision DAG ($H$):** Replacing $S$ with an immutable revision history $H$ (where each transition appends a child revision pointing to its parent) keeps all transitions append-only in $H$ even when the projected history shrinks or mutates. Time-travel inspection, rollback, and $O(1)$ explicit forks (`store.at(rev)`) then work by reading a monoid prefix rather than computing $f^{-1}$—while the outer `Provider` signature still hides the active head pointer inside `Session`, so parallel branches must still fork a separate `Session` handle.
+| Level | Formal Model | Time-Travel & Branching | JavaScript / `ai-patterns` Realization |
+|---|---|---|---|
+| **1. Stateless** | Cartesian Kleisli arrow<br>$A \to M(B)$ | Trivial — caller holds plain copyable `AnyMessage[]` values | `Provider`, `loop()`, `agentLoop()` |
+| **2. Persistent Stateful** | Cartesian `StateT` over revision DAG $H$<br>$(A, H) \to M(B, H)$ | Inspection, rollback, and $O(1)$ explicit forks (`store.at(rev)`) via monoid prefixes (no $f^{-1}$ needed); parallel branches still fork separate `Session` handles | `loopWith()` / `agentWith()` backed by a versioned or content-addressed `Session` |
+| **3. Mutable Stateful** | Linear `StateT` (transparent $S$)<br>$A \otimes S \multimap M(B \otimes S)$ | Forward-only once $S_t$ is overwritten (needs explicit rollback slots such as Freehand's `fallback`); current $S$ stays inspectable and portable via `session.messages()` / `cleaned()` | `memorySession()`, `freehandSession()` (single `transcript.json` updated in place) |
+| **4. Opaque One-Shot Process** | Linear existential coalgebra<br>$P \cong A \multimap M(B \otimes P)$<br>$= \exists S.\; (S,\; A \otimes S \multimap M(B \otimes S))$ | **Impossible by construction** — $S$ cannot be copied, inverted, inspected, or serialized; recovery must compensate forward or restart from $P_0$ | Live `AsyncGenerator` streams, closure-captured state, parked `Promise` continuations (`ask()`), server KV-cache / PTY cursors |
+
+JavaScript naturally lands at **Level 4** inside any live execution: closures enforce existential hiding ($\exists S$), and suspended `AsyncGenerator` frames and `Promise` resolvers are **one-shot linear continuations** ($\multimap$) that advance in place and cannot be cloned. Keeping conversation history in plain JSON `AnyMessage[]` (Level 1–3) avoids trapping turn state inside unserializable Level 4 runtime frames—and [Deterministic Replay](#deterministic-replay-step-memoization) bridges Level 4 async functions back to Level 2 by re-executing from $t = 0$ over a memoized prefix of leaf `Step` outputs.
 
 ## Wire Boundaries: Codec & Retraction Pairs (`provider-*` ↔ `endpoint-*`)
 
@@ -228,6 +234,7 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 | `append()` / `collect()` | Turn fold boundary (stream → coherent `AnyMessage[]`) | [Streaming & Folding](/guide/streaming) |
 | `loop()` / `agentLoop()` | Stateless monadic fixed-point / trace operator in $\mathcal{K}(M)$ | [Custom Agent Loop](/patterns/agent-loop) |
 | `loopWith()` / `agentWith()` / `Session` | Linear `StateT` ($A \otimes S \multimap M(B \otimes S)$) + endomorphism monoid $\text{End}(S)$ (enforced via `activeSessions`) | [`@ai-patterns/agent-loop`](/packages/agent-loop) |
+| Live `AsyncGenerator` / closure / `Promise` (`ask()`) | Linear existential coalgebra / one-shot Mealy machine ($P \cong A \multimap M(B \otimes P)$) | [Stateful Providers & Linear `StateT`](#state-spectrum-endomorphism-monoids-to-linear-existential-coalgebras) |
 | `pipeline()` / `transparentPipeline()` | Endomorphism semigroup (idempotent `demote` to `ReasoningPart`) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `fallback()` | Monoid with absorbing primary | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
 | `cleaned()` / `fitted()` / `stripped()` | Idempotent retractions ($f \circ f = f$) | [Settings & History Cleanup](/guide/settings-and-history) |
