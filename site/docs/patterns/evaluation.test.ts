@@ -7,6 +7,7 @@ import {
   agentLoop,
   agentWith,
   attachTurn,
+  parallel,
   sequential,
   tool,
   type Answer,
@@ -268,13 +269,26 @@ const toolCallKey = (call: Pick<ToolCall, "name" | "input">): string =>
 /**
  * Records each tool invocation and its `ToolResult` (or `null` for deferred
  * calls) into a plain-JSON `cassette` array while executing `inner` live.
+ * Reserves the slot on invocation so concurrent `parallel()` calls with the
+ * same `(name, input)` keep invocation order even if they settle out of order.
  */
 export const recordAnswer =
   (inner: Answer, cassette: ToolCassetteEntry[]): Answer =>
   async (call, signal) => {
-    const result = await inner(call, signal);
-    cassette.push({ key: toolCallKey(call), result });
-    return result;
+    const entry: { readonly key: string; result: ToolResult | null } = {
+      key: toolCallKey(call),
+      result: null,
+    };
+    cassette.push(entry);
+    try {
+      const result = await inner(call, signal);
+      entry.result = result;
+      return result;
+    } catch (error) {
+      const index = cassette.indexOf(entry);
+      if (index !== -1) cassette.splice(index, 1);
+      throw error;
+    }
   };
 
 /**
@@ -881,5 +895,45 @@ test("recordAnswer + replayAnswer freezes tool outputs across model/vendor swaps
   await assert.rejects(
     () => text(unexpectedAgent({ messages: [user(textPart("Check order 99"))] })),
     /No recorded tool result for query_order/,
+  );
+
+  // Concurrent parallel() calls with identical (name, input) preserve invocation
+  // order even when the second call finishes before the first
+  let callIndex = 0;
+  const nextId = tool(
+    {
+      name: "next_id",
+      description: "Issue the next sequential ticket ID.",
+      schema: { type: "object", properties: {} },
+    },
+    async () => {
+      const n = ++callIndex;
+      await new Promise((r) => setTimeout(r, n === 1 ? 25 : 5));
+      return [textPart(`ticket-${n}`)];
+    },
+  );
+
+  const parallelModel: Model = standIn((messages) => {
+    const replies = toldSince(messages);
+    return replies.length === 0
+      ? [calls("p1", "next_id", {}), calls("p2", "next_id", {})]
+      : [textPart(replies.join(","))];
+  });
+
+  const parallelCassette: ToolCassetteEntry[] = [];
+  const parallelRecorder = agentLoop(parallelModel, [nextId], (answer) =>
+    parallel(recordAnswer(answer, parallelCassette)),
+  );
+  assert.equal(
+    await text(parallelRecorder({ messages: [user(textPart("Two tickets"))] })),
+    "ticket-1,ticket-2",
+  );
+
+  const parallelReplayer = agentLoop(parallelModel, [nextId], () =>
+    parallel(replayAnswer(JSON.parse(JSON.stringify(parallelCassette)) as ToolCassetteEntry[])),
+  );
+  assert.equal(
+    await text(parallelReplayer({ messages: [user(textPart("Two tickets"))] })),
+    "ticket-1,ticket-2",
   );
 });
