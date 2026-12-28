@@ -81,14 +81,42 @@ Knowing which algebraic laws hold—and exactly where real systems break them—
 
 ### Monadic Fixed-Point Loop & Contravariant Decorators
 
-- **Monadic fixed-point (`loop`, `agentLoop`, `agentWith`):** `loop(model, answer)` is a **trace / fixed-point operator**:
+- **Monadic fixed-point (`loop`, `agentLoop`):** `loop(model, answer)` is a **trace / fixed-point operator** in $\mathcal{K}(M)$:
 
   $$
   \text{loop} : (A \to M(A)) \to (A \to M(A))
   $$
 
-  It iterates `model` and `answer` until `pendingToolCalls(messages)` is empty (or an unowned tool call remains pending) and closes the entire multi-turn cycle back into a single `Provider`.
+  It iterates `model` and `answer` until `pendingToolCalls(messages)` is empty (or an unowned tool call remains pending) and closes the entire multi-turn cycle back into a single stateless `Provider`.
 - **Contravariance (`Execute` wrappers):** A `Provider` decorator (`Provider -> Provider`) is covariant in control flow—outer wrappers run before inner wrappers on entry. An `Execute` decorator (`(Answer => Execute) => (Answer => Execute)`) wraps the incoming `Answer` callback *before* passing it inward, making it **contravariant**: syntactic outer wrappers execute *after* syntactic inner wrappers at runtime. Keep `Execute` decorators to at most one wrapper (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns#contravariant-wrapper-order-execute-and-answer)).
+
+### Stateful Providers & Linear `StateT` (`loopWith`, `agentWith`, `Session`)
+
+When a harness owns history out-of-band—for compaction, self-edited transcripts, or stop-and-resume persistence—`loopWith()` and `agentWith()` move from Cartesian Kleisli arrows ($A \to M(B)$) into a **linear `StateT`** over $M$:
+
+$$
+A \otimes S \;\multimap\; M(B \otimes S)
+$$
+
+To keep the external TypeScript boundary drop-in compatible with `Provider` (`Request -> AsyncIterable<Part | End>`), `agentWith(model, tools, session)` erases $S$ into a closed-over `Session` reference. Because a mutable `Session` has no safe copy map ($\Delta : S \to S \times S$), `loopWith()` enforces linearity dynamically via a single-flight `activeSessions` (`WeakSet<Session>`) guard that throws on concurrent overlapping calls.
+
+Sequential laws survive this jump because `StateT` bind (`>>=`) uses each $S_t$ once ($S_0 \to S_1 \to S_2$); Cartesian laws that duplicate or discard state do not:
+
+| Property / Combinator | Stateless `Provider` (`loop`, `agentLoop`) | Stateful `Provider` (`loopWith`, `agentWith`) |
+|---|---|---|
+| **Sequential composition (`pipeline`, `>>=`)** | Holds (associative semigroup) | Holds (`StateT` bind threads $S$ linearly) |
+| **Fixed-point (`loop` / `loopWith`)** | Holds (trace over $M$) | Holds (trace over $\text{StateT}\langle S, M \rangle$) |
+| **Execution plane (`traced`, `@ai-patterns/spans`, `ask`)** | Orthogonal Rose Tree / Interaction Tree | Unchanged — still composes out-of-band |
+| **Stream vs. authoritative state** | `collect(stream)` / `append()` *is* the new history | `Session` is authoritative; compaction, disk edits, or rollbacks can diverge $S$ from the emitted stream |
+| **Re-entrancy (`fanOut`, `fastest`, parallel reuse)** | Holds (duplicable arrow in $\mathcal{K}(M)$) | Breaks on a shared `Session` (`activeSessions` rejects overlap); each branch requires its own `Session` |
+| **Failure recovery (`fallback(a, b)`, retries)** | Clean monoid (`b` sees untouched `request.messages`) | Breaks once `a` mutates `Session`; requires explicit rollback (such as `withRollback()`) or versioned state |
+
+#### Endomorphism Monoids vs. Persistent Revisions
+
+History transformations—appends, compaction, `cleaned()` retractions, and out-of-band transcript edits—form a **non-invertible endomorphism monoid** $\text{End}(S)$, not a group: lossy rewrites have no algebraic inverse $f^{-1}$.
+
+- **Mutable-cell `Session`:** Strictly forward-only once $S_t$ is overwritten; recovery requires explicit snapshot/rollback hooks (such as Freehand's `fallback` slot) and cannot branch concurrently.
+- **Persistent revision DAG ($H$):** Replacing $S$ with an immutable revision history $H$ (where each transition appends a child revision pointing to its parent) keeps all transitions append-only in $H$ even when the projected history shrinks or mutates. Time-travel inspection, rollback, and $O(1)$ explicit forks (`store.at(rev)`) then work by reading a monoid prefix rather than computing $f^{-1}$—while the outer `Provider` signature still hides the active head pointer inside `Session`, so parallel branches must still fork a separate `Session` handle.
 
 ## Wire Boundaries: Codec & Retraction Pairs (`provider-*` ↔ `endpoint-*`)
 
@@ -189,7 +217,7 @@ Caller-side serialization (`sequential`) only serializes siblings inside one `ag
 
 ### Deterministic Replay (`Step` Memoization)
 
-Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidden timers or randomness, memoizing its two leaf effect seams (`durableModel()` and `durableAnswer()`, with parent `call.id`-scoped step keys for parallel sub-agents) lifts the entire Kleisli algebra into replay-based durable execution engines (Temporal, Cloudflare Workflows, Restate, Inngest, DBOS) with zero changes to `loop()` or tool logic.
+Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidden timers or randomness, memoizing its two leaf effect seams (`durableModel()` and `durableAnswer()`, with parent `call.id`-scoped step keys for parallel sub-agents) lifts the entire Kleisli algebra into replay-based durable execution engines (Temporal, Cloudflare Workflows, Restate, Inngest, DBOS) with zero changes to `loop()` or tool logic. When using stateful `loopWith()` or `agentWith()`, any out-of-band `Session` reads (such as disk-edited `transcript.json`) must also be deterministic across replays or memoized as durable steps.
 
 ## Master Rosetta Stone
 
@@ -197,7 +225,8 @@ Because `loop()` is a pure function over plain JSON `AnyMessage[]` with no hidde
 |---|---|---|
 | `Provider` (`Request -> AsyncIterable<Part \| End>`) | Kleisli arrow ($A \to M(B)$) / Kleisli endomorphism ($A \to M(A)$) | [Overview & Core Model](/guide/) |
 | `append()` / `collect()` | Turn fold boundary (stream → coherent `AnyMessage[]`) | [Streaming & Folding](/guide/streaming) |
-| `loop()` / `agentLoop()` / `agentWith()` | Monadic fixed-point / trace operator | [Custom Agent Loop](/patterns/agent-loop) |
+| `loop()` / `agentLoop()` | Stateless monadic fixed-point / trace operator in $\mathcal{K}(M)$ | [Custom Agent Loop](/patterns/agent-loop) |
+| `loopWith()` / `agentWith()` / `Session` | Linear `StateT` ($A \otimes S \multimap M(B \otimes S)$) + endomorphism monoid $\text{End}(S)$ (enforced via `activeSessions`) | [`@ai-patterns/agent-loop`](/packages/agent-loop) |
 | `pipeline()` / `transparentPipeline()` | Endomorphism semigroup (idempotent `demote` to `ReasoningPart`) | [Pipelines & Routers](/patterns/pipelines-and-routers) |
 | `fallback()` | Monoid with absorbing primary | [Fallbacks & Multi-Vendor Routing](/patterns/fallbacks) |
 | `cleaned()` / `fitted()` / `stripped()` | Idempotent retractions ($f \circ f = f$) | [Settings & History Cleanup](/guide/settings-and-history) |
