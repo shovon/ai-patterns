@@ -12,7 +12,7 @@
 >
 > **Choose pragmatically inside your application:**
 > - **Keep the outer agent a `Provider` (piped combinators + scoped handles):** Factor cohesive `Provider -> Provider` pipelines with `pipe()` (e.g. `resilient`, `capped`, `withPromptGuard`), compose `agentWith()` in ~10 flat lines per entrypoint, route live tool output & approvals through a **scoped call-handle registry** keyed by `call.id`, and pass one typed `NoticeSink` callback for non-tool telemetry.
-> - **Use a per-conversation runner (`packages/freehand`, `demos/desktop-app`):** When you don't need outer `Provider` closure, expose a one-way `AsyncIterable` runner (`packages/freehand/src/runner.ts` using `agentWith()`'s native `pendingToolCalls` stop-and-resume, or a plain `for` / `for await` loop as in `demos/desktop-app`) emitting one app-level event union.
+> - **Use a per-conversation runner (`packages/cli`, `demos/desktop-app`):** When you don't need outer `Provider` closure, expose a one-way `AsyncIterable` runner (`packages/cli/src/runner.ts` using `agentWith()`'s native `pendingToolCalls` stop-and-resume, or a plain `for` / `for await` loop as in `demos/desktop-app`) emitting one app-level event union.
 - **Compile a declarative graph or workflow DSL to `Provider` (`demos/flow-studio`):** Only when workflows themselves must be authored visually, stored in a database, or hot-reloaded as data without code deploys. Interpret the DSL into a canonical `Provider<AnyMessage, Part>` so the DSL never leaks past the boundary; do not build a DSL engine for ordinary code-time control flow.
 
 ## Library Boundaries vs. Application Code
@@ -23,8 +23,8 @@ Closed options bags (`createAgent({ maxSteps, onError, beforeTool, approve, ... 
 |---|---|---|---|
 | **Reusable library or shared package** | Stay open to callers without upstream flags. | Plain `{ system, tools }` data, small `Provider -> Provider` or `Tool` helpers, canonical `Part | End` streams. | Closed `createAgent(opts)` options bag hiding `agentLoop()` / `agentWith()`. |
 | **Provider wire contract** | Compose with `append()`, `Session`, `cleaned()`, `traced()`, and `endpoint-*`. | Strictly `AsyncIterable<Part | End>` with out-of-band tool handles (`context.call?.id`) or callbacks. | Synthetic progress chunks yielded on a `Provider` stream, or `process.stdout.write` inside tools. |
-| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Default to a shared per-conversation runner over `agentWith()` (`packages/freehand/src/runner.ts`) or imperative loop (`demos/desktop-app`), **or** named `Provider -> Provider` combinators composed with `pipe()` when outer `Provider` closure is required. Compile a declarative graph/DSL to `Provider` (`demos/flow-studio`) only when workflows must be data. | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls across entrypoints until limits drift, or inventing a workflow DSL for fixed code-time logic. |
-| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | One app-level `AsyncIterable` event union with stop-and-resume approvals (`packages/freehand/src/runner.ts`, `demos/desktop-app`), **or** scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
+| **Application harness (`cli.ts`, `tui.ts`, server)** | Enforce domain invariants (retries, caps, rollback, approvals) predictably across entrypoints. | Default to a shared per-conversation runner over `agentWith()` (`packages/cli/src/runner.ts`) or imperative loop (`demos/desktop-app`), **or** named `Provider -> Provider` combinators composed with `pipe()` when outer `Provider` closure is required. Compile a declarative graph/DSL to `Provider` (`demos/flow-studio`) only when workflows must be data. | Copy-pasting raw deeply nested `a(b(c(d(e(model)))))` calls across entrypoints until limits drift, or inventing a workflow DSL for fixed code-time logic. |
+| **Interactive UI state (TUI, desktop, canvas)** | Coordinate streaming text, live tool cards, approvals, retries, and cancellation. | One app-level `AsyncIterable` event union with stop-and-resume approvals (`packages/cli/src/runner.ts`, `demos/desktop-app`), **or** scoped call handles (`scope.watch(call.id, fn)`) + one `NoticeSink` over a pure `Provider`. | Scattering direct UI mutations across 6–8 uncoordinated lexical closure sidebands. |
 
 ## Harness Shapes: Combinators, Imperative Loops, and Data-Driven DSLs
 
@@ -42,12 +42,12 @@ Because `agent` remains a standard `Provider<AnyMessage, Part>`, the same root c
 
 If you want a multi-concern harness (retries, rollback, metering, caps, approvals, live stdout) to **preserve `Provider<AnyMessage, Part>` closure**—so the exact same composed agent plugs into an agent-agnostic `createThread()`, `traced()`, `fallback()`, or `endpoint-*`—avoid the two traps that make raw decorator stacks unreadable:
 
-1. **Factor cohesive `Provider -> Provider` pipelines with `pipe()`:** Rather than nesting `capped(agentWith(withTurnNotice(withRollback(retryEmpty(retryTransient(meter.counting(model)))))))` inline at every entrypoint, group the model-level resilience layers into one named `Provider -> Provider` combinator (like `resilient()` in `packages/freehand/src/decorators.ts`) and compose left-to-right with `pipe()`. Always place `meter` *outside* `retryEmpty` (passing an `onDiscard` hook to bill discarded tokens) so turn counters never drift across retries.
+1. **Factor cohesive `Provider -> Provider` pipelines with `pipe()`:** Rather than nesting `capped(agentWith(withTurnNotice(withRollback(retryEmpty(retryTransient(meter.counting(model)))))))` inline at every entrypoint, group the model-level resilience layers into one named `Provider -> Provider` combinator (like `resilient()` in `packages/cli/src/decorators.ts`) and compose left-to-right with `pipe()`. Always place `meter` *outside* `retryEmpty` (passing an `onDiscard` hook to bill discarded tokens) so turn counters never drift across retries.
 2. **Treat each `ToolCall` as a handle (`call.id`) to a concurrent process:** Instead of stuffing `withToolLifecycle` and UI-mutating closures into decorators, tools and a single `withApproval` gate publish state transitions into a keyed handle registry by `call.id`. Clients read the canonical `Provider` stream, attach via `scope.watch(call.id, fn)` when `ToolCall` arrives, and let `scope.close()` clean up on completion or abort:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#piped-handles
 
-With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint stays ~10 flat lines with zero options-bag factory and full `Provider` closure. When a sequential harness does not need outer `Provider` closure across its frontends, prefer wrapping `agentWith()` in a one-way `AsyncIterable` stop-and-resume runner (as in `packages/freehand/src/runner.ts`) to avoid maintaining a separate handle registry.
+With handles owning tool lifecycle and a single `NoticeSink` callback handling non-tool notices (`turn_start`, retries, transcript edits), each entrypoint stays ~10 flat lines with zero options-bag factory and full `Provider` closure. When a sequential harness does not need outer `Provider` closure across its frontends, prefer wrapping `agentWith()` in a one-way `AsyncIterable` stop-and-resume runner (as in `packages/cli/src/runner.ts`) to avoid maintaining a separate handle registry.
 
 > [!TIP]
 > **Graduating from flat `call.id` handles to a parented `SpanTree`:** Flat `createHandleRegistry()` handles work cleanly for single-level harnesses (one root agent with direct tools). Once tools spawn nested child `Provider`s with their own tools and interactive approvals (depth ≥ 2), upgrade to an `AsyncLocalStorage`-parented `SpanTree` with leaf-level global budgets and resource locks—see [Nested Agents, Span Trees & Leaf Invariants](/patterns/nested-agents).
@@ -66,7 +66,7 @@ By default, keep control flow in plain TypeScript (shapes 1–3 above) rather th
 
 When a workflow is data, make `Provider<AnyMessage, Part>` the compilation target of the interpreter (as in `demos/flow-studio`, which compiles a visual graph of LLM, tool, `agentLoop`, `fallback`, and `traced` nodes into a single `Provider` served live over `@ai-patterns/endpoint-anthropic`). Because the compiled engine emits only canonical `Part | End` chunks and honors `request.signal`, downstream callers—imperative loops, sub-agent tools, HTTP endpoints, and TUI/ACP hosts—compose with the DSL-backed agent without adopting the DSL runtime.
 
-| Criterion | Piped `Provider` Combinators + Scoped Handles | Plain / Stop-and-Resume Runner (`packages/freehand`, `demos/desktop-app`) | Declarative Graph / Workflow DSL Compiled to `Provider` (`demos/flow-studio`) |
+| Criterion | Piped `Provider` Combinators + Scoped Handles | Plain / Stop-and-Resume Runner (`packages/cli`, `demos/desktop-app`) | Declarative Graph / Workflow DSL Compiled to `Provider` (`demos/flow-studio`) |
 |---|---|---|---|
 | **When to choose** | Default when you want reusable, composable `Provider` closure in TypeScript. | Default when you want all control flow in one linear TypeScript function. | Only when workflows must be authored, stored, or hot-reloaded as data. |
 | **Outer agent is a `Provider`** | Yes — plugs directly into `createThread()`, `traced()`, `fallback()`, `endpoint-*`. | No — returns `Promise` / emits app-specific `HarnessEvent`. | Yes — interpreter compiles the graph/DSL into a canonical `Provider`. |
@@ -103,7 +103,7 @@ Keeping `Provider` streams strictly `Part | End` gives you three clean ways to d
 
 - **Scripts and simple CLIs:** Passing 1–2 callbacks (`onOutput`, `onNotice`) directly at the call site is lightweight and avoids ceremony.
 - **Composable agents preserving outer `Provider` closure:** Keep `agent` a pure `Provider`, publish live tool stdout and approval requests into a scoped handle registry keyed by `call.id` (`scope.watch(call.id, fn)`), and pass one typed `NoticeSink` for non-tool notices.
-- **App-level runners (`packages/freehand/src/runner.ts`, `demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated event union consumed by a single UI loop.
+- **App-level runners (`packages/cli/src/runner.ts`, `demos/desktop-app`):** Translate `Provider` chunks plus tool/approval/retry steps into one application-level discriminated event union consumed by a single UI loop.
 
 ### Agent-Agnostic Thread Runners (`createThread`)
 
@@ -111,11 +111,11 @@ When an application keeps its agent a canonical `Provider<AnyMessage, Part>`—f
 
 <<< ./composition-roots-and-anti-patterns.test.ts#thread-boundary
 
-Notice why this works cleanly with scoped call handles: `createThread` streams canonical `Part | ToolResult | End` without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly (or an app-local `Runner` ViewModel such as `packages/freehand/src/runner.ts` wraps `createThread()` to merge domain sidebands into one `RunnerEvent` union rather than pushing 6–8 sideband closures around each View).
+Notice why this works cleanly with scoped call handles: `createThread` streams canonical `Part | ToolResult | End` without importing bash or approval code, and the UI latches onto `scope.watch(ev.call.id, fn)` directly (or an app-local `Runner` ViewModel such as `packages/cli/src/runner.ts` wraps `createThread()` to merge domain sidebands into one `RunnerEvent` union rather than pushing 6–8 sideband closures around each View).
 
 ### Multi-Session Single-Flight Registry
 
-Multi-session servers and desktop apps—such as an Electron IPC main process (`demos/desktop-app/src/main/features/threads/threads.ts`), an ACP `stdio` server, WebSockets, or a single-server resumable HTTP `/stop` route ([Vercel AI SDK Endpoint](/endpoints/vercel-ui/#single-server-runner-with-explicit-stop))—have a different concurrency shape than a single-session TUI prompt queue or single-session JSONL RPC process (`packages/freehand/src/rpc.ts`). They run independent sessions concurrently in one process, reject overlapping runs on the same session ID, and must abort and await cleanup before closing or deleting a session:
+Multi-session servers and desktop apps—such as an Electron IPC main process (`demos/desktop-app/src/main/features/threads/threads.ts`), an ACP `stdio` server, WebSockets, or a single-server resumable HTTP `/stop` route ([Vercel AI SDK Endpoint](/endpoints/vercel-ui/#single-server-runner-with-explicit-stop))—have a different concurrency shape than a single-session TUI prompt queue or single-session JSONL RPC process (`packages/cli/src/rpc.ts`). They run independent sessions concurrently in one process, reject overlapping runs on the same session ID, and must abort and await cleanup before closing or deleting a session:
 
 <<< ./composition-roots-and-anti-patterns.test.ts#single-flight-registry
 
@@ -146,7 +146,7 @@ When a tool or background job spawns a child agent with a different model, tight
 When multiple entrypoints in the **same application**—such as a headless CLI (`-p`), interactive TUI, and ACP/HTTP server—must enforce the same retries, rollback logic, turn/cost budgets, and approval policy, avoid copy-pasting raw nested stacks. Share the invariants in one of two ways:
 
 - **As named `Provider -> Provider` combinators:** Factor `resilient()`, `capped(meter)` (with shared defaults), and `withPromptGuard(session)` so each entrypoint composes `agentWith()` in ~10 flat lines while keeping `--yolo`, model switching, and transport-specific caps open.
-- **As a shared app-local runner (`packages/freehand/src/runner.ts`, `demos/desktop-app`):** Extract one per-conversation runner function if you don't need outer `Provider` closure across frontends.
+- **As a shared app-local runner (`packages/cli/src/runner.ts`, `demos/desktop-app`):** Extract one per-conversation runner function if you don't need outer `Provider` closure across frontends.
 
 ## Boundary Check Table
 

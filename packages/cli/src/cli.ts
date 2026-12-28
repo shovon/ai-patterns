@@ -1,4 +1,4 @@
-// CLI entry point for `@ai-patterns/freehand`:
+// CLI entry point for `@ai-patterns/cli`:
 // - `--mode rpc` starts the Pi-style JSONL stdio RPC server (`src/rpc.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) drives `createFreehandRunner()` directly
@@ -100,8 +100,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   };
 }
 
-const USAGE = `Usage: freehand [options] [prompt]
-       npx @ai-patterns/freehand [options] [prompt]
+const USAGE = `Usage: aip [options] [prompt]
+       npx @ai-patterns/cli [options] [prompt]
 
 Modes:
       --mode rpc             Run as a bidirectional JSONL RPC server over stdin/stdout
@@ -112,7 +112,7 @@ Options:
   -c, --continue             Resume the most recent session for the current directory
       --resume <path>        Resume a specific transcript.json file
       --auto-approve, --yolo Auto-approve all tool calls without prompting
-      --models-file <path>   Override models.json path (default: ~/.config/freehand/models.json)
+      --models-file <path>   Override models.json path (default: ~/.config/ai-patterns/models.json)
   -h, --help                 Show this help message
 
 Built on @ai-patterns/* — build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/
@@ -124,7 +124,7 @@ export const assertSupportedPlatform = (
 ): boolean => {
   if (platform === "win32") {
     stderr.write(
-      "Error: @ai-patterns/freehand requires a POSIX shell (bash) and is not supported on native Windows.\n" +
+      "Error: @ai-patterns/cli requires a POSIX shell (bash) and is not supported on native Windows.\n" +
         "Run it inside WSL (Windows Subsystem for Linux) instead.\n",
     );
     return false;
@@ -394,7 +394,7 @@ export async function main(
     );
   }
 
-  const initialModel = args.model ?? process.env.FREEHAND_MODEL;
+  const initialModel = args.model ?? process.env.AI_PATTERNS_MODEL;
 
   const sessionFile = args.resumeFile
     ? resolve(args.resumeFile)
