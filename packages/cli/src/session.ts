@@ -2,6 +2,7 @@
 // pre-flight boundary validation, and HTTP 400 rollback helpers.
 // Zero knowledge of bash, approvals, models, or TUI rendering.
 
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -99,8 +100,8 @@ export const restoreNative = (
 
 const writeAtomic = (file: string, messages: readonly AnyMessage[]): void => {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2));
+  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2), "utf8");
   renameSync(tmp, file);
 };
 

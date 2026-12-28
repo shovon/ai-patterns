@@ -27,8 +27,10 @@ import {
   isToolCall,
   type AnyMessage,
   type ToolCall,
+  type ToolResult,
 } from "@ai-patterns/conversation";
 import type { ApprovalReply } from "./approval.ts";
+import type { ShellExecutor } from "./bash.ts";
 import {
   MissingCredentialError,
   type ModelEntry,
@@ -91,6 +93,23 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: "quit", description: "Exit Freehand TUI" },
 ];
 
+export type StartTuiOptions = {
+  readonly maxTurns?: number;
+  readonly maxDollars?: number;
+  readonly exec?: ShellExecutor;
+};
+
+const METER_FOOTER_PART = /^\n?\[harness\] turn \d+ \| /;
+
+const extractToolResultOutput = (result: ToolResult): string => {
+  const parts = result.content.filter(isText);
+  const filtered =
+    parts.length > 0 && METER_FOOTER_PART.test(parts.at(-1)!.text)
+      ? parts.slice(0, -1)
+      : parts;
+  return filtered.map((p) => p.text).join("\n").trim();
+};
+
 export async function startTui(
   cwd: string,
   catalog: ResolvedCatalog,
@@ -101,6 +120,7 @@ export async function startTui(
   initialPrompt?: string,
   startupNotices: readonly string[] = [],
   terminal: Terminal = new ProcessTerminal(),
+  options: StartTuiOptions = {},
 ): Promise<NodeJS.Signals | undefined> {
   const tui = new TuiMainScreen(terminal);
 
@@ -180,6 +200,11 @@ export async function startTui(
       session: freehandSession(file),
       ...(activeEntry !== undefined && { model: activeEntry }),
       autoApprove,
+      ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
+      ...(options.maxDollars !== undefined && {
+        maxDollars: options.maxDollars,
+      }),
+      ...(options.exec !== undefined && { exec: options.exec }),
     });
 
   let runner: Runner = openRunner(activeFile, initialAutoApprove);
@@ -345,6 +370,14 @@ export async function startTui(
     for (const n of bootNotices) {
       historyContainer.addChild(new Text(chalk.yellow(n), 1, 0));
     }
+    const toolResultsById = new Map<string, ToolResult>();
+    for (const msg of messages) {
+      if (msg.from === "tool") {
+        for (const res of msg.content) {
+          toolResultsById.set(res.id, res);
+        }
+      }
+    }
     for (const msg of messages) {
       if (msg.from === "user") {
         const txt = msg.content
@@ -375,9 +408,22 @@ export async function startTui(
           historyContainer.addChild(new Markdown(txt, 1, 0, markdownTheme));
         }
         for (const c of msg.content.filter(isToolCall)) {
+          const result = toolResultsById.get(c.id);
+          if (!result) continue;
           const fmt = formatToolCall(c);
           const card = new BashCard(c.id, fmt.detail, fmt.prefix);
-          card.finish(true, 0);
+          const output = extractToolResultOutput(result);
+          if (
+            result.error &&
+            /^(?:user denied command|blocked by policy)/i.test(output)
+          ) {
+            card.deny(output);
+          } else {
+            if (output && output !== "(no output)") {
+              card.append(output);
+            }
+            card.finish(!result.error);
+          }
           historyContainer.addChild(card);
           lastExpandable = card;
         }

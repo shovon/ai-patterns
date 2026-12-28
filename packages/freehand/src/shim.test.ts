@@ -39,7 +39,9 @@ test("forwarding shim re-exports @ai-patterns/cli API", () => {
   assert.deepEqual(parseCliArgs(["-p", "hello"]), {
     print: true,
     continueLast: false,
+    quiet: false,
     autoApprove: false,
+    version: false,
     help: false,
     prompt: "hello",
   });

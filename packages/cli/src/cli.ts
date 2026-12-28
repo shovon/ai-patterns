@@ -3,10 +3,12 @@
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) drives `createFreehandRunner()` directly
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { resolve } from "node:path";
+import { parseArgs } from "node:util";
 import type { ToolCall } from "@ai-patterns/conversation";
+import { cleanEnv, localExec, type ShellExecutor } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
@@ -40,68 +42,115 @@ export type {
   RpcStateData,
 } from "./rpc.ts";
 
+const readPackageVersion = (): string => {
+  try {
+    const raw = readFileSync(new URL("../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === "string" ? parsed.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+};
+
+export const CLI_VERSION = readPackageVersion();
+
 export type CliArgs = {
   mode?: string;
   print: boolean;
   model?: string;
   continueLast: boolean;
   resumeFile?: string;
+  cwd?: string;
+  maxTurns?: number;
+  maxDollars?: number;
+  quiet: boolean;
   autoApprove: boolean;
   modelsFile?: string;
+  version: boolean;
   help: boolean;
   prompt: string;
 };
 
-export function parseCliArgs(argv: readonly string[]): CliArgs {
-  let mode: string | undefined;
-  let print = false;
-  let model: string | undefined;
-  let continueLast = false;
-  let resumeFile: string | undefined;
-  let autoApprove = false;
-  let modelsFile: string | undefined;
-  let help = false;
-  const rest: string[] = [];
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--mode" && i + 1 < argv.length) {
-      mode = argv[++i];
-    } else if (arg.startsWith("--mode=")) {
-      mode = arg.slice("--mode=".length);
-    } else if (arg === "-p" || arg === "--print") {
-      print = true;
-    } else if ((arg === "-m" || arg === "--model") && i + 1 < argv.length) {
-      model = argv[++i];
-    } else if (arg === "-c" || arg === "--continue") {
-      continueLast = true;
-    } else if (arg === "--resume" && i + 1 < argv.length) {
-      resumeFile = argv[++i];
-    } else if (arg === "--auto-approve" || arg === "--yolo") {
-      autoApprove = true;
-    } else if (arg === "--models-file" && i + 1 < argv.length) {
-      modelsFile = argv[++i];
-    } else if (arg === "-h" || arg === "--help") {
-      help = true;
-    } else {
-      rest.push(arg);
-    }
+const parsePositiveIntFlag = (name: string, raw: string): number => {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(
+      `Invalid ${name} value "${raw}": expected a positive integer.`,
+    );
   }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new Error(
+      `Invalid ${name} value "${raw}": expected a positive integer.`,
+    );
+  }
+  return n;
+};
+
+const parsePositiveNumberFlag = (name: string, raw: string): number => {
+  const trimmed = raw.trim();
+  const n = Number(trimmed);
+  if (trimmed.length === 0 || !Number.isFinite(n) || n <= 0) {
+    throw new Error(
+      `Invalid ${name} value "${raw}": expected a positive number.`,
+    );
+  }
+  return n;
+};
+
+export function parseCliArgs(argv: readonly string[]): CliArgs {
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    strict: true,
+    allowPositionals: true,
+    options: {
+      mode: { type: "string" },
+      print: { type: "boolean", short: "p", default: false },
+      model: { type: "string", short: "m" },
+      continue: { type: "boolean", short: "c", default: false },
+      resume: { type: "string" },
+      cwd: { type: "string", short: "C" },
+      "max-turns": { type: "string" },
+      "max-dollars": { type: "string" },
+      quiet: { type: "boolean", short: "q", default: false },
+      "auto-approve": { type: "boolean", default: false },
+      yolo: { type: "boolean", default: false },
+      "models-file": { type: "string" },
+      version: { type: "boolean", short: "V", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  const maxTurns =
+    values["max-turns"] !== undefined
+      ? parsePositiveIntFlag("--max-turns", values["max-turns"])
+      : undefined;
+  const maxDollars =
+    values["max-dollars"] !== undefined
+      ? parsePositiveNumberFlag("--max-dollars", values["max-dollars"])
+      : undefined;
+
   return {
-    ...(mode !== undefined && { mode }),
-    print,
-    ...(model !== undefined && { model }),
-    continueLast,
-    ...(resumeFile !== undefined && { resumeFile }),
-    autoApprove,
-    ...(modelsFile !== undefined && { modelsFile }),
-    help,
-    prompt: rest.join(" ").trim(),
+    ...(values.mode !== undefined && { mode: values.mode }),
+    print: values.print,
+    ...(values.model !== undefined && { model: values.model }),
+    continueLast: values.continue,
+    ...(values.resume !== undefined && { resumeFile: values.resume }),
+    ...(values.cwd !== undefined && { cwd: values.cwd }),
+    ...(maxTurns !== undefined && { maxTurns }),
+    ...(maxDollars !== undefined && { maxDollars }),
+    quiet: values.quiet,
+    autoApprove: values["auto-approve"] || values.yolo,
+    ...(values["models-file"] !== undefined && {
+      modelsFile: values["models-file"],
+    }),
+    version: values.version,
+    help: values.help,
+    prompt: positionals.join(" ").trim(),
   };
 }
 
-const USAGE = `Usage: aip [options] [prompt]
-       npx @ai-patterns/cli [options] [prompt]
+const USAGE = `Usage: aip [options] [--] [prompt]
+       npx @ai-patterns/cli [options] [--] [prompt]
 
 Modes:
       --mode rpc             Run as a bidirectional JSONL RPC server over stdin/stdout
@@ -109,10 +158,15 @@ Modes:
 
 Options:
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
-  -c, --continue             Resume the most recent session for the current directory
+  -C, --cwd <dir>            Working directory for commands, .env, and session scoping
+  -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
+      --max-turns <n>        Maximum model turns per prompt (default: 40)
+      --max-dollars <usd>    Maximum cumulative session spend in USD (default: 20)
+  -q, --quiet                Suppress non-error status/tool output on stderr in -p mode
       --auto-approve, --yolo Auto-approve all tool calls without prompting
       --models-file <path>   Override models.json path (default: ~/.config/ai-patterns/models.json)
+  -V, --version              Show CLI version
   -h, --help                 Show this help message
 
 Built on @ai-patterns/* — build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/
@@ -159,6 +213,15 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
   return num !== undefined ? 128 + num : 1;
 };
 
+export type RunPrintOptions = {
+  readonly maxTurns?: number;
+  readonly maxDollars?: number;
+  readonly quiet?: boolean;
+  readonly exec?: ShellExecutor;
+  readonly stdout?: Pick<NodeJS.WriteStream, "write">;
+  readonly stderr?: Pick<NodeJS.WriteStream, "write">;
+};
+
 export async function runPrint(
   cwd: string,
   catalog: ResolvedCatalog,
@@ -166,12 +229,20 @@ export async function runPrint(
   fullPrompt: string,
   initialModel?: string,
   autoApprove = false,
+  options: RunPrintOptions = {},
 ): Promise<number> {
+  const quiet = options.quiet ?? false;
+  const stdout = options.stdout ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const log = (text: string) => {
+    if (!quiet) stderr.write(text);
+  };
+
   let entry;
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
-    process.stderr.write(
+    stderr.write(
       `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
     );
     return 1;
@@ -182,6 +253,9 @@ export async function runPrint(
     session,
     model: entry,
     autoApprove,
+    ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
+    ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
+    ...(options.exec !== undefined && { exec: options.exec }),
   });
 
   const ac = new AbortController();
@@ -189,7 +263,7 @@ export async function runPrint(
   const onSignal = (sig: NodeJS.Signals) => {
     if (exitSignal) return;
     exitSignal = sig;
-    process.stderr.write(
+    log(
       sig === "SIGINT"
         ? "\n[harness] interrupting…\n"
         : `\n[harness] received ${sig}, shutting down…\n`,
@@ -203,7 +277,7 @@ export async function runPrint(
   process.on("SIGTERM", onSigterm);
   process.on("SIGHUP", onSighup);
 
-  process.stderr.write(`[harness] model: ${entry.id}\n`);
+  log(`[harness] model: ${entry.id}\n`);
   let inReasoning = false;
   let wroteText = false;
 
@@ -220,27 +294,27 @@ export async function runPrint(
       for await (const ev of stream) {
         switch (ev.type) {
           case "turn_start":
-            process.stderr.write(`\n[turn ${ev.turn} · waiting…]\n`);
+            log(`\n[turn ${ev.turn} · waiting…]\n`);
             break;
           case "notice":
             switch (ev.notice.type) {
               case "retry_transient":
-                process.stderr.write(
+                log(
                   `[harness] transient error, retrying (${ev.notice.attempt}/${ev.notice.max})…\n`,
                 );
                 break;
               case "retry_empty":
-                process.stderr.write(
+                log(
                   `[harness] empty reply, retrying (${ev.notice.attempt}/${ev.notice.max})…\n`,
                 );
                 break;
               case "transcript_edited":
-                process.stderr.write(
+                log(
                   `[harness] transcript edited (${ev.notice.before} → ${ev.notice.after} msgs)\n`,
                 );
                 break;
               case "transcript_reverted":
-                process.stderr.write(
+                log(
                   `[harness] transcript edit reverted: ${ev.notice.error instanceof Error ? ev.notice.error.message : String(ev.notice.error)}\n`,
                 );
                 break;
@@ -249,32 +323,42 @@ export async function runPrint(
           case "reasoning_delta":
             if (!inReasoning) {
               inReasoning = true;
-              process.stderr.write("[thinking] ");
+              log("[thinking] ");
             }
-            process.stderr.write(ev.text);
+            log(ev.text);
             break;
           case "text_delta":
             if (inReasoning) {
               inReasoning = false;
-              process.stderr.write("\n");
+              log("\n");
             }
             wroteText = true;
-            process.stdout.write(ev.text);
+            stdout.write(ev.text);
             break;
           case "tool_start":
-            process.stderr.write(`\n${formatToolCall(ev.call).label}\n`);
+            log(`\n${formatToolCall(ev.call).label}\n`);
             break;
           case "tool_output":
-            process.stderr.write(ev.text);
+            log(ev.text);
             break;
           case "tool_done":
             if (ev.denied) {
-              process.stderr.write(
+              stderr.write(
                 `\n${formatToolCall(ev.call).label}\n[${ev.call.name} denied] ${ev.output}\n`,
               );
+            } else if (!ev.ok) {
+              if (quiet) {
+                stderr.write(
+                  `${formatToolCall(ev.call).label}\n${ev.output ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                );
+              } else {
+                stderr.write(
+                  `[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                );
+              }
             } else {
-              process.stderr.write(
-                `[${ev.call.name} ${ev.ok ? "ok" : "error"} · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+              log(
+                `[${ev.call.name} ok · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
             break;
@@ -284,13 +368,13 @@ export async function runPrint(
           case "turn_end":
             if (inReasoning) {
               inReasoning = false;
-              process.stderr.write("\n");
+              log("\n");
             }
             if (wroteText) {
-              process.stdout.write("\n");
+              stdout.write("\n");
               wroteText = false;
             }
-            process.stderr.write(`${defaultLine(runner.snapshot().stats)}\n`);
+            log(`${defaultLine(runner.snapshot().stats)}\n`);
             break;
           case "tool_call":
             break;
@@ -320,17 +404,17 @@ export async function runPrint(
       await drainStream(runner.run(fullPrompt, ac.signal));
     }
     if (ac.signal.aborted) {
-      process.stderr.write("[harness] aborted.\n");
+      log("[harness] aborted.\n");
       return exitSignal ? signalExitCode(exitSignal) : 130;
     }
-    process.stderr.write(`[harness] transcript: ${sessionFile}\n`);
+    log(`[harness] transcript: ${sessionFile}\n`);
     return 0;
   } catch (err) {
     if (ac.signal.aborted) {
-      process.stderr.write("[harness] aborted.\n");
+      log("[harness] aborted.\n");
       return exitSignal ? signalExitCode(exitSignal) : 130;
     }
-    process.stderr.write(
+    stderr.write(
       `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
     );
     return 1;
@@ -344,10 +428,22 @@ export async function runPrint(
 export async function main(
   argv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
-  loadDotEnvIfPresent();
-  const args = parseCliArgs(argv);
+  let args: CliArgs;
+  try {
+    args = parseCliArgs(argv);
+  } catch (err) {
+    process.stderr.write(
+      `Error: ${err instanceof Error ? err.message : String(err)}\n\n` + USAGE,
+    );
+    process.exit(1);
+  }
+
   if (args.help) {
     process.stdout.write(USAGE);
+    process.exit(0);
+  }
+  if (args.version) {
+    process.stdout.write(`${CLI_VERSION}\n`);
     process.exit(0);
   }
 
@@ -365,9 +461,42 @@ export async function main(
     );
     process.exit(1);
   }
+  if (args.continueLast && args.resumeFile !== undefined) {
+    process.stderr.write(
+      "Error: --continue (-c) and --resume cannot be combined.\n\n" + USAGE,
+    );
+    process.exit(1);
+  }
 
-  const cwd = process.cwd();
-  const xdgPaths = resolveXdgPaths();
+  const cwd = args.cwd ? resolve(args.cwd) : process.cwd();
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+    process.stderr.write(
+      `Error: --cwd path is not an existing directory: ${cwd}\n`,
+    );
+    process.exit(1);
+  }
+
+  let resolvedResumeFile: string | undefined;
+  if (args.resumeFile !== undefined) {
+    resolvedResumeFile = resolve(args.resumeFile);
+    if (
+      !existsSync(resolvedResumeFile) ||
+      !statSync(resolvedResumeFile).isFile()
+    ) {
+      process.stderr.write(
+        `Error: session file not found: ${resolvedResumeFile}\n`,
+      );
+      process.exit(1);
+    }
+  }
+
+  // Snapshot the host environment BEFORE loading workspace `.env` so project
+  // `.env` files can supply provider credentials without poisoning XDG paths
+  // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  const shellExec = localExec(cwd, cleanEnv(undefined, undefined, baseEnv));
+  loadDotEnvIfPresent(cwd);
+  const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
     ? resolve(args.modelsFile)
     : xdgPaths.modelsFile;
@@ -396,8 +525,8 @@ export async function main(
 
   const initialModel = args.model ?? process.env.AI_PATTERNS_MODEL;
 
-  const sessionFile = args.resumeFile
-    ? resolve(args.resumeFile)
+  const sessionFile = resolvedResumeFile
+    ? resolvedResumeFile
     : args.continueLast
       ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
       : newSessionFile(cwd, xdgPaths);
@@ -413,6 +542,9 @@ export async function main(
       sessionFile,
       ...(initialModel !== undefined && { initialModel }),
       autoApprove: args.autoApprove,
+      ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
+      ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+      exec: shellExec,
     });
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -433,6 +565,12 @@ export async function main(
       args.autoApprove,
       fullPrompt || undefined,
       notices,
+      undefined,
+      {
+        ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
+        ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+        exec: shellExec,
+      },
     );
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -443,8 +581,10 @@ export async function main(
     );
     process.exit(1);
   }
-  for (const w of configWarnings) {
-    process.stderr.write(`[catalog] warning: ${w}\n`);
+  if (!args.quiet) {
+    for (const w of configWarnings) {
+      process.stderr.write(`[catalog] warning: ${w}\n`);
+    }
   }
 
   process.exit(
@@ -455,6 +595,12 @@ export async function main(
       fullPrompt,
       initialModel,
       args.autoApprove,
+      {
+        quiet: args.quiet,
+        ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
+        ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+        exec: shellExec,
+      },
     ),
   );
 }

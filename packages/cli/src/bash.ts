@@ -19,14 +19,92 @@ export const clipOutput = (
   return `${out.slice(0, half)}\n... [truncated ${out.length - half * 2} chars] ...\n${out.slice(-half)}`;
 };
 
+const SAFE_ENV_KEYS = [
+  // Locale, terminal & display
+  "LANG",
+  "LANGUAGE",
+  "TERM",
+  "COLORTERM",
+  "NO_COLOR",
+  "FORCE_COLOR",
+  "CLICOLOR",
+  "CLICOLOR_FORCE",
+  "TZ",
+  // User & shell identity
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "EDITOR",
+  "VISUAL",
+  "PAGER",
+  // SSH agent, proxies & CA bundles
+  "SSH_AUTH_SOCK",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "all_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  // Non-secret language toolchain & runtime paths
+  "VIRTUAL_ENV",
+  "CONDA_PREFIX",
+  "CONDA_DEFAULT_ENV",
+  "PYTHONPATH",
+  "GOPATH",
+  "GOMODCACHE",
+  "GOCACHE",
+  "GOROOT",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "NVM_DIR",
+  "FNM_DIR",
+  "VOLTA_HOME",
+  "PNPM_HOME",
+  "BUN_INSTALL",
+  "DENO_DIR",
+  "JAVA_HOME",
+  "HOMEBREW_PREFIX",
+  "HOMEBREW_CELLAR",
+  "HOMEBREW_REPOSITORY",
+  "MISE_DATA_DIR",
+  "ASDF_DIR",
+  "ASDF_DATA_DIR",
+  // Non-config XDG runtime/cache/data paths (XDG_CONFIG_HOME is intentionally
+  // omitted so workspace-influenced config roots cannot inject git hooks).
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
+] as const;
+
+const SAFE_ENV_KEY_SET: ReadonlySet<string> = new Set(SAFE_ENV_KEYS);
+
+const isSafeEnvKey = (key: string): boolean =>
+  SAFE_ENV_KEY_SET.has(key) || key.startsWith("LC_");
+
 export const cleanEnv = (
   home: string = homedir(),
   tmp: string = tmpdir(),
-): NodeJS.ProcessEnv => ({
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: home,
-  TMPDIR: tmp,
-});
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined && isSafeEnvKey(key)) {
+      env[key] = value;
+    }
+  }
+  env.PATH = sourceEnv.PATH ?? "/usr/bin:/bin";
+  env.HOME = home;
+  env.TMPDIR = tmp;
+  return env;
+};
 
 const killProcessGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
   if (!pid) return;

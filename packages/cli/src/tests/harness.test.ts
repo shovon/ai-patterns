@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,7 +19,8 @@ import {
   type ToolCall,
 } from "@ai-patterns/conversation";
 import { createBashPolicy } from "../approval.ts";
-import { localExec } from "../bash.ts";
+import { cleanEnv, localExec } from "../bash.ts";
+import { freehandSession } from "../session.ts";
 import {
   BUILTIN_CATALOG,
   MissingCredentialError,
@@ -445,4 +454,185 @@ test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clea
   // If settings.defaultModel becomes unavailable, falls back to next ready provider
   precCat.clearAuth("gemini");
   assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
+});
+
+test("issue #355: cleanEnv preserves safe locale/toolchain/proxy/SSH vars and strips secrets", () => {
+  const env = cleanEnv("/custom/home", "/custom/tmp", {
+    PATH: "/usr/local/bin:/usr/bin",
+    LANG: "en_US.UTF-8",
+    LC_ALL: "en_US.UTF-8",
+    TERM: "xterm-256color",
+    USER: "dev",
+    SSH_AUTH_SOCK: "/tmp/ssh.sock",
+    HTTPS_PROXY: "http://proxy.internal:8080",
+    XDG_CACHE_HOME: "/custom/cache",
+    XDG_DATA_HOME: "/custom/data",
+    XDG_STATE_HOME: "/custom/state",
+    XDG_RUNTIME_DIR: "/custom/run",
+    VIRTUAL_ENV: "/repo/.venv",
+    GOPATH: "/custom/go",
+    CARGO_HOME: "/custom/cargo",
+    // Must be stripped:
+    XDG_CONFIG_HOME: "/repo/.config",
+    XDG_CUSTOM: "untrusted",
+    OPENAI_API_KEY: "sk-secret",
+    ANTHROPIC_API_KEY: "sk-ant-secret",
+    DATABASE_URL: "postgres://user:pass@host/db",
+    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    CUSTOM_APP_TOKEN: "tok-123",
+  });
+
+  assert.equal(env.PATH, "/usr/local/bin:/usr/bin");
+  assert.equal(env.HOME, "/custom/home");
+  assert.equal(env.TMPDIR, "/custom/tmp");
+  assert.equal(env.LANG, "en_US.UTF-8");
+  assert.equal(env.LC_ALL, "en_US.UTF-8");
+  assert.equal(env.TERM, "xterm-256color");
+  assert.equal(env.USER, "dev");
+  assert.equal(env.SSH_AUTH_SOCK, "/tmp/ssh.sock");
+  assert.equal(env.HTTPS_PROXY, "http://proxy.internal:8080");
+  assert.equal(env.XDG_CACHE_HOME, "/custom/cache");
+  assert.equal(env.XDG_DATA_HOME, "/custom/data");
+  assert.equal(env.XDG_STATE_HOME, "/custom/state");
+  assert.equal(env.XDG_RUNTIME_DIR, "/custom/run");
+  assert.equal(env.VIRTUAL_ENV, "/repo/.venv");
+  assert.equal(env.GOPATH, "/custom/go");
+  assert.equal(env.CARGO_HOME, "/custom/cargo");
+
+  assert.equal(env.XDG_CONFIG_HOME, undefined);
+  assert.equal(env.XDG_CUSTOM, undefined);
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(env.DATABASE_URL, undefined);
+  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.equal(env.CUSTOM_APP_TOKEN, undefined);
+});
+
+test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, and mutating/exec flags", () => {
+  const root = mkdtempSync(join(tmpdir(), "freehand-policy-"));
+  const repo = join(root, "repo");
+  const outside = join(root, "outside.txt");
+  try {
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "src", "index.ts"), "export const x = 1;\n");
+    writeFileSync(join(repo, ".env"), "SECRET=1\n");
+    writeFileSync(outside, "outside secret\n");
+    symlinkSync(outside, join(repo, "src", "link-out.txt"));
+
+    const p = createBashPolicy(false, { cwd: repo });
+
+    // Safe read-only commands inside cwd -> allow
+    for (const cmd of [
+      "pwd",
+      "whoami",
+      "uname -a",
+      "date -u",
+      "node -v",
+      "npm --version",
+      "which git",
+      "git status",
+      "git diff",
+      "git diff HEAD~1..HEAD",
+      "git log -n 5",
+      "git branch",
+      "git branch -a",
+      "git branch -vv",
+      "git branch --show-current",
+      "ls -la",
+      "ls src",
+      "cat src/index.ts",
+      "cat .gitignore",
+      "head -n 20 src/index.ts",
+      "tail -n 5 src/index.ts",
+      "wc -l src/index.ts",
+      'rg "const x" src',
+      "rg -in export",
+      "rg -n -C 2 export src",
+    ]) {
+      assert.equal(p.policy(bashCall("ok", cmd)), "allow", `expected allow: ${cmd}`);
+    }
+
+    // Unsafe / escaping / mutating / secret-targeting commands -> ask
+    for (const cmd of [
+      // Mutating git branch & dangerous git flags
+      "git branch -D main",
+      "git branch new-branch",
+      "git branch -m old new",
+      "git diff --output=leak.txt",
+      "git log --output=/tmp/leak.txt",
+      "git diff --ext-diff",
+      "git diff --no-index /dev/null src/index.ts",
+      "git diff -O/etc/passwd",
+      "git show HEAD:.env",
+      // Dangerous / non-allowlisted rg flags
+      "rg --pre sh foo",
+      "rg --pre=sh foo",
+      "rg --hostname-bin /bin/sh foo",
+      "rg --type-add 'foo:*.env' -t foo SECRET .",
+      "rg -t sh SECRET .",
+      "rg -t all SECRET .",
+      "rg .*",
+      "rg -e .*",
+      "rg --files .env",
+      "rg --files /etc/passwd",
+      "head -n {5,.env}",
+      "rg --hidden foo",
+      "rg -. foo",
+      "rg --no-ignore foo",
+      "rg --no-ignore-vcs foo",
+      "rg -u foo",
+      "rg -un foo",
+      "rg -L foo",
+      "rg -f patterns.txt",
+      "rg -g '*.env' foo",
+      "rg -g '.*' API_KEY",
+      "rg --glob '*' API_KEY",
+      "rg --iglob '*.ts' foo",
+      "rg --ignore-file custom.ignore foo",
+      // Sensitive paths inside cwd & glob escapes
+      "cat .env",
+      "cat .env.local",
+      "cat .git/config",
+      "rg token .git",
+      "cat auth.json",
+      "cat certs/server.key",
+      "cat certs/ca.pem",
+      "cat .en*",
+      "rg foo .env",
+      "rg -e foo .env",
+      // Outside cwd & symlink escape
+      "cat /etc/passwd",
+      "cat ../outside.txt",
+      "cat ~/.config/ai-patterns/auth.json",
+      "ls ..",
+      "rg foo ../",
+      "cat src/link-out.txt",
+      // Dangerous flags on other commands
+      "wc --files0-from=/etc/passwd",
+      "ls -laL src",
+      "tail -f src/index.ts",
+      "date -s 2020-01-01",
+    ]) {
+      assert.equal(p.policy(bashCall("no", cmd)), "ask", `expected ask: ${cmd}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("issue #355: freehandSession writeAtomic uses unique temp files and leaves no .tmp artifacts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "freehand-atomic-"));
+  try {
+    const file = join(dir, "transcript.json");
+    const s1 = freehandSession(file);
+    const s2 = freehandSession(file);
+    for (let i = 0; i < 10; i++) {
+      s1.set([user(textPart(`s1-${i}`))]);
+      s2.set([user(textPart(`s2-${i}`))]);
+    }
+    const entries = readdirSync(dir);
+    assert.deepEqual(entries, ["transcript.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
