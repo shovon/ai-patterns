@@ -73,7 +73,7 @@ Key methods on `ResolvedCatalog`:
 - **`BUILTIN_CATALOG`** — Built-in Anthropic, OpenAI, and Gemini (OpenAI-compatible) defaults with pricing metadata and effort variants (`low`, `medium`, `high`).
 - **`parseCatalog(raw)`** — Validates an untrusted `models.json` object against the catalog schema.
 - **`mergeCatalogConfigs(base, overlay)`** — Merges an overlay onto `base` at the provider level: new provider IDs (such as Ollama, OpenRouter, or LiteLLM) are added, matching provider IDs are replaced wholesale by the overlay's provider definition, and `overlay.default` overrides `base.default` when present.
-- **`resolveEnv(value, env?)`** — Recursively resolves `"$ENV_VAR"` placeholders in `client` config objects.
+- **`resolveEnv(value, env)`** — Recursively resolves `"$ENV_VAR"` placeholders in `client` config objects against `env`.
 
 ## Usage Costing (`addUsage` & `createMeter`)
 

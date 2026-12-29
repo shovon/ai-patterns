@@ -157,6 +157,6 @@ When persisting transcripts to disk or exposing them for external/model compacti
 `@ai-patterns/conversation` exports two paired helpers for that boundary:
 
 - **`stripForStorage(messages)`** — Returns a clean, storage-safe projection of `messages` with `reasoning` parts, `native` parts, and `tool_call.details` removed from `"model"` messages (dropping any model turn left empty).
-- **`restoreNative(edited, live)`** — Re-attaches provider-opaque `native` blocks and `tool_call.details` from `live` onto matching `"model"` turns after the last `"user"` message in `edited` (matched by `tool_call.id` sequence). Unedited post-last-user turns are restored verbatim.
+- **`restoreNative(edited, live)`** — Re-attaches provider-opaque `native` blocks and `tool_call.details` from `live` onto matching `"model"` turns after the last `"user"` message in `edited` (matched by non-empty `tool_call.id` sequence). Matched post-last-user tool-calling turns whose stripped content is unchanged are restored verbatim (turns without `tool_call` parts are left unchanged).
 
 Pair `stripForStorage()` + `restoreNative()` with `parseMessages()` and [`withRollback()`](/packages/resilience#history-rewrite-rollback-withrollback-isrevertable) whenever a session supports disk editing or compaction rewrites.
