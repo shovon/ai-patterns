@@ -745,6 +745,55 @@ void ([] as AnyMessage[]);
   - `cancel(reason?)` is idempotent: aborts and awaits full teardown + rollback when running, rolls back turn-1 pauses cleanly to `beforePrompt` (or attaches `toolFailure` for multi-turn / post-restart pauses), and is a no-op when idle.
   - Because `Thread` is a plain 4-method interface, applications using Level 2 revision-DAG `Session`s (such as SQLite branching stores) can implement `Thread` directly with custom rollback semantics while keeping Views unchanged.
 
+### `capped(checkBudget)`
+
+Decorates an agent `Provider` to enforce turn or spend budgets between turns without hiding the `Provider` boundary:
+
+```ts
+export const capped: (
+  checkBudget: (turn: number) => void,
+) => <R, Out extends Part>(agent: Takes<R, Out>) => Takes<R, Out>;
+```
+
+- **Final-answer grace:** `checkBudget(turn)` (where `turn` is the 1-indexed count of completed turns in the current invocation) runs only when the loop is about to continue—meaning the completed turn emitted at least one `tool_call` or ended with `reason === "pause"`. A final answer on turn `N` with no tool calls succeeds cleanly.
+- **Throws before tool execution:** Pair `capped()` with a meter from [`@ai-patterns/catalog`](/packages/catalog) to enforce both `maxTurns` and `maxDollars`:
+
+```ts
+import {
+  isEnd,
+  type AnyMessage,
+  type Part,
+  type Provider,
+} from "@ai-patterns/conversation";
+import { agentLoop, capped } from "@ai-patterns/agent-loop";
+import { createMeter } from "@ai-patterns/catalog";
+
+const meter = createMeter(entry.price);
+const metered: Provider<AnyMessage, Part> = async function* (req) {
+  for await (const chunk of entry.model(req)) {
+    if (isEnd(chunk)) meter.record(chunk.usage);
+    yield chunk;
+  }
+};
+
+const guarded = capped((turn) => {
+  if (turn >= 40) throw new Error("maxTurns (40) reached");
+  if (meter.stats().dollars >= 5) throw new Error("maxDollars ($5) reached");
+})(agentLoop(metered, tools));
+```
+
+### `withPromptGuard(session)`
+
+Decorates a session-backed agent `Provider` (`agentWith` / `loopWith`) so errors or mid-turn aborts never leave `session` corrupted:
+
+```ts
+export const withPromptGuard: (
+  session: Session,
+) => <R, Out extends Part>(agent: Takes<R, Out>) => Takes<R, Out>;
+```
+
+Snapshots `session.messages()` on entry. If the wrapped stream throws before producing any `text` or `End` chunk—or throws while leaving an orphaned `tool_call` (`pendingToolCalls(current).length > 0`) or a trailing unanswered `"user"` message—`withPromptGuard()` rolls `session` back cleanly to the pre-prompt snapshot via `session.set(beforePrompt)` before rethrowing.
+
 ## Request Forwarding, System Prompts & Tool Merging
 
 `agentLoop()` accepts the same request shape as its underlying `model`:

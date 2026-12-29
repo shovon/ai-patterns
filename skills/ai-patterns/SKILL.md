@@ -1,6 +1,6 @@
 ---
 name: ai-patterns
-description: Build TypeScript AI agents, tool loops, multi-agent systems, provider adapters, and HTTP endpoints with @ai-patterns/* packages. Use whenever writing or modifying code that imports @ai-patterns/conversation, @ai-patterns/agent-loop, @ai-patterns/provider-*, @ai-patterns/endpoint-*, @ai-patterns/fallback, @ai-patterns/observer, or @ai-patterns/spans.
+description: Build TypeScript AI agents, tool loops, multi-agent systems, provider adapters, and HTTP endpoints with @ai-patterns/* packages. Use whenever writing or modifying code that imports @ai-patterns/conversation, @ai-patterns/agent-loop, @ai-patterns/resilience, @ai-patterns/catalog, @ai-patterns/provider-*, @ai-patterns/endpoint-*, @ai-patterns/fallback, @ai-patterns/observer, or @ai-patterns/spans.
 ---
 
 # Using `@ai-patterns/*`
@@ -18,8 +18,10 @@ You are writing TypeScript application or agent code that uses `@ai-patterns/*` 
 
 | Package | Purpose | Key Exports |
 |---|---|---|
-| `@ai-patterns/conversation` | Core types, stream folding, schema validation, history parsing | `Provider`, `textPart`, `user`, `file`, `append`, `collect`, `text`, `pendingToolCalls`, `toolResult`, `toolFailure`, `stripped`, `parseMessages`, `parse`, `isSchemaError`, `partial` |
-| `@ai-patterns/agent-loop` | Stateless and session-backed tool loops + typed tool builders | `tool`, `resultTool`, `answerWith`, `firstAnswer`, `loop`, `agentLoop`, `loopWith`, `agentWith`, `attachTurn`, `parallel`, `sequential`, `Session`, `Execute` |
+| `@ai-patterns/conversation` | Core types, stream folding, schema validation, history parsing & storage helpers | `Provider`, `textPart`, `user`, `file`, `append`, `collect`, `text`, `pendingToolCalls`, `toolResult`, `toolFailure`, `stripped`, `stripForStorage`, `restoreNative`, `parseMessages`, `parse`, `isSchemaError`, `partial` |
+| `@ai-patterns/agent-loop` | Stateless and session-backed tool loops, thread wrapper, and loop guards | `tool`, `resultTool`, `answerWith`, `firstAnswer`, `loop`, `agentLoop`, `loopWith`, `agentWith`, `attachTurn`, `memorySession`, `createThread`, `capped`, `withPromptGuard`, `parallel`, `sequential`, `Session`, `Execute` |
+| `@ai-patterns/resilience` | Pure `Provider -> Provider` error-recovery combinators | `pipe`, `retryTransient`, `isTransientError`, `retryEmpty`, `withRollback`, `isRevertable`, `RollbackHandle` |
+| `@ai-patterns/catalog` | Multi-provider model registry, `models.json` overlay, and usage costing | `buildCatalog`, `BUILTIN_CATALOG`, `parseCatalog`, `mergeCatalogConfigs`, `resolveEnv`, `MissingCredentialError`, `addUsage`, `createMeter` (`loadCatalogConfig`, `defaultProtocols` from `@ai-patterns/catalog/defaults`) |
 | `@ai-patterns/fallback` | Failover across providers on thrown errors | `fallback` |
 | `@ai-patterns/observer` | Non-invasive provider tracing | `traced`, `Seen` |
 | `@ai-patterns/spans` | Nested Rose Tree execution spans & bi-directional `AskChannel` | `createSpans`, `foldSpan`, `toRoseTree`, `createAskChannel`, `askSchema` (`nodeAmbient` from `@ai-patterns/spans/node`) |
@@ -155,6 +157,9 @@ const sendEmail = tool(
 - **Need persistent history, rollback, steering, or sequential tool execution?** → `agentWith(model, tools, session, sequential)` with `attachTurn()`.
 - **Tool needs conditional approval pause (`null`), outbound provider `settings`, or rich error `FilePart`s?** → `resultTool(spec, answer)` instead of `tool(spec, run)`.
 - **Need custom loop rules (max turns, custom retry, single `HarnessEvent` stream)?** → Copy `loop.ts` or write a plain `for` / `for await` loop over `model`, `answerWith(tools)`, `append()`, and `pendingToolCalls()`.
+- **Need transient retry, empty-reply retry, or HTTP 400 history-rewrite rollback?** → `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`).
+- **Need multi-provider model resolution, `models.json` overlays, or usage costing?** → `@ai-patterns/catalog` (`buildCatalog`, `createMeter`, and `loadCatalogConfig` / `await defaultProtocols()` from `@ai-patterns/catalog/defaults`).
+- **Need turn/budget caps or session rollback on mid-prompt aborts?** → `capped()` and `withPromptGuard()` from `@ai-patterns/agent-loop`.
 - **Need to swap vendors mid-conversation or build a fallback chain?** → Bind each provider's `settings` via closure and pass history through the target provider's `cleaned(messages)`.
 - **Need nested sub-agents (depth ≥ 2) with interactive approvals?** → `@ai-patterns/spans` (`createSpans` + `createAskChannel`).
 - **Need to test without API keys?** → Write a pure `standIn()` `Provider` (see `references/testing-and-schemas.md`).

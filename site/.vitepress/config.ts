@@ -31,6 +31,8 @@ export const sidebar: DefaultTheme.SidebarItem[] = [
     collapsed: false,
     items: [
       { text: "@ai-patterns/agent-loop", link: "/packages/agent-loop" },
+      { text: "@ai-patterns/resilience", link: "/packages/resilience" },
+      { text: "@ai-patterns/catalog", link: "/packages/catalog" },
       { text: "@ai-patterns/observer", link: "/packages/observer" },
       { text: "@ai-patterns/spans", link: "/packages/spans" },
       { text: "@ai-patterns/fallback", link: "/packages/fallback" },

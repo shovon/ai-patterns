@@ -4,6 +4,9 @@ An agent harness needs a `Provider`, not a provider registry. Keeping harnesses 
 
 This pattern defines a thin catalog boundary (`ModelEntry`) that resolves any model source—either a TypeScript module (`models.ts`) or a declarative JSON configuration—into a ready-to-call `Provider<AnyMessage, Part>` paired with optional UI metadata.
 
+> [!TIP]
+> **Ready-to-use package:** [`@ai-patterns/catalog`](/packages/catalog) ships this pattern directly (`buildCatalog`, `BUILTIN_CATALOG`, `parseCatalog`, `mergeCatalogConfigs`, `resolveEnv`, `MissingCredentialError`, `addUsage`, `createMeter`), with disk `models.json` loading (`loadCatalogConfig`) and lazy optional-peer SDK bindings (`await defaultProtocols()`) on `@ai-patterns/catalog/defaults`. Read on to understand the boundary or build a custom code-first catalog.
+
 ## Harness Boundary (`ModelEntry` & `ProtocolFactory`)
 
 A harness receives a `Model` whose vendor `settings` and history cleaner (`cleaned()`) are already bound, plus optional `meta` for UI displays or compaction thresholds:

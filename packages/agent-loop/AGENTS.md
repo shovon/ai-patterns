@@ -8,6 +8,7 @@ You are writing application or agent code with `@ai-patterns/agent-loop` (not mo
 - **Dispatch & composition:** `answerWith(tools, rethrow?)`, `firstAnswer(...answers)`, `withTools(provider, tools)`, `parallel`, `sequential`, `Execute<R>` (`(calls, signal?, request?)`), `Answer`.
 - **Loops:** `loop(model, answer, dispatch?)`, `agentLoop(model, tools, dispatch?)`, `loopWith(model, execute, session)`, `agentWith(model, tools, session, dispatch?)`.
 - **Session history & threads:** `Session`, `attachTurn(base, reply, results)`, `memorySession(initial?)`, `createThread(agent, session)`, `Thread`, `ThreadInput`, `ThreadOptions`.
+- **Loop & session guards:** `capped(checkBudget)`, `withPromptGuard(session)`.
 
 ## Canonical Patterns
 
