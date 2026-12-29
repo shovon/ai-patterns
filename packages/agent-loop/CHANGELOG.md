@@ -1,5 +1,16 @@
 # @ai-patterns/agent-loop
 
+## 0.5.0
+
+### Minor Changes
+
+- 09da703: Extract resilience & catalog, decouple Freehand, and add conversation/agent-loop helpers
+
+### Patch Changes
+
+- Updated dependencies [09da703]
+  - @ai-patterns/conversation@0.3.0
+
 ## 0.4.0
 
 ### Minor Changes

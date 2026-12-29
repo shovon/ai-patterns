@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/resilience",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pure Provider -> Provider resilience combinators (retryTransient, retryEmpty, withRollback, pipe) for @ai-patterns/conversation.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
@@ -33,7 +33,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@ai-patterns/conversation": "^0.2.0"
+    "@ai-patterns/conversation": "^0.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
