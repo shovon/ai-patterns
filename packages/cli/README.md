@@ -1,8 +1,8 @@
 # @ai-patterns/cli
 
-Interactive terminal UI, headless print CLI (`-p`), and bidirectional JSONL RPC stdio server (`--mode rpc`) wrapping the Freehand harness (`agentWith`, `Session`, single `bash` tool, editable `transcript.json`, resource meter, stop-and-resume approval gating, and pluggable `models.json` catalog) on [`@ai-patterns/*`](https://shovon.github.io/ai-patterns/) and `@earendil-works/pi-tui`.
+Interactive terminal UI, headless print CLI (`-p`), and bidirectional JSONL RPC stdio server (`--mode rpc`) built on [`@ai-patterns/*`](https://shovon.github.io/ai-patterns/) and `@earendil-works/pi-tui`.
 
-**Walkthrough & build-your-own guide:** [shovon.github.io/ai-patterns/patterns/freehand/](https://shovon.github.io/ai-patterns/patterns/freehand/)
+**Build-your-own harness guide:** [shovon.github.io/ai-patterns/patterns/freehand/](https://shovon.github.io/ai-patterns/patterns/freehand/)
 
 ## Requirements
 
@@ -24,13 +24,49 @@ npx @ai-patterns/cli --continue
 Headless print mode (`-p` or piped stdin):
 
 ```sh
-npx @ai-patterns/cli -p --model openai "summarize git status"
-git diff | npx @ai-patterns/cli -p --model gemini "review this diff"
+npx @ai-patterns/cli -p -q --model openai "summarize git status"
+git diff | npx @ai-patterns/cli -p -q --model gemini "review this diff"
 ```
+
+## Custom System Prompts & Opt-In Metering
+
+`aip` ships with a minimal, neutral default prompt (single `bash` tool + `cwd`) and keeps tool outputs clean by default. Bring custom prompts or per-turn model-facing telemetry out-of-band:
+
+- `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
+- `--append-system <text|@file>` — append instructions to the system prompt.
+- `--meter` — append the built-in 1-line usage/budget readout with denominators (`turn/max`, `context/window (%)`, `cache %`, `$/max`, elapsed) to tool results.
+- `--meter-format <tpl>` — zero-subprocess template string (`{turn}`, `{maxTurns}`, `{context}`, `{contextWindow}`, `{contextPct}`, `{in}`, `{cached}`, `{cachePct}`, `{out}`, `{dollars}`, `{maxDollars}`, `{elapsedMin}`, `{elapsedMs}`, `{model}`, `{sessionFile}`, `{cwd}`).
+- `--meter-cmd <cmd>` — run an external formatter command per tool turn (turn metrics JSON on `stdin` + `AIP_*` env vars; trimmed `stdout` is appended to the last tool result; empty `stdout` or non-zero exit skips cleanly).
+
+Every `bash` invocation also receives read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
+
+### Recreating Freehand Out-of-Band
+
+Because `aip` persists `transcript.json` as a live disk file (re-reading valid edits, restoring provider `native` signatures, and rolling back invalid or HTTP 400 edits automatically), you can recreate [Freehand’s self-managed memory](https://shovon.github.io/ai-patterns/patterns/freehand/) purely as a system prompt file—no special CLI mode required:
+
+```markdown
+<!-- ~/.config/ai-patterns/freehand.md -->
+Your conversation history is stored in `$AIP_SESSION_FILE` and re-read before every turn; you may edit it with `bash` to compact or reorganize context. Invalid edits or edits the API rejects are automatically reverted and reported back to you.
+
+Rules for editing `$AIP_SESSION_FILE`:
+- Never redirect directly into `$AIP_SESSION_FILE` (`> "$AIP_SESSION_FILE"`); write to a temp file and `mv` it into place, or read then write with `node`/`python3`.
+- Keep the message shape: `{ from: "user" | "model" | "tool", content: [{ type: "text", text: "..." }, ...] }`. To inspect an image, add a `"user"` message with `{ type: "file", mediaType: "image/png", data: "<base64>" }`.
+- Always remove a `"model"` message containing `tool_call` parts together with its following `"tool"` message (never leave one half behind).
+
+After each turn, a line beginning `[harness]` reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.
+```
+
+Then run:
+
+```sh
+aip --meter --append-system ~/.config/ai-patterns/freehand.md
+```
+
+*(Note: `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `cwd` and uses `$` shell expansion, so reading or editing it via `bash` prompts for approval unless `--auto-approve` is enabled.)*
 
 ## JSONL RPC Mode (`aip --mode rpc`)
 
-Run Freehand as a single-session, bidirectional **LF-delimited JSONL RPC** server over `stdin`/`stdout` (diagnostics go to `stderr`):
+Run `aip` as a single-session, bidirectional **LF-delimited JSONL RPC** server over `stdin`/`stdout` (diagnostics go to `stderr`):
 
 ```sh
 npx @ai-patterns/cli --mode rpc
@@ -66,23 +102,24 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Preferences:** `~/.config/ai-patterns/settings.json` (persists `defaultModel` selected in `/model`; `-m` and `AI_PATTERNS_MODEL` remain one-off overrides).
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean).
-- **Environment:** Reads `./.env` from the current working directory if present.
+- **Environment:** Reads `./.env` from `--cwd` for provider credentials only (host env is snapshotted first so workspace `.env` cannot alter XDG paths or `bash` subprocesses).
 
 ## Build Your Own Harness
 
 Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation` and `@ai-patterns/agent-loop`—treat this package as a reference shell you can study or replace with your own harness:
 
-- `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from the concrete `createFreehandRunner()` implementation built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
-- `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup), `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
+- `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
+- `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
 - `src/decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`) and typed `HarnessNotice` / `NoticeSink` telemetry types.
-- `src/session.ts` — Disk-backed editable `transcript.json`, `restoreNative`, `commit()` outcomes, and HTTP 400 rollback helpers.
+- `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`), `restoreNative`, `commit()` outcomes, and HTTP 400 rollback helpers.
 - `src/store.ts` — XDG config/session paths and per-cwd session listing.
-- `src/approval.ts` — Pure `createBashPolicy` command policy (`allow` / `ask` / `deny`) and `strictSequential` unknown-tool guard.
-- `src/meter.ts` — Dynamic-pricing `createMeter` session usage tracker.
+- `src/approval.ts` — Pure `createBashPolicy` command policy (`allow` / `ask` / `deny`) with strict `cwd`-scoped read-only allowlists and `strictSequential` unknown-tool guard.
+- `src/meter.ts` — Dynamic-pricing `createMeter`, `AIP_*` metadata env vars, `--meter`, `--meter-format`, and `--meter-cmd` formatters.
+- `src/prompt.ts` — Neutral default system prompt and `--system`/`--append-system` composition.
 - `src/catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
 - `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components and interactive frontend consuming `RunnerEvent`s with a local prompt queue and stop-and-resume approval modals.
-- `src/cli.ts` & `src/bin.ts` — Argument parsing, cwd `.env` loading, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createFreehandRunner()`.
+- `src/cli.ts` & `src/bin.ts` — Argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.
 
 ## For Coding Agents
 

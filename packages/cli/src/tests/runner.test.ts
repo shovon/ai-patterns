@@ -26,13 +26,13 @@ import {
 } from "../decorators.ts";
 import { createMeter, ZERO_PRICE, type Price } from "../meter.ts";
 import {
-  createFreehandRunner,
+  createRunner,
   formatToolCall,
   turnsSinceLastUser,
   type RunnerEvent,
   type RunnerModel,
 } from "../runner.ts";
-import { freehandSession } from "../session.ts";
+import { diskSession } from "../session.ts";
 
 const stopEnd = (input = 100, output = 25): End => ({
   type: "end",
@@ -164,8 +164,8 @@ test("Runner stop-and-resume approval flow: safe auto-allow, deny with feedback,
       yield stopEnd();
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -254,8 +254,8 @@ test("FreehandRunner pauses sequentially across multi-tool turns without skippin
       yield stopEnd();
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -311,8 +311,8 @@ test("FreehandRunner cancelPending rolls back turn-1 pause cleanly and preserves
       yield stopEnd();
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -353,8 +353,8 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
       yield stopEnd(100, 20);
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -368,9 +368,9 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
 
     // Resume on a brand-new Runner (simulating process restart!) still derives completedTurns = 1 from transcript,
     // runs turn 1's tool, calls model turn 2 (completedTurns = 2 >= maxTurns=2) -> throws TurnLimitError before step_2 runs!
-    const restarted = createFreehandRunner({
+    const restarted = createRunner({
       cwd: dir,
-      session: freehandSession(file),
+      session: diskSession(file),
       model: makeModel(model),
       autoApprove: false,
       maxTurns: 2,
@@ -384,8 +384,8 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
     assert.equal(pendingToolCalls(await restarted.messages()).length, 0);
 
     // Dollar cap
-    const expensiveSession = freehandSession(join(dir, "expensive.json"));
-    const expensive = createFreehandRunner({
+    const expensiveSession = diskSession(join(dir, "expensive.json"));
+    const expensive = createRunner({
       cwd: dir,
       session: expensiveSession,
       model: makeModel(model, {
@@ -439,8 +439,8 @@ test("FreehandRunner handles empty retries, HTTP 400 disk-edit rollback, unknown
       yield stopEnd(100, 20);
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -523,8 +523,8 @@ test("FreehandRunner handles empty retries, HTTP 400 disk-edit rollback, unknown
       { anthropic: fakeFactory, openai: fakeFactory },
       {},
     );
-    const swapSession = freehandSession(join(dir, "swap.json"));
-    const swapRunner = createFreehandRunner({
+    const swapSession = diskSession(join(dir, "swap.json"));
+    const swapRunner = createRunner({
       cwd: dir,
       session: swapSession,
       model: catalog.resolve("anthropic/m1"),
@@ -555,8 +555,8 @@ test("issue #238: aborting mid-tool after turn-1 text + tool_call rolls back dan
       yield stopEnd();
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -603,8 +603,8 @@ test("issue #221: aborting a SIGTERM-trapping bash command awaits SIGKILL escala
       yield stopEnd();
     };
 
-    const session = freehandSession(file);
-    const runner = createFreehandRunner({
+    const session = diskSession(file);
+    const runner = createRunner({
       cwd: dir,
       session,
       model: makeModel(model),
@@ -687,7 +687,7 @@ test("issue #238: retryEmpty streams reasoning live before text/tool_call while 
       yield stopEnd(100, 25);
     };
 
-    const session = freehandSession(join(dir, "t.json"));
+    const session = diskSession(join(dir, "t.json"));
     const meter = createMeter();
     const noticeLog: HarnessNotice[] = [];
     const wrapped = resilient(thinkingModel, session, meter, (n) =>
@@ -753,15 +753,15 @@ test("concurrent FreehandRunners stay isolated: aborting Runner A mid-bash does 
       yield stopEnd();
     };
 
-    const runnerA = createFreehandRunner({
+    const runnerA = createRunner({
       cwd: dir,
-      session: freehandSession(fileA),
+      session: diskSession(fileA),
       model: makeModel(modelA),
       autoApprove: true,
     });
-    const runnerB = createFreehandRunner({
+    const runnerB = createRunner({
       cwd: dir,
-      session: freehandSession(fileB),
+      session: diskSession(fileB),
       model: makeModel(modelB),
       autoApprove: true,
     });
@@ -783,6 +783,117 @@ test("concurrent FreehandRunners stay isolated: aborting Runner A mid-bash does 
     );
     assert.deepEqual(await runnerA.messages(), []);
     assert.equal(pendingToolCalls(await runnerB.messages()).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars to bash, and supports opt-in meter modes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-runner-meter-"));
+  try {
+    const seenToolTexts: Record<string, string[]> = {};
+    const seenSystems: Record<string, string[]> = {};
+
+    const runCase = async (
+      name: string,
+      opts: Partial<Parameters<typeof createRunner>[0]>,
+      cmd: string,
+    ) => {
+      const file = join(dir, `${name}.json`);
+      let turn = 0;
+      const toolTexts: string[] = [];
+      const systems: string[] = [];
+      const provider: Provider<AnyMessage, Part> = async function* ({
+        messages,
+        system,
+      }) {
+        turn++;
+        systems.push((system ?? []).map((p) => p.text).join("\n"));
+        if (turn === 1) {
+          yield bashCall(`c_${name}`, cmd);
+          yield {
+            type: "end",
+            reason: "stop",
+            usage: { input: 2000, output: 100, cacheRead: 1000 },
+          };
+          return;
+        }
+        const last = messages.at(-1);
+        if (last?.from === "tool") {
+          toolTexts.push(
+            last.content
+              .flatMap((r) => r.content)
+              .filter(isText)
+              .map((p) => p.text)
+              .join(""),
+          );
+        }
+        yield textPart("done");
+        yield stopEnd(2500, 50);
+      };
+
+      const runner = createRunner({
+        cwd: dir,
+        session: diskSession(file),
+        model: makeModel(provider, { id: "test/m1", contextWindow: 10_000 }),
+        autoApprove: true,
+        maxTurns: 10,
+        maxDollars: 5,
+        ...opts,
+      });
+
+      await drain(runner.run("go"));
+      seenToolTexts[name] = toolTexts;
+      seenSystems[name] = systems;
+      return file;
+    };
+
+    // 1. Default mode: clean tool result (no `[harness]` footer), neutral system prompt, AIP_* env vars present in bash
+    const defaultFile = await runCase(
+      "default",
+      { appendSystem: "Custom out-of-band rule." },
+      'printf "%s|%s|%s|%s|%s" "$AIP_SESSION_FILE" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_CONTEXT_WINDOW" "$AIP_MODEL"',
+    );
+    assert.equal(
+      seenToolTexts.default![0],
+      `${defaultFile}|1|10|10000|test/m1`,
+    );
+    assert.ok(!seenToolTexts.default![0]!.includes("[harness]"));
+    assert.ok(seenSystems.default![0]!.includes("Custom out-of-band rule."));
+    assert.ok(!seenSystems.default![0]!.includes("transcript.json"));
+
+    // 2. --meter (built-in with denominators)
+    await runCase("meter", { meterFooter: { mode: "default" } }, "printf ok");
+    assert.match(
+      seenToolTexts.meter![0]!,
+      /^ok\n\[harness\] turn 1\/10 \| context 2000\/10000 \(20%\) \| in 2000 \(cached 50%\) out 100 \| \$0\.00\/\$5\.00 \|/,
+    );
+
+    // 3. --meter-format
+    await runCase(
+      "format",
+      {
+        meterFooter: {
+          mode: "format",
+          template: "[m] {turn}/{maxTurns} {contextPct}% {model}",
+        },
+      },
+      "printf ok",
+    );
+    assert.equal(seenToolTexts.format![0], "ok\n[m] 1/10 20% test/m1");
+
+    // 4. --meter-cmd
+    await runCase(
+      "cmd",
+      {
+        meterFooter: {
+          mode: "cmd",
+          command: 'printf "[cmd] %s/%s" "$AIP_CONTEXT_TOKENS" "$AIP_CONTEXT_WINDOW"',
+        },
+      },
+      "printf ok",
+    );
+    assert.equal(seenToolTexts.cmd![0], "ok\n[cmd] 2000/10000");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

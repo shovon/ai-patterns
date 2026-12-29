@@ -1,27 +1,27 @@
 // CLI entry point for `@ai-patterns/cli`:
 // - `--mode rpc` starts the Pi-style JSONL stdio RPC server (`src/rpc.ts`, zero TUI imports)
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
-// - `-p` / `--print` (or piped stdin) drives `createFreehandRunner()` directly
+// - `-p` / `--print` (or piped stdin) drives `createRunner()` directly
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { constants as osConstants } from "node:os";
-import { resolve } from "node:path";
+import { constants as osConstants, homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { ToolCall } from "@ai-patterns/conversation";
-import { cleanEnv, localExec, type ShellExecutor } from "./bash.ts";
+import { cleanEnv, type ShellExecutor } from "./bash.ts";
 import {
   buildCatalog,
   defaultProtocols,
   loadCatalogConfig,
   type ResolvedCatalog,
 } from "./catalog.ts";
-import { defaultLine } from "./meter.ts";
+import { defaultLine, type MeterFooterConfig } from "./meter.ts";
 import {
-  createFreehandRunner,
+  createRunner,
   formatToolCall,
   type RunnerEvent,
 } from "./runner.ts";
-import { freehandSession } from "./session.ts";
+import { diskSession } from "./session.ts";
 import {
   latestSession,
   loadAuthStore,
@@ -58,6 +58,11 @@ export type CliArgs = {
   mode?: string;
   print: boolean;
   model?: string;
+  system?: string;
+  appendSystem?: string;
+  meter: boolean;
+  meterFormat?: string;
+  meterCmd?: string;
   continueLast: boolean;
   resumeFile?: string;
   cwd?: string;
@@ -106,6 +111,11 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       mode: { type: "string" },
       print: { type: "boolean", short: "p", default: false },
       model: { type: "string", short: "m" },
+      system: { type: "string" },
+      "append-system": { type: "string" },
+      meter: { type: "boolean", default: false },
+      "meter-format": { type: "string" },
+      "meter-cmd": { type: "string" },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
       cwd: { type: "string", short: "C" },
@@ -133,6 +143,17 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values.mode !== undefined && { mode: values.mode }),
     print: values.print,
     ...(values.model !== undefined && { model: values.model }),
+    ...(values.system !== undefined && { system: values.system }),
+    ...(values["append-system"] !== undefined && {
+      appendSystem: values["append-system"],
+    }),
+    meter: values.meter,
+    ...(values["meter-format"] !== undefined && {
+      meterFormat: values["meter-format"],
+    }),
+    ...(values["meter-cmd"] !== undefined && {
+      meterCmd: values["meter-cmd"],
+    }),
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
     ...(values.cwd !== undefined && { cwd: values.cwd }),
@@ -149,6 +170,59 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   };
 }
 
+const expandHome = (p: string): string =>
+  p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+
+/**
+ * Resolves a `--system` / `--append-system` argument:
+ * - `@<path>`: strict file read (throws if missing or not a file)
+ * - existing regular file path: reads file contents
+ * - otherwise: treated verbatim as inline prompt text
+ */
+export const resolvePromptArg = (raw: string, baseDir = process.cwd()): string => {
+  if (raw.startsWith("@")) {
+    const file = resolve(baseDir, expandHome(raw.slice(1)));
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      throw new Error(`prompt file not found: ${file}`);
+    }
+    return readFileSync(file, "utf8");
+  }
+  if (raw.length > 0) {
+    const candidate = resolve(baseDir, expandHome(raw));
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return readFileSync(candidate, "utf8");
+    }
+  }
+  return raw;
+};
+
+export const resolveMeterFooterConfig = (
+  args: Pick<CliArgs, "meter" | "meterFormat" | "meterCmd">,
+): MeterFooterConfig => {
+  const count =
+    Number(args.meter) +
+    Number(args.meterFormat !== undefined) +
+    Number(args.meterCmd !== undefined);
+  if (count > 1) {
+    throw new Error(
+      "--meter, --meter-format, and --meter-cmd cannot be combined.",
+    );
+  }
+  if (args.meterFormat !== undefined) {
+    if (args.meterFormat.trim().length === 0) {
+      throw new Error("--meter-format must be a non-empty template string.");
+    }
+    return { mode: "format", template: args.meterFormat };
+  }
+  if (args.meterCmd !== undefined) {
+    if (args.meterCmd.trim().length === 0) {
+      throw new Error("--meter-cmd must be a non-empty shell command.");
+    }
+    return { mode: "cmd", command: args.meterCmd };
+  }
+  return args.meter ? { mode: "default" } : { mode: "off" };
+};
+
 const USAGE = `Usage: aip [options] [--] [prompt]
        npx @ai-patterns/cli [options] [--] [prompt]
 
@@ -158,6 +232,12 @@ Modes:
 
 Options:
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
+      --system <text|@file>  Replace the default system prompt (inline text or file path)
+      --append-system <text|@file>
+                             Append to the system prompt (inline text or file path)
+      --meter                Append built-in per-turn usage/budget meter to tool results
+      --meter-format <tpl>   Append custom formatted meter ({turn}, {maxTurns}, {context}, {contextWindow}, {contextPct}, {cachePct}, {dollars}, {maxDollars}, ...)
+      --meter-cmd <cmd>      Run external formatter command per tool turn (JSON on stdin + AIP_* env)
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
@@ -169,7 +249,7 @@ Options:
   -V, --version              Show CLI version
   -h, --help                 Show this help message
 
-Built on @ai-patterns/* — build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/
+Built on @ai-patterns/* — https://shovon.github.io/ai-patterns/
 `;
 
 export const assertSupportedPlatform = (
@@ -214,9 +294,13 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
 };
 
 export type RunPrintOptions = {
+  readonly system?: string;
+  readonly appendSystem?: string;
+  readonly meterFooter?: MeterFooterConfig;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly quiet?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
   readonly exec?: ShellExecutor;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
@@ -247,14 +331,22 @@ export async function runPrint(
     );
     return 1;
   }
-  const session = freehandSession(sessionFile);
-  const runner = createFreehandRunner({
+  const session = diskSession(sessionFile);
+  const runner = createRunner({
     cwd,
     session,
     model: entry,
+    ...(options.system !== undefined && { system: options.system }),
+    ...(options.appendSystem !== undefined && {
+      appendSystem: options.appendSystem,
+    }),
+    ...(options.meterFooter !== undefined && {
+      meterFooter: options.meterFooter,
+    }),
     autoApprove,
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
+    ...(options.env !== undefined && { env: options.env }),
     ...(options.exec !== undefined && { exec: options.exec }),
   });
 
@@ -490,11 +582,29 @@ export async function main(
     }
   }
 
+  let meterFooter: MeterFooterConfig;
+  let resolvedSystem: string | undefined;
+  let resolvedAppendSystem: string | undefined;
+  try {
+    meterFooter = resolveMeterFooterConfig(args);
+    if (args.system !== undefined) {
+      resolvedSystem = resolvePromptArg(args.system);
+    }
+    if (args.appendSystem !== undefined) {
+      resolvedAppendSystem = resolvePromptArg(args.appendSystem);
+    }
+  } catch (err) {
+    process.stderr.write(
+      `Error: ${err instanceof Error ? err.message : String(err)}\n\n` + USAGE,
+    );
+    process.exit(1);
+  }
+
   // Snapshot the host environment BEFORE loading workspace `.env` so project
   // `.env` files can supply provider credentials without poisoning XDG paths
   // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
-  const shellExec = localExec(cwd, cleanEnv(undefined, undefined, baseEnv));
+  const shellEnv = cleanEnv(undefined, undefined, baseEnv);
   loadDotEnvIfPresent(cwd);
   const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
@@ -541,10 +651,15 @@ export async function main(
       cwd,
       sessionFile,
       ...(initialModel !== undefined && { initialModel }),
+      ...(resolvedSystem !== undefined && { system: resolvedSystem }),
+      ...(resolvedAppendSystem !== undefined && {
+        appendSystem: resolvedAppendSystem,
+      }),
+      meterFooter,
       autoApprove: args.autoApprove,
       ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
       ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-      exec: shellExec,
+      env: shellEnv,
     });
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -567,9 +682,14 @@ export async function main(
       notices,
       undefined,
       {
+        ...(resolvedSystem !== undefined && { system: resolvedSystem }),
+        ...(resolvedAppendSystem !== undefined && {
+          appendSystem: resolvedAppendSystem,
+        }),
+        meterFooter,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-        exec: shellExec,
+        env: shellEnv,
       },
     );
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
@@ -596,10 +716,15 @@ export async function main(
       initialModel,
       args.autoApprove,
       {
+        ...(resolvedSystem !== undefined && { system: resolvedSystem }),
+        ...(resolvedAppendSystem !== undefined && {
+          appendSystem: resolvedAppendSystem,
+        }),
+        meterFooter,
         quiet: args.quiet,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-        exec: shellExec,
+        env: shellEnv,
       },
     ),
   );

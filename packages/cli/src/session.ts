@@ -168,7 +168,7 @@ export type CommitOptions = {
   readonly footer?: string;
 };
 
-export type FreehandSession = Session & {
+export type DiskSession = Session & {
   readonly file: string;
   commit?: (
     reply: readonly AnyMessage[],
@@ -179,18 +179,18 @@ export type FreehandSession = Session & {
   rollback: (err: unknown) => readonly AnyMessage[] | undefined;
 };
 
-export type FreehandSessionHooks = {
+export type DiskSessionHooks = {
   check?: () => HistoryCheck | undefined;
-  footer?: () => string;
+  footer?: () => string | undefined;
   onNotice?: NoticeSink;
   onEdit?: (beforeCount: number, afterCount: number) => void;
   onRevert?: (err: unknown) => void;
 };
 
-export function freehandSession(
+export function diskSession(
   file: string,
-  hooks: FreehandSessionHooks = {},
-): FreehandSession {
+  hooks: DiskSessionHooks = {},
+): DiskSession {
   const { check: getCheck, footer, onNotice, onEdit, onRevert } = hooks;
   const emitEdit = (before: number, after: number) => {
     onNotice?.({ type: "transcript_edited", before, after });
