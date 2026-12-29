@@ -7,11 +7,15 @@ The main entry (`@ai-patterns/catalog`) has zero provider SDK or filesystem depe
 ## Usage
 
 ```ts
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { buildCatalog, createMeter } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 
-const { config } = loadCatalogConfig("~/.config/ai-patterns/models.json");
-const catalog = buildCatalog(config, defaultProtocols(), process.env);
+const { config } = loadCatalogConfig(
+  join(homedir(), ".config", "ai-patterns", "models.json"),
+);
+const catalog = buildCatalog(config, await defaultProtocols(), process.env);
 const entry = catalog.resolve("openai/gpt-6-astra:high");
 const meter = createMeter(entry.price);
 ```

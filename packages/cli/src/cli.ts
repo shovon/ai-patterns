@@ -609,7 +609,7 @@ export async function main(
   const { config, overlayError } = loadCatalogConfig(modelsFile);
   const { store: authStore, error: authError } = loadAuthStore(xdgPaths.authFile);
   const { settings, error: settingsError } = loadSettings(xdgPaths.settingsFile);
-  const catalog = buildCatalog(config, defaultProtocols(), process.env, {
+  const catalog = buildCatalog(config, await defaultProtocols(), process.env, {
     auth: authStore,
     ...(settings.defaultModel !== undefined && {
       defaultModel: settings.defaultModel,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,7 +18,7 @@ import {
   MissingCredentialError,
   type ProtocolFactory,
 } from "./catalog.ts";
-import { loadCatalogConfig } from "./defaults.ts";
+import { defaultProtocols, loadCatalogConfig } from "./defaults.ts";
 
 test("catalog resolves models, variants, hot auth rotation, and cross-vendor cleaned()", async () => {
   const seenNative: string[][] = [];
@@ -87,8 +87,9 @@ test("catalog resolves models, variants, hot auth rotation, and cross-vendor cle
   assert.deepEqual(seenNative.at(-1), []);
 });
 
-test("loadCatalogConfig merges disk overlay over BUILTIN_CATALOG", () => {
+test("loadCatalogConfig merges disk overlay over BUILTIN_CATALOG and expands ~", () => {
   const dir = mkdtempSync(join(tmpdir(), "catalog-overlay-"));
+  const prevHome = process.env.HOME;
   try {
     const file = join(dir, "models.json");
     writeFileSync(
@@ -108,9 +109,29 @@ test("loadCatalogConfig merges disk overlay over BUILTIN_CATALOG", () => {
     assert.equal(overlayError, undefined);
     assert.ok(config.providers.local);
     assert.ok(config.providers.anthropic);
+
+    process.env.HOME = dir;
+    const viaTilde = loadCatalogConfig("~/models.json");
+    assert.equal(viaTilde.overlayLoaded, true);
+    assert.ok(viaTilde.config.providers.local);
   } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("defaults subpath defers optional provider SDK imports and defaultProtocols loads installed peers", async () => {
+  const defaultsSrc = readFileSync(new URL("./defaults.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    defaultsSrc,
+    /^import\s+(?!type\b)[^;\n]*from\s+["'](?:@anthropic-ai\/sdk|openai|@ai-patterns\/provider-)/m,
+    "defaults.ts must not statically import optional provider peers at runtime",
+  );
+  const protocols = await defaultProtocols();
+  assert.equal(typeof protocols.anthropic, "function");
+  assert.equal(typeof protocols.openai, "function");
+  assert.equal(typeof protocols["chat-completions"], "function");
 });
 
 test("addUsage and createMeter compute net fresh input tokens, cache pricing, and dynamic setPrice", () => {

@@ -1,25 +1,25 @@
 // Node/SDK defaults for `@ai-patterns/catalog`:
 // - `loadCatalogConfig()` merges a disk `models.json` overlay over `BUILTIN_CATALOG`
-// - `defaultProtocols()` binds Anthropic, OpenAI Responses, and OpenAI Chat Completions SDKs
+// - `defaultProtocols()` lazily binds installed Anthropic, OpenAI Responses, and
+//   OpenAI Chat Completions optional peer SDKs via dynamic `import()`
 
 import { existsSync, readFileSync } from "node:fs";
-import Anthropic, { type ClientOptions as AnthropicClientOptions } from "@anthropic-ai/sdk";
-import OpenAI, { type ClientOptions as OpenAIClientOptions } from "openai";
-import {
-  named as anthropicNamed,
-  type AnthropicRequest,
-  type AnthropicSettings,
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ClientOptions as AnthropicClientOptions } from "@anthropic-ai/sdk";
+import type { ClientOptions as OpenAIClientOptions } from "openai";
+import type {
+  AnthropicRequest,
+  AnthropicSettings,
 } from "@ai-patterns/provider-anthropic";
-import {
-  named as chatNamed,
-  type ChatCompletionsRequest,
-  type ChatCompletionsSettings,
+import type {
+  ChatCompletionsRequest,
+  ChatCompletionsSettings,
 } from "@ai-patterns/provider-chat-completions";
-import {
-  named as openaiNamed,
-  type OpenAIClient,
-  type OpenAIRequest,
-  type OpenAISettings,
+import type {
+  OpenAIClient,
+  OpenAIRequest,
+  OpenAISettings,
 } from "@ai-patterns/provider-openai";
 import {
   BUILTIN_CATALOG,
@@ -29,16 +29,28 @@ import {
   type ProtocolFactory,
 } from "./catalog.ts";
 
+const expandHome = (filePath: string): string => {
+  if (filePath === "~") return homedir();
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
+    return join(homedir(), filePath.slice(2));
+  }
+  return filePath;
+};
+
 export function loadCatalogConfig(modelsFile?: string): {
   config: CatalogConfig;
   overlayLoaded: boolean;
   overlayError?: string;
 } {
-  if (!modelsFile || !existsSync(modelsFile)) {
+  if (!modelsFile) {
+    return { config: BUILTIN_CATALOG, overlayLoaded: false };
+  }
+  const resolvedFile = expandHome(modelsFile);
+  if (!existsSync(resolvedFile)) {
     return { config: BUILTIN_CATALOG, overlayLoaded: false };
   }
   try {
-    const raw: unknown = JSON.parse(readFileSync(modelsFile, "utf8"));
+    const raw: unknown = JSON.parse(readFileSync(resolvedFile, "utf8"));
     const overlay = parseCatalog(raw);
     return {
       config: mergeCatalogConfigs(BUILTIN_CATALOG, overlay),
@@ -53,9 +65,61 @@ export function loadCatalogConfig(modelsFile?: string): {
   }
 }
 
-export function defaultProtocols(): Record<string, ProtocolFactory> {
-  return {
-    anthropic: (providerId, client) => {
+const tryImport = async <T>(
+  specifier: string,
+  load: () => Promise<T>,
+): Promise<T | undefined> => {
+  try {
+    return await load();
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (
+      (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") &&
+      err instanceof Error &&
+      err.message.includes(specifier)
+    ) {
+      return undefined;
+    }
+    throw err;
+  }
+};
+
+/**
+ * Lazily imports whichever optional provider SDK + `@ai-patterns/provider-*`
+ * peer pairs are installed and returns their `ProtocolFactory` bindings.
+ */
+export async function defaultProtocols(): Promise<
+  Record<string, ProtocolFactory>
+> {
+  const [
+    anthropicSdkMod,
+    anthropicProviderMod,
+    openaiSdkMod,
+    openaiProviderMod,
+    chatProviderMod,
+  ] = await Promise.all([
+    tryImport("@anthropic-ai/sdk", () => import("@anthropic-ai/sdk")),
+    tryImport(
+      "@ai-patterns/provider-anthropic",
+      () => import("@ai-patterns/provider-anthropic"),
+    ),
+    tryImport("openai", () => import("openai")),
+    tryImport(
+      "@ai-patterns/provider-openai",
+      () => import("@ai-patterns/provider-openai"),
+    ),
+    tryImport(
+      "@ai-patterns/provider-chat-completions",
+      () => import("@ai-patterns/provider-chat-completions"),
+    ),
+  ]);
+
+  const protocols: Record<string, ProtocolFactory> = {};
+
+  if (anthropicSdkMod && anthropicProviderMod) {
+    const Anthropic = anthropicSdkMod.default;
+    const { named: anthropicNamed } = anthropicProviderMod;
+    protocols.anthropic = (providerId, client) => {
       const sdk = new Anthropic(client as AnthropicClientOptions);
       const bound = anthropicNamed(providerId);
       const raw = bound.provider(sdk);
@@ -75,8 +139,13 @@ export function defaultProtocols(): Record<string, ProtocolFactory> {
             settings: settings as AnthropicSettings,
           }),
       };
-    },
-    openai: (providerId, client) => {
+    };
+  }
+
+  if (openaiSdkMod && openaiProviderMod) {
+    const OpenAI = openaiSdkMod.default;
+    const { named: openaiNamed } = openaiProviderMod;
+    protocols.openai = (providerId, client) => {
       const sdk = new OpenAI(client as OpenAIClientOptions);
       const bound = openaiNamed(providerId);
       const raw = bound.provider(sdk as unknown as OpenAIClient);
@@ -89,8 +158,13 @@ export function defaultProtocols(): Record<string, ProtocolFactory> {
           }),
         cleaned: (messages) => bound.cleaned(messages),
       };
-    },
-    "chat-completions": (providerId, client) => {
+    };
+  }
+
+  if (openaiSdkMod && chatProviderMod) {
+    const OpenAI = openaiSdkMod.default;
+    const { named: chatNamed } = chatProviderMod;
+    protocols["chat-completions"] = (providerId, client) => {
       const sdk = new OpenAI(client as OpenAIClientOptions);
       const bound = chatNamed(providerId);
       const raw = bound.provider(sdk);
@@ -103,6 +177,8 @@ export function defaultProtocols(): Record<string, ProtocolFactory> {
           }),
         cleaned: (messages) => bound.cleaned(messages),
       };
-    },
-  };
+    };
+  }
+
+  return protocols;
 }
