@@ -72,6 +72,8 @@ export const defaultLine = (s: MeterStats) =>
   `$${s.dollars.toFixed(2)} | ${(s.elapsedMs / 60_000).toFixed(1)} min elapsed`;
 
 export type MeterContext = MeterStats & {
+  /** 1-indexed turn count within the current user prompt (bounded by `maxTurns`). */
+  readonly promptTurn: number;
   readonly maxTurns: number;
   readonly maxDollars: number;
   readonly contextWindow?: number;
@@ -105,7 +107,7 @@ export const formatDefaultMeter = (ctx: MeterContext): string => {
       ? `${ctx.context}/${ctx.contextWindow} (${ctxPct}%)`
       : `${ctx.context} tokens`;
   return (
-    `[harness] turn ${ctx.turn}/${ctx.maxTurns} | context ${ctxPart} | ` +
+    `[harness] turn ${ctx.promptTurn}/${ctx.maxTurns} | context ${ctxPart} | ` +
     `in ${ctx.in} (cached ${cachePct}%) out ${ctx.out} | ` +
     `$${ctx.dollars.toFixed(2)}/$${ctx.maxDollars.toFixed(2)} | ` +
     `${(ctx.elapsedMs / 60_000).toFixed(1)} min`
@@ -115,7 +117,8 @@ export const formatDefaultMeter = (ctx: MeterContext): string => {
 /** Read-only `AIP_*` metadata env vars exposed to `bash` and `--meter-cmd` subprocesses. */
 export const meterEnvVars = (ctx: MeterContext): Record<string, string> => ({
   AIP_SESSION_FILE: ctx.sessionFile,
-  AIP_TURN: String(ctx.turn),
+  AIP_TURN: String(ctx.promptTurn),
+  AIP_SESSION_TURN: String(ctx.turn),
   AIP_MAX_TURNS: String(ctx.maxTurns),
   AIP_CONTEXT_TOKENS: String(ctx.context),
   ...(ctx.contextWindow !== undefined && {
@@ -138,7 +141,8 @@ export const formatMeterTemplate = (
   const cachePct = computeCachePct(ctx);
   const ctxPct = computeContextPct(ctx);
   const values: Record<string, string> = {
-    turn: String(ctx.turn),
+    turn: String(ctx.promptTurn),
+    sessionTurn: String(ctx.turn),
     maxTurns: String(ctx.maxTurns),
     context: String(ctx.context),
     contextWindow:

@@ -35,10 +35,10 @@ git diff | npx @ai-patterns/cli -p -q --model gemini "review this diff"
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.
 - `--meter` — append the built-in 1-line usage/budget readout with denominators (`turn/max`, `context/window (%)`, `cache %`, `$/max`, elapsed) to tool results.
-- `--meter-format <tpl>` — zero-subprocess template string (`{turn}`, `{maxTurns}`, `{context}`, `{contextWindow}`, `{contextPct}`, `{in}`, `{cached}`, `{cachePct}`, `{out}`, `{dollars}`, `{maxDollars}`, `{elapsedMin}`, `{elapsedMs}`, `{model}`, `{sessionFile}`, `{cwd}`).
+- `--meter-format <tpl>` — zero-subprocess template string (`{turn}`, `{sessionTurn}`, `{maxTurns}`, `{context}`, `{contextWindow}`, `{contextPct}`, `{in}`, `{cached}`, `{cachePct}`, `{out}`, `{dollars}`, `{maxDollars}`, `{elapsedMin}`, `{elapsedMs}`, `{model}`, `{sessionFile}`, `{cwd}`).
 - `--meter-cmd <cmd>` — run an external formatter command per tool turn (turn metrics JSON on `stdin` + `AIP_*` env vars; trimmed `stdout` is appended to the last tool result; empty `stdout` or non-zero exit skips cleanly).
 
-Every `bash` invocation also receives read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
+Every `bash` invocation also receives read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
 
 ### Recreating Freehand Out-of-Band
 

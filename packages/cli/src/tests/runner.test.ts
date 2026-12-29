@@ -894,6 +894,48 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
       "printf ok",
     );
     assert.equal(seenToolTexts.cmd![0], "ok\n[cmd] 2000/10000");
+
+    // 5. Multi-prompt session resets per-prompt turn counter against maxTurns (never reports 3/2)
+    const multiFile = join(dir, "multi.json");
+    let multiCalls = 0;
+    const multiToolTexts: string[] = [];
+    const multiProvider: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      multiCalls++;
+      if (multiCalls === 1 || multiCalls === 3) {
+        yield bashCall(
+          `c_multi_${multiCalls}`,
+          'printf "%s:%s" "$AIP_TURN" "$AIP_SESSION_TURN"',
+        );
+        yield stopEnd(1000, 50);
+        return;
+      }
+      const last = messages.at(-1);
+      if (last?.from === "tool") {
+        multiToolTexts.push(
+          last.content
+            .flatMap((r) => r.content)
+            .filter(isText)
+            .map((p) => p.text)
+            .join(""),
+        );
+      }
+      yield textPart("ok");
+      yield stopEnd(1200, 50);
+    };
+    const multiRunner = createRunner({
+      cwd: dir,
+      session: diskSession(multiFile),
+      model: makeModel(multiProvider, { id: "test/m1", contextWindow: 10_000 }),
+      meterFooter: { mode: "default" },
+      autoApprove: true,
+      maxTurns: 2,
+      maxDollars: 5,
+    });
+    await drain(multiRunner.run("prompt 1"));
+    await drain(multiRunner.run("prompt 2"));
+    assert.equal(multiToolTexts.length, 2);
+    assert.match(multiToolTexts[0]!, /^1:1\n\[harness\] turn 1\/2 \|/);
+    assert.match(multiToolTexts[1]!, /^1:3\n\[harness\] turn 1\/2 \|/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -684,7 +684,8 @@ test("issue #358: meter formatters (--meter, --meter-format, --meter-cmd) and AI
   const dir = mkdtempSync(join(tmpdir(), "aip-meter-"));
   try {
     const ctx: MeterContext = {
-      turn: 3,
+      turn: 12,
+      promptTurn: 3,
       maxTurns: 40,
       context: 42_000,
       contextWindow: 200_000,
@@ -704,17 +705,18 @@ test("issue #358: meter formatters (--meter, --meter-format, --meter-cmd) and AI
 
     // Single-pass template expansion does not double-expand `{turn}` inside `{sessionFile}`
     const tpl = formatMeterTemplate(
-      "t={turn}/{maxTurns} ctx={contextPct}% cache={cachePct}% ${dollars}/{maxDollars} file={sessionFile} {unknown}",
+      "t={turn}/{maxTurns} st={sessionTurn} ctx={contextPct}% cache={cachePct}% ${dollars}/{maxDollars} file={sessionFile} {unknown}",
       ctx,
     );
     assert.equal(
       tpl,
-      `t=3/40 ctx=21% cache=68% $0.12/20.00 file=${ctx.sessionFile} {unknown}`,
+      `t=3/40 st=12 ctx=21% cache=68% $0.12/20.00 file=${ctx.sessionFile} {unknown}`,
     );
 
     const env = meterEnvVars(ctx);
     assert.equal(env.AIP_SESSION_FILE, ctx.sessionFile);
     assert.equal(env.AIP_TURN, "3");
+    assert.equal(env.AIP_SESSION_TURN, "12");
     assert.equal(env.AIP_MAX_TURNS, "40");
     assert.equal(env.AIP_CONTEXT_TOKENS, "42000");
     assert.equal(env.AIP_CONTEXT_WINDOW, "200000");

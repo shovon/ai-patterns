@@ -284,8 +284,10 @@ export function createRunner(options: RunnerOptions): Runner {
   });
   const meterFooter: MeterFooterConfig = options.meterFooter ?? { mode: "off" };
   const baseShellEnv = options.env ?? cleanEnv();
+  let currentPromptTurns = 0;
   const meterContext = (): MeterContext => ({
     ...meter.stats(),
+    promptTurn: currentPromptTurns,
     maxTurns,
     maxDollars,
     ...(activeModel?.meta?.contextWindow !== undefined && {
@@ -504,6 +506,7 @@ export function createRunner(options: RunnerOptions): Runner {
           const { stream, initialTurns, approvedCallId } =
             await openStream(signal);
           let completedTurns = initialTurns;
+          currentPromptTurns = initialTurns;
           let turnHadToolCalls = false;
 
           for await (const chunk of stream) {
@@ -520,6 +523,7 @@ export function createRunner(options: RunnerOptions): Runner {
             } else if (isEnd(chunk)) {
               ch.push({ type: "turn_end", end: chunk });
               completedTurns++;
+              currentPromptTurns = completedTurns;
               const willContinue =
                 turnHadToolCalls || chunk.reason === "pause";
               turnHadToolCalls = false;
