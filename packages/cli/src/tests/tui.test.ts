@@ -16,7 +16,7 @@ import {
   visibleWidth,
   type Terminal,
 } from "@earendil-works/pi-tui";
-import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "../catalog.ts";
+import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "@ai-patterns/catalog";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import {
   loadAuthStore,
@@ -573,7 +573,7 @@ const runSignalSubprocessTest = async (
     const sessionFile = join(dir, "transcript.json");
     const cmd = `trap '' TERM; sleep 60 & printf '%s %s\\n' "$$" "$!" > ${JSON.stringify(pidsFile)}.tmp && mv ${JSON.stringify(pidsFile)}.tmp ${JSON.stringify(pidsFile)}; wait`;
 
-    const catalogUrl = pathToFileURL(join(SRC_DIR, "catalog.ts")).href;
+    const catalogUrl = import.meta.resolve("@ai-patterns/catalog");
     const cliUrl = pathToFileURL(join(SRC_DIR, "cli.ts")).href;
     const storeUrl = pathToFileURL(join(SRC_DIR, "store.ts")).href;
     const tuiUrl = pathToFileURL(join(SRC_DIR, "tui.ts")).href;

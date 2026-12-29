@@ -1448,6 +1448,99 @@ export const parseMessages = (value: unknown): AnyMessage[] => {
   return messages;
 };
 
+/**
+ * Strips ephemeral reasoning parts, provider-opaque `native` parts, and
+ * `tool_call.details` from `"model"` messages (dropping model turns whose
+ * content becomes empty) so histories written to disk or handed to compactors
+ * stay compact and human-editable.
+ */
+export const stripForStorage = (
+  messages: readonly AnyMessage[],
+): AnyMessage[] =>
+  messages.flatMap((m): AnyMessage[] => {
+    if (m.from !== "model") return [m];
+    const content = m.content
+      .filter((p) => !isReasoning(p) && !isNative(p))
+      .map((p): Part => {
+        if (!isToolCall(p)) return p;
+        const { details: _td, ...rest } = p;
+        return rest;
+      });
+    if (content.length === 0) return [];
+    return [{ from: "model", content, end: m.end }];
+  });
+
+const toolCallKey = (m: AnyMessage): string =>
+  m.from === "model"
+    ? m.content
+        .filter(isToolCall)
+        .map((c) => c.id)
+        .join(",")
+    : "";
+
+const lastUserIndex = (messages: readonly AnyMessage[]): number => {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.from === "user") return i;
+  }
+  return -1;
+};
+
+/**
+ * Re-attaches provider-opaque `native` blocks and `tool_call.details` from
+ * `live` onto matching `"model"` turns after the last `"user"` message in
+ * `edited` (keyed by `tool_call.id` sequence). Preserves provider thinking
+ * signatures across storage round-trips and compaction rewrites.
+ */
+export const restoreNative = (
+  edited: readonly AnyMessage[],
+  live: readonly AnyMessage[],
+): AnyMessage[] => {
+  const afterUser = lastUserIndex(live);
+  const liveByCalls = new Map<string, Extract<AnyMessage, { from: "model" }>>();
+  for (const m of live.slice(afterUser + 1)) {
+    const key = toolCallKey(m);
+    if (
+      m.from === "model" &&
+      key &&
+      m.content.some(
+        (p) => isNative(p) || (isToolCall(p) && p.details !== undefined),
+      )
+    ) {
+      liveByCalls.set(key, m);
+    }
+  }
+  if (liveByCalls.size === 0) return [...edited];
+
+  const editedAfterUser = lastUserIndex(edited);
+  return edited.map((m, i): AnyMessage => {
+    if (i <= editedAfterUser || m.from !== "model") return m;
+    const orig = liveByCalls.get(toolCallKey(m));
+    if (!orig) return m;
+    const strippedOrig = stripForStorage([orig])[0];
+    if (
+      strippedOrig &&
+      JSON.stringify(strippedOrig.content) === JSON.stringify(m.content)
+    ) {
+      return orig;
+    }
+    const native = orig.content.filter(isNative);
+    const detailsByCallId = new Map(
+      orig.content
+        .filter(isToolCall)
+        .filter((c) => c.details !== undefined)
+        .map((c) => [c.id, c.details]),
+    );
+    const restoredContent = m.content
+      .filter((p) => !isNative(p))
+      .map((p): Part => {
+        if (!isToolCall(p)) return p;
+        const details = detailsByCallId.get(p.id);
+        return details !== undefined ? { ...p, details } : p;
+      });
+    return { ...m, content: [...native, ...restoredContent] };
+  });
+};
+
 // ── Schemas, and JSON that is still being written ───────────────────────────
 //
 // A tool's input and an answer asked for in a shape are both described by a

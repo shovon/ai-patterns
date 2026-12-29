@@ -17,4 +17,4 @@ npx @ai-patterns/cli --mode rpc
 
 ## Building Your Own Harness
 
-Do not treat `@ai-patterns/cli` as a configurable harness SDK. If you want custom tools, different approval policies, SQLite storage, or custom loops, build directly on `@ai-patterns/conversation` and `@ai-patterns/agent-loop`—read `node_modules/@ai-patterns/conversation/AGENTS.md` first and see the Freehand walkthrough at https://shovon.github.io/ai-patterns/patterns/freehand/.
+Do not treat `@ai-patterns/cli` as a configurable harness SDK. If you want custom tools, different approval policies, SQLite storage, or custom loops, build directly on `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, `@ai-patterns/resilience`, and `@ai-patterns/catalog`—read `node_modules/@ai-patterns/conversation/AGENTS.md` first and see the Freehand walkthrough at https://shovon.github.io/ai-patterns/patterns/freehand/.

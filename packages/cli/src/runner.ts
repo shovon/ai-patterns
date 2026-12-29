@@ -29,6 +29,13 @@ import {
   type Answer,
   type Execute,
 } from "@ai-patterns/agent-loop";
+import {
+  createMeter,
+  ZERO_PRICE,
+  type HistoryCheck,
+  type MeterStats,
+  type Price,
+} from "@ai-patterns/catalog";
 import { createBashPolicy, type ApprovalReply } from "./approval.ts";
 import {
   BASH_TOOL_SPEC,
@@ -39,7 +46,6 @@ import {
   type ShellExecutor,
 } from "./bash.ts";
 import {
-  combineSignals,
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
   resilient,
@@ -48,17 +54,13 @@ import {
   type ResilientOptions,
 } from "./decorators.ts";
 import {
-  createMeter,
   meterEnvVars,
   resolveMeterFooter,
-  ZERO_PRICE,
   type MeterContext,
   type MeterFooterConfig,
-  type MeterStats,
-  type Price,
 } from "./meter.ts";
 import { composeSystemPrompt } from "./prompt.ts";
-import type { DiskSession, HistoryCheck } from "./session.ts";
+import type { DiskSession } from "./session.ts";
 
 export type RunnerModel = {
   readonly id: string;
@@ -494,10 +496,9 @@ export function createRunner(options: RunnerOptions): Runner {
       }
 
       const localAc = new AbortController();
-      const { signal, unlink } = combineSignals(
-        localAc.signal,
-        externalSignal,
-      );
+      const signal = externalSignal
+        ? AbortSignal.any([localAc.signal, externalSignal])
+        : localAc.signal;
       const ch = createChannel<RunnerEvent>();
       activeEmit = (ev) => ch.push(ev);
 
@@ -557,7 +558,6 @@ export function createRunner(options: RunnerOptions): Runner {
           localAc.abort(new DOMException("Consumer stopped", "AbortError"));
         }
         await pump.catch(() => {});
-        unlink();
         activeEmit = undefined;
       }
     },

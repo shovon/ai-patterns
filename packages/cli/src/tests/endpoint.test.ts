@@ -20,18 +20,14 @@ import {
   type Provider,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
+import { agentWith, withPromptGuard } from "@ai-patterns/agent-loop";
+import { createMeter } from "@ai-patterns/catalog";
 import { anthropicEndpoint } from "@ai-patterns/endpoint-anthropic";
 import { traced, type Seen } from "@ai-patterns/observer";
+import { pipe } from "@ai-patterns/resilience";
 import { strictSequential } from "../approval.ts";
 import { bashIn } from "../bash.ts";
-import {
-  capped,
-  pipe,
-  resilient,
-  withPromptGuard,
-} from "../decorators.ts";
-import { createMeter } from "../meter.ts";
+import { capped, resilient } from "../decorators.ts";
 import { defaultSystem } from "../prompt.ts";
 import { diskSession } from "../session.ts";
 

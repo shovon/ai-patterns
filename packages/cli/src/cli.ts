@@ -8,13 +8,9 @@ import { constants as osConstants, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { ToolCall } from "@ai-patterns/conversation";
+import { buildCatalog, type ResolvedCatalog } from "@ai-patterns/catalog";
+import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { cleanEnv, type ShellExecutor } from "./bash.ts";
-import {
-  buildCatalog,
-  defaultProtocols,
-  loadCatalogConfig,
-  type ResolvedCatalog,
-} from "./catalog.ts";
 import { defaultLine, type MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
@@ -613,7 +609,7 @@ export async function main(
   const { config, overlayError } = loadCatalogConfig(modelsFile);
   const { store: authStore, error: authError } = loadAuthStore(xdgPaths.authFile);
   const { settings, error: settingsError } = loadSettings(xdgPaths.settingsFile);
-  const catalog = buildCatalog(config, defaultProtocols(), process.env, {
+  const catalog = buildCatalog(config, await defaultProtocols(), process.env, {
     auth: authStore,
     ...(settings.defaultModel !== undefined && {
       defaultModel: settings.defaultModel,

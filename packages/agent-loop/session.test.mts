@@ -30,9 +30,11 @@ import {
   agentWith,
   answerWith,
   attachTurn,
+  capped,
   loopWith,
   memorySession,
   parallel,
+  withPromptGuard,
   sequential,
   tool,
   type Answer,
@@ -724,4 +726,57 @@ test("memorySession clones initial/set arrays defensively and persists turns via
     (await session.messages()).map((m) => m.from),
     ["user", "model", "tool", "model"],
   );
+});
+
+test("capped enforces turn budget before continuing and allows a final answer on the last turn", async () => {
+  // 2 turns: turn 1 calls x, turn 2 returns final answer -> succeeds with max 2
+  const sessionOk = memorySession();
+  const agentOk = capped((turn) => {
+    if (turn >= 2) throw new Error(`limit ${turn}`);
+  })(agentWith(calling([x]), [named("x", "done")], sessionOk));
+  assert.equal(await text(agentOk({ messages: question })), "done");
+
+  // Same 2-turn flow with max 1 -> throws after turn 1 requests tool call
+  const sessionFail = memorySession();
+  const agentFail = capped((turn) => {
+    if (turn >= 1) throw new Error(`limit ${turn}`);
+  })(agentWith(calling([x]), [named("x", "done")], sessionFail));
+  await assert.rejects(
+    () => text(agentFail({ messages: question })),
+    /limit 1/,
+  );
+});
+
+test("withPromptGuard rolls back trailing user message or orphaned tool_call on error", async () => {
+  const seed: AnyMessage[] = [
+    user(textPart("earlier")),
+    { from: "model", content: [textPart("ok")], end: "stop" },
+  ];
+  const session = memorySession(seed);
+
+  const failingModel: Model = async function* () {
+    yield textPart("partial");
+    yield x;
+    yield stop;
+  };
+  const crashingTool = tool(
+    { name: "x", description: "x", schema: none },
+    async () => {
+      throw new Error("boom");
+    },
+  );
+  // Aborted mid-tool: tool throws synchronously out of Execute
+  const abortingExec = (): Execute =>
+    async function* () {
+      throw new Error("aborted");
+    };
+
+  const guarded = withPromptGuard(session)(
+    agentWith(failingModel, [crashingTool], session, abortingExec),
+  );
+  await assert.rejects(
+    () => text(guarded({ messages: [...seed, user(textPart("next"))] })),
+    /aborted/,
+  );
+  assert.deepEqual(await session.messages(), seed);
 });

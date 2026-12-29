@@ -28,7 +28,7 @@ import {
   buildCatalog,
   type ProtocolFactory,
   type ResolvedCatalog,
-} from "../catalog.ts";
+} from "@ai-patterns/catalog";
 import {
   createRpcServer,
   isValidSessionId,

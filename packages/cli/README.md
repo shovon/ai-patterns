@@ -106,17 +106,16 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 
 ## Build Your Own Harness
 
-Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation` and `@ai-patterns/agent-loop`—treat this package as a reference shell you can study or replace with your own harness:
+Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, `@ai-patterns/resilience`, and `@ai-patterns/catalog`—treat this package as a reference shell you can study or replace with your own harness:
 
 - `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
 - `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
-- `src/decorators.ts` — Pure `Provider -> Provider` combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `withMeter`, `resilient`, `capped`, `withPromptGuard`) and typed `HarnessNotice` / `NoticeSink` telemetry types.
-- `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`), `restoreNative`, `commit()` outcomes, and HTTP 400 rollback helpers.
+- `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
+- `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session paths and per-cwd session listing.
 - `src/approval.ts` — Pure `createBashPolicy` command policy (`allow` / `ask` / `deny`) with strict `cwd`-scoped read-only allowlists and `strictSequential` unknown-tool guard.
-- `src/meter.ts` — Dynamic-pricing `createMeter`, `AIP_*` metadata env vars, `--meter`, `--meter-format`, and `--meter-cmd` formatters.
+- `src/meter.ts` — `AIP_*` metadata env vars, `--meter`, `--meter-format`, and `--meter-cmd` formatters over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral default system prompt and `--system`/`--append-system` composition.
-- `src/catalog.ts` — Built-in defaults + `models.json` overlay + `ProtocolFactory` bindings with per-provider `cleaned()`.
 - `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components and interactive frontend consuming `RunnerEvent`s with a local prompt queue and stop-and-resume approval modals.
 - `src/cli.ts` & `src/bin.ts` — Argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.

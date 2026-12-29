@@ -24,8 +24,8 @@ import {
   type SelectItem,
   type SelectListTheme,
 } from "@earendil-works/pi-tui";
+import type { MeterStats } from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
-import type { MeterStats } from "./meter.ts";
 
 // ── Themes ──────────────────────────────────────────────────────────────────
 

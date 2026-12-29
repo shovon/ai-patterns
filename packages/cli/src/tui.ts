@@ -29,14 +29,14 @@ import {
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import type { ApprovalReply } from "./approval.ts";
-import type { ShellExecutor } from "./bash.ts";
 import {
   MissingCredentialError,
   type ModelEntry,
   type ProviderListItem,
   type ResolvedCatalog,
-} from "./catalog.ts";
+} from "@ai-patterns/catalog";
+import type { ApprovalReply } from "./approval.ts";
+import type { ShellExecutor } from "./bash.ts";
 import type { MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,

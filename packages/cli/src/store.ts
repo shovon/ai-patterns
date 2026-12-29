@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isText, parseMessages, type AnyMessage } from "@ai-patterns/conversation";
+import type { AuthEntry, AuthStore } from "@ai-patterns/catalog";
 
 export type XdgPaths = {
   readonly configDir: string;
@@ -45,12 +46,7 @@ export function resolveXdgPaths(
 
 // ── Credential storage (`auth.json`, dir 0700 / file 0600) ──────────────────
 
-export type AuthEntry = {
-  readonly type: "api_key";
-  readonly key: string;
-};
-
-export type AuthStore = Record<string, AuthEntry>;
+export type { AuthEntry, AuthStore };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

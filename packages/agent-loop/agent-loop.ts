@@ -19,6 +19,7 @@ import {
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
+  capped,
   loop,
   parallel,
   sequential,
@@ -30,6 +31,7 @@ import {
   attachTurn,
   loopWith,
   memorySession,
+  withPromptGuard,
   type Session,
 } from "./session.ts";
 import {
@@ -41,12 +43,14 @@ import {
 
 export {
   attachTurn,
+  capped,
   createThread,
   loop,
   loopWith,
   memorySession,
   parallel,
   sequential,
+  withPromptGuard,
   type Answer,
   type Execute,
   type LoopRequest,

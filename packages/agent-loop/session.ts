@@ -7,9 +7,11 @@
 import {
   append,
   isEnd,
+  isText,
   pendingToolCalls,
   type AnyMessage,
   type Part,
+  type Takes,
   type ToolResult,
 } from "@ai-patterns/conversation";
 import {
@@ -205,3 +207,39 @@ export const loopWith =
     }
   };
 // #endregion loop-with
+
+/**
+ * Safety invariant around a `Session`-backed agent `Provider`: snapshots
+ * `session.messages()` on entry, and if an error or abort occurs before any
+ * model turn progresses—or would leave an orphaned `tool_call` or trailing
+ * unanswered `user` message in `session`—rolls `session` back cleanly to
+ * `beforePrompt`.
+ */
+export const withPromptGuard =
+  (session: Session) =>
+  <R, Out extends Part>(agent: Takes<R, Out>): Takes<R, Out> =>
+  async function* (request) {
+    const beforePrompt = [...(await session.messages())];
+    let progressed = false;
+    try {
+      for await (const chunk of agent(request)) {
+        if (isText(chunk) || isEnd(chunk)) {
+          progressed = true;
+        }
+        yield chunk;
+      }
+    } catch (err) {
+      const current = await session.messages();
+      const hasTrailingUnansweredUser =
+        current.length > beforePrompt.length &&
+        current.at(-1)?.from === "user";
+      if (
+        !progressed ||
+        pendingToolCalls(current).length > 0 ||
+        hasTrailingUnansweredUser
+      ) {
+        await session.set(beforePrompt);
+      }
+      throw err;
+    }
+  };
