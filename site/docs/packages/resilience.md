@@ -12,7 +12,7 @@ Core design properties:
 
 - **Zero dependencies beyond `@ai-patterns/conversation`:** Pure TypeScript/ES2022 with no Node-only, filesystem, or vendor SDK imports.
 - **Closure-preserving:** Every combinator accepts a `Takes<R, Out>` provider and returns a `Takes<R, Out>` provider, so composed models plug directly into `agentLoop()`, `agentWith()`, `fallback()`, `traced()`, and `endpoint-*`.
-- **Pre-stream recovery only:** Neither `retryTransient()` nor `withRollback()` ever retries after a chunk has already been yielded downstream or after `request.signal` is aborted.
+- **Pre-stream recovery only:** Neither `retryTransient()` nor `withRollback()` ever retries after a chunk has already been yielded downstream, and `retryTransient()` stops immediately when `request.signal` is aborted.
 
 ## Composing Combinators (`pipe`)
 

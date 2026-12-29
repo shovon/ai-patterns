@@ -759,14 +759,27 @@ export const capped: (
 - **Throws before tool execution:** Pair `capped()` with a meter from [`@ai-patterns/catalog`](/packages/catalog) to enforce both `maxTurns` and `maxDollars`:
 
 ```ts
-import { capped } from "@ai-patterns/agent-loop";
+import {
+  isEnd,
+  type AnyMessage,
+  type Part,
+  type Provider,
+} from "@ai-patterns/conversation";
+import { agentLoop, capped } from "@ai-patterns/agent-loop";
 import { createMeter } from "@ai-patterns/catalog";
 
 const meter = createMeter(entry.price);
+const metered: Provider<AnyMessage, Part> = async function* (req) {
+  for await (const chunk of entry.model(req)) {
+    if (isEnd(chunk)) meter.record(chunk.usage);
+    yield chunk;
+  }
+};
+
 const guarded = capped((turn) => {
   if (turn >= 40) throw new Error("maxTurns (40) reached");
   if (meter.stats().dollars >= 5) throw new Error("maxDollars ($5) reached");
-})(agent);
+})(agentLoop(metered, tools));
 ```
 
 ### `withPromptGuard(session)`
