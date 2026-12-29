@@ -149,3 +149,14 @@ const history: AnyMessage[] = parseMessages(raw);
 
 - **Non-mutating and zero-copy on success:** Returns `value` as `AnyMessage[]` without cloning when valid, or throws a descriptive `Error` pinpointing the failing index and violation.
 - **Detection only, never recovery:** Callers choose how to handle invalid histories—return HTTP `400`, fall back to `answerToolCalls()`, shift a compaction cut point, or revert an edited transcript (see [Freehand: Prompt Rules & Boundary Parsing](/patterns/freehand/boundary-parsing)).
+
+## Storage Projection & Native Restoration (`stripForStorage` & `restoreNative`)
+
+When persisting transcripts to disk or exposing them for external/model compaction, vendor-opaque `NativePart` blocks, `ReasoningPart` blocks, and `tool_call.details` add noise and can break cross-vendor portability—yet dropping Anthropic thinking signatures or Gemini thought signatures after the last `"user"` message causes HTTP `400` rejections on subsequent turns in the same run.
+
+`@ai-patterns/conversation` exports two paired helpers for that boundary:
+
+- **`stripForStorage(messages)`** — Returns a clean, storage-safe projection of `messages` with `reasoning` parts, `native` parts, and `tool_call.details` removed from `"model"` messages (dropping any model turn left empty).
+- **`restoreNative(edited, live)`** — Re-attaches provider-opaque `native` blocks and `tool_call.details` from `live` onto matching `"model"` turns after the last `"user"` message in `edited` (matched by `tool_call.id` sequence). Unedited post-last-user turns are restored verbatim.
+
+Pair `stripForStorage()` + `restoreNative()` with `parseMessages()` and [`withRollback()`](/packages/resilience#history-rewrite-rollback-withrollback-isrevertable) whenever a session supports disk editing or compaction rewrites.

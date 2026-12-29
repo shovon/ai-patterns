@@ -13,6 +13,9 @@ Every chapter starts from the previous working program, hits one concrete limita
 > [!NOTE]
 > **Frontier-model scope & what editable memory buys:** A central finding of *Freehand* (`arXiv:2612.02442`) is a *crutch-to-cage* reversal: removing preset workflows and specialized tools helps **frontier** models outperform heavily scaffolded harnesses at lower cost, whereas **smaller or lower-tier** models still perform better with structured tool suites and guardrails. In the paper's ablations, execution freedom drives the accuracy gains, while the editable transcript and resource meter primarily reduce cost on long-horizon or bulky-output tasks. See [Paper and Reference Alignment Notes](/patterns/freehand/complete-and-deploy#paper-and-reference-alignment-notes) in Chapter 7 for full tradeoffs.
 
+> [!TIP]
+> **Reusable packages & running via `aip`:** This walkthrough builds each helper inline so every line stays transparent. In production harnesses, import the extracted primitives directly from [`@ai-patterns/conversation`](/guide/settings-and-history#storage-projection-native-restoration-stripforstorage-restorenative) (`stripForStorage`, `restoreNative`), [`@ai-patterns/agent-loop`](/packages/agent-loop#capped-checkbudget) (`capped`, `withPromptGuard`), [`@ai-patterns/resilience`](/packages/resilience) (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `isRevertable`), and [`@ai-patterns/catalog`](/packages/catalog) (`buildCatalog`, `createMeter`). Or run Freehand out-of-band on `npx @ai-patterns/cli` (`aip`), which ships with a neutral default prompt and supports `aip --meter --append-system <freehand.md>` (see [`packages/cli/README.md`](https://github.com/shovon/ai-patterns/blob/main/packages/cli/README.md#recreating-freehand-out-of-band)).
+
 ## Chapter Map
 
 | Chapter | Focus | Key Addition |

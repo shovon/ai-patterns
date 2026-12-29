@@ -64,12 +64,14 @@ See [`benchmarks/freehand-vs-vercel/RESULTS.md`](https://github.com/shovon/ai-pa
 
 ## Packages
 
-All fourteen packages are published on npm and compile to ES2022 ES modules with TypeScript declarations (compatible with Node LTS, browsers, and Web Fetch runtimes).
+All seventeen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/cli` targets Node 24+ on macOS/Linux/WSL).
 
 | Package | Description | npm |
 | --- | --- | --- |
-| [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, `parseMessages()`, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
-| [`@ai-patterns/agent-loop`](/packages/agent-loop) | Reusable tool loops (`loop`, `loopWith`), typed `tool()` / `resultTool()` / `answerWith()` / `firstAnswer()` helpers, and `agentLoop()` / `agentWith()` (`Session`) wrappers returning a `Provider`. Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/agent-loop) |
+| [`@ai-patterns/conversation`](/guide/) | Core types (`Message`, `Part`, `Provider`), streaming/folding helpers, `parseMessages()`, `stripForStorage()`, `restoreNative()`, and tool-loop utilities. Zero dependencies. | [npm](https://www.npmjs.com/package/@ai-patterns/conversation) |
+| [`@ai-patterns/agent-loop`](/packages/agent-loop) | Reusable tool loops (`loop`, `loopWith`), typed `tool()` / `resultTool()` / `answerWith()` / `firstAnswer()` helpers, `agentLoop()` / `agentWith()` (`Session`), `createThread()`, `capped()`, and `withPromptGuard()`. Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/agent-loop) |
+| [`@ai-patterns/resilience`](/packages/resilience) | Pure `Provider -> Provider` error-recovery combinators (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`, `isTransientError`, `isRevertable`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/resilience) |
+| [`@ai-patterns/catalog`](/packages/catalog) | Multi-provider model catalog (`buildCatalog`, `BUILTIN_CATALOG`), `models.json` overlay + lazy optional-peer bindings (`@ai-patterns/catalog/defaults`), cross-vendor `cleaned()`, and usage costing (`addUsage`, `createMeter`). | [npm](https://www.npmjs.com/package/@ai-patterns/catalog) |
 | [`@ai-patterns/observer`](/packages/observer) | Non-invasive provider tracing (`traced`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/observer) |
 | [`@ai-patterns/spans`](/packages/spans) | Rose Tree execution spans (`createSpans`, `foldSpan`, `toRoseTree`) and bi-directional `AskChannel` (`createAskChannel`, `askSchema`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/spans) |
 | [`@ai-patterns/fallback`](/packages/fallback) | Automatic failover on errors (`fallback`). Depends only on `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/fallback) |
@@ -82,11 +84,12 @@ All fourteen packages are published on npm and compile to ES2022 ES modules with
 | [`@ai-patterns/endpoint-openai`](/endpoints/openai/) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-openai) |
 | [`@ai-patterns/endpoint-chat-completions`](/endpoints/chat-completions/) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-chat-completions) |
 | [`@ai-patterns/endpoint-vercel-ui`](/endpoints/vercel-ui/) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-vercel-ui) |
+| [`@ai-patterns/cli`](/patterns/freehand/) | `npx @ai-patterns/cli` (`aip`) — Multi-provider CLI (`-p`), interactive TUI, and JSONL RPC stdio server (`--mode rpc`) with neutral defaults, custom prompts (`--system`/`--append-system`), and opt-in metering (`--meter`/`--meter-format`/`--meter-cmd`). | [npm](https://www.npmjs.com/package/@ai-patterns/cli) |
 
 ## Where to go next
 
 - **[Guide](/guide/):** Core data model, streaming, tool loops, structured outputs, files, sources, and history cleanup.
-- **[Packages](/packages/agent-loop):** API reference, rules, and invariants for `@ai-patterns/agent-loop`, `@ai-patterns/observer`, `@ai-patterns/spans`, and `@ai-patterns/fallback`.
+- **[Packages](/packages/agent-loop):** API reference, rules, and invariants for `@ai-patterns/agent-loop`, `@ai-patterns/resilience`, `@ai-patterns/catalog`, `@ai-patterns/observer`, `@ai-patterns/spans`, and `@ai-patterns/fallback`.
 - **[Providers](/providers/anthropic/):** Setup, capabilities, and vendor-specific helpers for Anthropic, OpenAI, Chat Completions, Gemini, and Cohere.
 - **[Endpoints](/endpoints/anthropic/):** Expose any provider or agent as a stateless Web Fetch HTTP endpoint (Anthropic `/v1/messages`, OpenAI `/v1/responses`, Chat Completions `/v1/chat/completions`, and Vercel AI SDK `useChat`).
 - **[Functional Foundations](/foundations/):** Practical JavaScript/TypeScript patterns—open library seams, plain data, decorators, combinators, deferred wiring, and when to prefer plain imperative loops—for extending agentic flows without closed SDK options bags.
