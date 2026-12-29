@@ -22,6 +22,8 @@ import {
   parseMessages,
   partial,
   pendingToolCalls,
+  restoreNative,
+  stripForStorage,
   stripped,
   supported,
   toolResult,
@@ -3052,6 +3054,75 @@ test("parseMessages enforces bidirectional tool_call / tool_result pairing", () 
         { from: "model", content: [textPart("Done.")], end: "stop" },
       ]),
     /unanswered tool_call "c2"/,
+  );
+});
+
+test("stripForStorage and restoreNative strip ephemeral parts for disk and restore post-user native/details", () => {
+  const nativePart: NativePart = {
+    type: "native",
+    provider: "anthropic",
+    value: { type: "thinking", signature: "sig-1" },
+  };
+  const callWithDetails: ToolCall = {
+    type: "tool_call",
+    id: "c1",
+    name: "bash",
+    input: { command: "pwd" },
+    details: { gemini: { thoughtSignature: "gem-sig" } },
+  };
+  const oldReasoning: ReasoningPart = { type: "reasoning", text: "old thought" };
+  const oldNative: NativePart = { type: "native", provider: "anthropic", value: { sig: "old" } };
+  const stepReasoning: ReasoningPart = { type: "reasoning", text: "step 1" };
+  const live: AnyMessage[] = [
+    user(textPart("old")),
+    {
+      from: "model",
+      content: [oldReasoning, oldNative],
+      end: "stop",
+    },
+    user(textPart("current")),
+    {
+      from: "model",
+      content: [
+        stepReasoning,
+        nativePart,
+        textPart("checking"),
+        callWithDetails,
+      ],
+      end: "stop",
+    },
+    { from: "tool", content: [toolResult(callWithDetails, [textPart("/repo")])] },
+  ];
+
+  const stored = stripForStorage(live);
+  // Empty reasoning/native-only model turn is dropped; reasoning/native/details stripped
+  assert.equal(stored.length, 4);
+  assert.equal(stored[2]!.from, "model");
+  assert.ok(!stored[2]!.content.some((p) => isReasoning(p) || isNative(p)));
+  const storedCall = stored[2]!.content.find(isToolCall)!;
+  assert.equal(storedCall.details, undefined);
+
+  // Editing earlier history preserves post-last-user orig model message verbatim
+  const pruned = stored.slice(1); // drop "old" user message
+  const restored = restoreNative(pruned, live);
+  assert.equal(restored[1], live[3]);
+
+  // Editing text on the post-user model message still restores native + details
+  const tweaked: AnyMessage[] = [
+    pruned[0]!,
+    {
+      from: "model",
+      content: [textPart("trimmed"), storedCall],
+      end: "stop",
+    },
+    pruned[2]!,
+  ];
+  const restoredTweaked = restoreNative(tweaked, live);
+  assert.ok(restoredTweaked[1]!.from === "model");
+  assert.ok(restoredTweaked[1]!.content.some(isNative));
+  assert.deepEqual(
+    restoredTweaked[1]!.content.find(isToolCall)!.details,
+    callWithDetails.details,
   );
 });
 

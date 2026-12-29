@@ -1,12 +1,9 @@
-// Pluggable model catalog seam (implements the #180 `models.json` pattern):
-// - Zero-config built-in defaults for Anthropic, OpenAI, and Gemini with effort variants
-// - User overlay from `~/.config/ai-patterns/models.json` (Ollama, OpenRouter, custom proxies)
-// - Inverted `ProtocolFactory` bindings with per-provider `cleaned()` for safe mid-session cross-vendor swaps
-// - Credential readiness detection (`available` / `missingEnv`) for UI pickers & auto-default selection
+// Pluggable multi-provider model catalog (zero provider SDK or filesystem deps).
+// - Built-in defaults for Anthropic, OpenAI, and Gemini with effort variants
+// - Schema-validated overlay merging (`parseCatalog`, `mergeCatalogConfigs`)
+// - Inverted `ProtocolFactory` bindings with per-provider `cleaned()` for safe mid-session swaps
+// - Credential readiness inspection (`available` / `missingEnv`) and usage costing (`addUsage`, `createMeter`)
 
-import { existsSync, readFileSync } from "node:fs";
-import Anthropic, { type ClientOptions as AnthropicClientOptions } from "@anthropic-ai/sdk";
-import OpenAI, { type ClientOptions as OpenAIClientOptions } from "openai";
 import {
   parse,
   type AnyMessage,
@@ -19,24 +16,37 @@ import {
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
-  named as anthropicNamed,
-  type AnthropicRequest,
-  type AnthropicSettings,
-} from "@ai-patterns/provider-anthropic";
-import {
-  named as chatNamed,
-  type ChatCompletionsRequest,
-  type ChatCompletionsSettings,
-} from "@ai-patterns/provider-chat-completions";
-import {
-  named as openaiNamed,
-  type OpenAIClient,
-  type OpenAIRequest,
-  type OpenAISettings,
-} from "@ai-patterns/provider-openai";
-import type { Price } from "./meter.ts";
-import type { HistoryCheck } from "./session.ts";
-import type { AuthStore } from "./store.ts";
+  addUsage,
+  createMeter,
+  EMPTY_SPENT,
+  ZERO_PRICE,
+  type CreateMeterOptions,
+  type Meter,
+  type MeterStats,
+  type Price,
+  type Spent,
+} from "./meter.ts";
+
+export {
+  addUsage,
+  createMeter,
+  EMPTY_SPENT,
+  ZERO_PRICE,
+  type CreateMeterOptions,
+  type Meter,
+  type MeterStats,
+  type Price,
+  type Spent,
+};
+
+export type HistoryCheck = (messages: readonly AnyMessage[]) => void;
+
+export type AuthEntry = {
+  readonly type: "api_key";
+  readonly key: string;
+};
+
+export type AuthStore = Record<string, AuthEntry>;
 
 export type ModelMeta = {
   readonly contextWindow?: number;
@@ -104,9 +114,8 @@ export class MissingCredentialError extends Error {
 
   constructor(providerId: string, envVar?: string) {
     const varHint = envVar ? ` ($${envVar})` : "";
-    const exportHint = envVar ? ` or export ${envVar}` : "";
     super(
-      `Missing API key for provider "${providerId}"${varHint}. Run \`aip\` and use /model (or /login) to save a key${exportHint}.`,
+      `Missing API key for provider "${providerId}"${varHint}. Set ${envVar ?? "an API key"} or configure stored credentials.`,
     );
     this.name = "MissingCredentialError";
     this.providerId = providerId;
@@ -133,7 +142,7 @@ export type ProtocolFactory = (
   client: Record<string, unknown>,
 ) => ProtocolInstance;
 
-// ── Schema validation & $ENV_VAR resolution (#180) ──────────────────────────
+// ── Schema validation & $ENV_VAR resolution ─────────────────────────────────
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -394,7 +403,7 @@ const resolveProviderClient = (
   return out;
 };
 
-// ── Built-in zero-config catalog + user overlay ─────────────────────────────
+// ── Built-in zero-config catalog + overlay merge ────────────────────────────
 
 export const BUILTIN_CATALOG: CatalogConfig = {
   providers: {
@@ -538,87 +547,6 @@ export function mergeCatalogConfigs(
   };
 }
 
-export function loadCatalogConfig(modelsFile?: string): {
-  config: CatalogConfig;
-  overlayLoaded: boolean;
-  overlayError?: string;
-} {
-  if (!modelsFile || !existsSync(modelsFile)) {
-    return { config: BUILTIN_CATALOG, overlayLoaded: false };
-  }
-  try {
-    const raw: unknown = JSON.parse(readFileSync(modelsFile, "utf8"));
-    const overlay = parseCatalog(raw);
-    return {
-      config: mergeCatalogConfigs(BUILTIN_CATALOG, overlay),
-      overlayLoaded: true,
-    };
-  } catch (err) {
-    return {
-      config: BUILTIN_CATALOG,
-      overlayLoaded: false,
-      overlayError: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-// ── Default real protocol factories ─────────────────────────────────────────
-
-export function defaultProtocols(): Record<string, ProtocolFactory> {
-  return {
-    anthropic: (providerId, client) => {
-      const sdk = new Anthropic(client as AnthropicClientOptions);
-      const bound = anthropicNamed(providerId);
-      const raw = bound.provider(sdk);
-      return {
-        provider: (req) =>
-          raw({
-            ...req,
-            messages: req.messages as AnthropicRequest<string>["messages"],
-            settings: req.settings as AnthropicSettings,
-          }),
-        cleaned: (messages) => bound.cleaned(messages),
-        makeCheck: (settings, system, tools) => (messages) =>
-          bound.params({
-            system,
-            messages: messages as AnthropicRequest<string>["messages"],
-            tools,
-            settings: settings as AnthropicSettings,
-          }),
-      };
-    },
-    openai: (providerId, client) => {
-      const sdk = new OpenAI(client as OpenAIClientOptions);
-      const bound = openaiNamed(providerId);
-      // Workspace may hoist a separate `openai` minor/patch alongside `provider-openai`'s copy.
-      const raw = bound.provider(sdk as unknown as OpenAIClient);
-      return {
-        provider: (req) =>
-          raw({
-            ...req,
-            messages: req.messages as OpenAIRequest<string>["messages"],
-            settings: req.settings as OpenAISettings,
-          }),
-        cleaned: (messages) => bound.cleaned(messages),
-      };
-    },
-    "chat-completions": (providerId, client) => {
-      const sdk = new OpenAI(client as OpenAIClientOptions);
-      const bound = chatNamed(providerId);
-      const raw = bound.provider(sdk);
-      return {
-        provider: (req) =>
-          raw({
-            ...req,
-            messages: req.messages as ChatCompletionsRequest<string>["messages"],
-            settings: req.settings as ChatCompletionsSettings,
-          }),
-        cleaned: (messages) => bound.cleaned(messages),
-      };
-    },
-  };
-}
-
 // ── Catalog builder ─────────────────────────────────────────────────────────
 
 const priceFromMeta = (meta?: ModelMeta): Price => ({
@@ -643,7 +571,7 @@ export type ResolvedCatalog = {
 export const buildCatalog = (
   raw: unknown,
   protocols: Readonly<Record<string, ProtocolFactory>>,
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = {},
   options: CatalogOptions = {},
 ): ResolvedCatalog => {
   const config = parseCatalog(raw);
@@ -660,7 +588,6 @@ export const buildCatalog = (
     variantName?: string;
     variantPatch?: Record<string, unknown>;
   } => {
-    // Allow shorthand provider-only refs like "openai" or "gemini" -> first model under provider
     const slash = target.indexOf("/");
     let providerId: string;
     let rest: string;

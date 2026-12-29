@@ -12,96 +12,23 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
-  isNative,
-  isReasoning,
-  isToolCall,
   parseMessages,
+  restoreNative,
+  stripForStorage,
   textPart,
   type AnyMessage,
-  type Part,
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { attachTurn, type Session } from "@ai-patterns/agent-loop";
+import type { HistoryCheck } from "@ai-patterns/catalog";
 import type { NoticeSink } from "./decorators.ts";
 
-export type HistoryCheck = (messages: readonly AnyMessage[]) => void;
-
-export const stripForDisc = (messages: readonly AnyMessage[]): AnyMessage[] =>
-  messages.flatMap((m): AnyMessage[] => {
-    if (m.from !== "model") return [m];
-    const content = m.content
-      .filter((p) => !isReasoning(p) && !isNative(p))
-      .map((p): Part => {
-        if (!isToolCall(p)) return p;
-        const { details: _td, ...rest } = p;
-        return rest;
-      });
-    if (content.length === 0) return [];
-    return [{ from: "model", content, end: m.end }];
-  });
-
-const callKey = (m: AnyMessage): string =>
-  m.from === "model"
-    ? m.content
-        .filter(isToolCall)
-        .map((c) => c.id)
-        .join(",")
-    : "";
-
-export const restoreNative = (
-  edited: readonly AnyMessage[],
-  live: readonly AnyMessage[],
-): AnyMessage[] => {
-  const afterUser = live.findLastIndex((m) => m.from === "user");
-  const liveByCalls = new Map<string, Extract<AnyMessage, { from: "model" }>>();
-  for (const m of live.slice(afterUser + 1)) {
-    const key = callKey(m);
-    if (
-      m.from === "model" &&
-      key &&
-      m.content.some(
-        (p) => isNative(p) || (isToolCall(p) && p.details !== undefined),
-      )
-    ) {
-      liveByCalls.set(key, m);
-    }
-  }
-  if (liveByCalls.size === 0) return [...edited];
-
-  const editedAfterUser = edited.findLastIndex((m) => m.from === "user");
-  return edited.map((m, i): AnyMessage => {
-    if (i <= editedAfterUser || m.from !== "model") return m;
-    const orig = liveByCalls.get(callKey(m));
-    if (!orig) return m;
-    const strippedOrig = stripForDisc([orig])[0];
-    if (
-      strippedOrig &&
-      JSON.stringify(strippedOrig.content) === JSON.stringify(m.content)
-    ) {
-      return orig;
-    }
-    const native = orig.content.filter(isNative);
-    const detailsByCallId = new Map(
-      orig.content
-        .filter(isToolCall)
-        .filter((c) => c.details !== undefined)
-        .map((c) => [c.id, c.details]),
-    );
-    const restoredContent = m.content
-      .filter((p) => !isNative(p))
-      .map((p): Part => {
-        if (!isToolCall(p)) return p;
-        const details = detailsByCallId.get(p.id);
-        return details !== undefined ? { ...p, details } : p;
-      });
-    return { ...m, content: [...native, ...restoredContent] };
-  });
-};
+export type { HistoryCheck } from "@ai-patterns/catalog";
 
 const writeAtomic = (file: string, messages: readonly AnyMessage[]): void => {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2), "utf8");
+  writeFileSync(tmp, JSON.stringify(stripForStorage(messages), null, 2), "utf8");
   renameSync(tmp, file);
 };
 
@@ -130,18 +57,6 @@ const appendRevertNotice = (
     ...messages.slice(0, -1),
     { ...last, content: withFooter(last.content, note) },
   ];
-};
-
-export const isRevertable = (err: unknown): boolean => {
-  const e = err as { status?: number; statusCode?: number; message?: string } | null;
-  const msg = String(e?.message ?? "");
-  if (/prohibited.?content/i.test(msg)) return false;
-  return (
-    e?.status === 400 ||
-    e?.statusCode === 400 ||
-    err instanceof TypeError ||
-    /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg)
-  );
 };
 
 export const readTranscript = (
@@ -201,12 +116,12 @@ export function diskSession(
     onRevert?.(err);
   };
   let live: readonly AnyMessage[] = readTranscript(file);
-  let disk: readonly AnyMessage[] = stripForDisc(live);
+  let disk: readonly AnyMessage[] = stripForStorage(live);
   let fallback: readonly AnyMessage[] | undefined;
 
   const project = (next: readonly AnyMessage[]) => {
     live = next;
-    disk = stripForDisc(next);
+    disk = stripForStorage(next);
     writeAtomic(file, disk);
   };
 

@@ -10,16 +10,21 @@ import { basename, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { AnyMessage, FilePart, TextPart, ToolCall } from "@ai-patterns/conversation";
+import type {
+  CatalogListItem,
+  MeterStats,
+  ModelEntry,
+  ResolvedCatalog,
+} from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
 import type { ShellExecutor } from "./bash.ts";
-import type { CatalogListItem, ModelEntry, ResolvedCatalog } from "./catalog.ts";
 import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
-import type { MeterFooterConfig, MeterStats } from "./meter.ts";
+import type { MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
   type Runner,

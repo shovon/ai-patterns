@@ -5,9 +5,12 @@
 // #region loop
 import {
   append,
+  isEnd,
+  isToolCall,
   pendingToolCalls,
   type AnyMessage,
   type Part,
+  type Takes,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
@@ -130,3 +133,29 @@ export const loop = <R extends LoopRequest, C extends Part>(
   };
 };
 // #endregion loop
+
+/**
+ * Outer `Provider -> Provider` guard that invokes `checkBudget(turn)` after
+ * each `End` chunk that would continue the loop (tool calls or `pause`),
+ * letting a final answer on the last allowed turn finish cleanly.
+ */
+export const capped =
+  (checkBudget: (turn: number) => void) =>
+  <R, Out extends Part>(agent: Takes<R, Out>): Takes<R, Out> =>
+  async function* (request) {
+    let turns = 0;
+    let turnHadToolCalls = false;
+
+    for await (const chunk of agent(request)) {
+      if (isToolCall(chunk)) turnHadToolCalls = true;
+      yield chunk;
+      if (isEnd(chunk)) {
+        turns++;
+        const willContinue = turnHadToolCalls || chunk.reason === "pause";
+        turnHadToolCalls = false;
+        if (willContinue) {
+          checkBudget(turns);
+        }
+      }
+    }
+  };

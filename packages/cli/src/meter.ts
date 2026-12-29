@@ -1,70 +1,21 @@
-// Resource meter: pure pricing core behind a mutable session usage tracker,
-// `AIP_*` metadata env vars, and opt-in model-facing meter formatters
-// (`--meter`, `--meter-format`, `--meter-cmd`).
+// CLI-facing meter formatters, `AIP_*` metadata env vars, and opt-in
+// model-facing meter hooks (`--meter`, `--meter-format`, `--meter-cmd`).
+// Pure pricing & usage tracking live in `@ai-patterns/catalog`.
 
 import { spawn } from "node:child_process";
-import type { Usage } from "@ai-patterns/conversation";
+import type { MeterStats } from "@ai-patterns/catalog";
 import { killProcessGroup } from "./bash.ts";
 
-export type Price = {
-  /** Dollars per 1M tokens. */
-  input: number;
-  cached: number;
-  caching: number;
-  output: number;
-};
-
-export type Spent = {
-  turn: number;
-  context: number;
-  in: number;
-  cached: number;
-  out: number;
-  dollars: number;
-};
-
-export type MeterStats = Spent & { elapsedMs: number };
-
-export const EMPTY_SPENT: Spent = {
-  turn: 0,
-  context: 0,
-  in: 0,
-  cached: 0,
-  out: 0,
-  dollars: 0,
-};
-
-export const ZERO_PRICE: Price = { input: 0, cached: 0, caching: 0, output: 0 };
-
-/** Pure functional core: folds one turn's normalized `Usage` into cumulative spend. */
-export const addUsage = (
-  spent: Spent,
-  usage: Usage | undefined,
-  price: Price,
-  countTurn = true,
-): Spent => {
-  const {
-    input = 0,
-    output = 0,
-    cacheRead = 0,
-    cacheWrite = 0,
-  } = usage ?? {};
-  const fresh = Math.max(0, input - cacheRead - cacheWrite);
-  const turnDollars =
-    (fresh * price.input +
-      cacheRead * price.cached +
-      cacheWrite * price.caching +
-      output * price.output) /
-    1e6;
-  return {
-    turn: countTurn ? spent.turn + 1 : spent.turn,
-    context: input || spent.context,
-    in: spent.in + input,
-    cached: spent.cached + cacheRead,
-    out: spent.out + output,
-    dollars: spent.dollars + turnDollars,
-  };
-};
+export {
+  EMPTY_SPENT,
+  ZERO_PRICE,
+  addUsage,
+  createMeter,
+  type Meter,
+  type MeterStats,
+  type Price,
+  type Spent,
+} from "@ai-patterns/catalog";
 
 export const defaultLine = (s: MeterStats) =>
   `[harness] turn ${s.turn} | context ${s.context} tokens | ` +
@@ -270,39 +221,4 @@ export const resolveMeterFooter = async (
     case "cmd":
       return runMeterCommand(config.command, ctx, baseEnv);
   }
-};
-
-export type Meter = {
-  stats: () => MeterStats;
-  line: () => string;
-  setPrice: (next: Price) => void;
-  reset: () => void;
-  record: (usage: Usage | undefined, countTurn?: boolean) => void;
-};
-
-export const createMeter = (
-  initialPrice: Price = ZERO_PRICE,
-  format: (stats: MeterStats) => string = defaultLine,
-): Meter => {
-  let began = Date.now();
-  let spent: Spent = EMPTY_SPENT;
-  let price: Price = initialPrice;
-
-  const stats = (): MeterStats => ({ ...spent, elapsedMs: Date.now() - began });
-  const line = () => format(stats());
-
-  return {
-    stats,
-    line,
-    setPrice(next) {
-      price = next;
-    },
-    reset() {
-      began = Date.now();
-      spent = EMPTY_SPENT;
-    },
-    record(usage, countTurn = true) {
-      spent = addUsage(spent, usage, price, countTurn);
-    },
-  };
 };

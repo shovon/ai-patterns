@@ -18,15 +18,15 @@ import {
   type NativePart,
   type ToolCall,
 } from "@ai-patterns/conversation";
-import { createBashPolicy } from "../approval.ts";
-import { cleanEnv, localExec } from "../bash.ts";
 import {
   BUILTIN_CATALOG,
   MissingCredentialError,
   buildCatalog,
-  loadCatalogConfig,
   type ProtocolFactory,
-} from "../catalog.ts";
+} from "@ai-patterns/catalog";
+import { loadCatalogConfig } from "@ai-patterns/catalog/defaults";
+import { createBashPolicy } from "../approval.ts";
+import { cleanEnv, localExec } from "../bash.ts";
 import {
   assertSupportedPlatform,
   loadDotEnvIfPresent,
