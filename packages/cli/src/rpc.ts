@@ -1,5 +1,5 @@
 // Pi-style single-session bidirectional JSONL RPC server over stdin/stdout.
-// Thin serialization seam over `createFreehandRunner()`:
+// Thin serialization seam over `createRunner()`:
 // - Strict LF-delimited JSONL framing (never splits on U+2028/U+2029)
 // - Immediate command ACKs with optional `id` correlation
 // - Streams `run_start`, canonical `RunnerEvent`s, and terminal `run_end`
@@ -19,14 +19,14 @@ import {
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
-import type { MeterStats } from "./meter.ts";
+import type { MeterFooterConfig, MeterStats } from "./meter.ts";
 import {
-  createFreehandRunner,
+  createRunner,
   type Runner,
   type RunnerEvent,
   type RunnerSnapshot,
 } from "./runner.ts";
-import { freehandSession, readTranscript } from "./session.ts";
+import { diskSession, readTranscript } from "./session.ts";
 import { listSessions, newSessionFile, sessionsDirForCwd, type XdgPaths } from "./store.ts";
 
 const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
@@ -100,10 +100,14 @@ export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
   readonly initialModel?: string;
+  readonly system?: string;
+  readonly appendSystem?: string;
+  readonly meterFooter?: MeterFooterConfig;
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
+  readonly env?: NodeJS.ProcessEnv;
   readonly exec?: ShellExecutor;
   readonly log?: (line: string) => void;
 };
@@ -250,14 +254,22 @@ export function createRpcServer(
   let sessionId = basename(sessionFile, ".json");
 
   const makeRunner = (file: string): Runner =>
-    createFreehandRunner({
+    createRunner({
       cwd,
-      session: freehandSession(file),
+      session: diskSession(file),
       ...(activeEntry !== undefined && { model: activeEntry }),
+      ...(options.system !== undefined && { system: options.system }),
+      ...(options.appendSystem !== undefined && {
+        appendSystem: options.appendSystem,
+      }),
+      ...(options.meterFooter !== undefined && {
+        meterFooter: options.meterFooter,
+      }),
       autoApprove,
       maxTurns,
       maxDollars,
       ...(options.resilient !== undefined && { resilient: options.resilient }),
+      ...(options.env !== undefined && { env: options.env }),
       ...(options.exec !== undefined && { exec: options.exec }),
     });
 

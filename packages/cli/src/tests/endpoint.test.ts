@@ -32,8 +32,8 @@ import {
   withPromptGuard,
 } from "../decorators.ts";
 import { createMeter } from "../meter.ts";
-import { freehandSystem } from "../prompt.ts";
-import { freehandSession } from "../session.ts";
+import { defaultSystem } from "../prompt.ts";
+import { diskSession } from "../session.ts";
 
 const stopEnd: End = {
   type: "end",
@@ -74,9 +74,9 @@ test("Provider closure: composed Freehand agent plugs directly into traced() and
 
     // Direct `Provider<AnyMessage, Part>` composition over Freehand primitives:
     const meter = createMeter();
-    const system = freehandSystem(file, dir);
+    const system = defaultSystem(dir);
     const tools = [bashIn(dir)];
-    const session = freehandSession(file, { footer: meter.line });
+    const session = diskSession(file, { footer: meter.line });
     const model = resilient(rawModel, session, meter);
 
     const traceEvents: Array<Seen<unknown, Part>> = [];

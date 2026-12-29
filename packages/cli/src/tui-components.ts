@@ -1,4 +1,4 @@
-// Reusable `@earendil-works/pi-tui` components and themes for Freehand TUI.
+// Reusable `@earendil-works/pi-tui` components and themes for `@ai-patterns/cli`.
 // Zero coupling to any controller or agent implementation; every component renders
 // deterministically from plain values so it can be unit-tested without a PTY.
 

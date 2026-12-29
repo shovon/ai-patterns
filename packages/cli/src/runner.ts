@@ -1,4 +1,4 @@
-// Harness-agnostic `Runner` interface + concrete `createFreehandRunner()` implementation
+// Harness-agnostic `Runner` interface + concrete `createRunner()` implementation
 // built on `agentWith()`'s native stop-and-resume via `pendingToolCalls`.
 // Strictly one-way `Frontend --> Runner --> Session`:
 // - Zero `catalog.ts`, `store.ts`, or UI imports
@@ -33,6 +33,7 @@ import { createBashPolicy, type ApprovalReply } from "./approval.ts";
 import {
   BASH_TOOL_SPEC,
   bashWith,
+  cleanEnv,
   commandOf,
   localExec,
   type ShellExecutor,
@@ -46,9 +47,18 @@ import {
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
-import { createMeter, ZERO_PRICE, type MeterStats, type Price } from "./meter.ts";
-import { freehandSystem } from "./prompt.ts";
-import type { FreehandSession, HistoryCheck } from "./session.ts";
+import {
+  createMeter,
+  meterEnvVars,
+  resolveMeterFooter,
+  ZERO_PRICE,
+  type MeterContext,
+  type MeterFooterConfig,
+  type MeterStats,
+  type Price,
+} from "./meter.ts";
+import { composeSystemPrompt } from "./prompt.ts";
+import type { DiskSession, HistoryCheck } from "./session.ts";
 
 export type RunnerModel = {
   readonly id: string;
@@ -96,14 +106,18 @@ export type RunnerSnapshot = {
   readonly autoApprove: boolean;
 };
 
-export type FreehandRunnerOptions = {
+export type RunnerOptions = {
   readonly cwd: string;
-  readonly session: FreehandSession;
+  readonly session: DiskSession;
   readonly model?: RunnerModel;
+  readonly system?: string;
+  readonly appendSystem?: string;
+  readonly meterFooter?: MeterFooterConfig;
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
+  readonly env?: NodeJS.ProcessEnv;
   readonly exec?: ShellExecutor;
 };
 
@@ -250,7 +264,7 @@ function createChannel<T>(): AsyncChannel<T> {
   };
 }
 
-export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
+export function createRunner(options: RunnerOptions): Runner {
   const {
     cwd,
     session,
@@ -261,8 +275,31 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
   const policy = createBashPolicy(options.autoApprove ?? false, { cwd });
-  const system = freehandSystem(session.file, cwd);
-  const exec = options.exec ?? localExec(cwd);
+  const system = composeSystemPrompt({
+    cwd,
+    ...(options.system !== undefined && { system: options.system }),
+    ...(options.appendSystem !== undefined && {
+      appendSystem: options.appendSystem,
+    }),
+  });
+  const meterFooter: MeterFooterConfig = options.meterFooter ?? { mode: "off" };
+  const baseShellEnv = options.env ?? cleanEnv();
+  let currentPromptTurns = 0;
+  const meterContext = (): MeterContext => ({
+    ...meter.stats(),
+    promptTurn: currentPromptTurns,
+    maxTurns,
+    maxDollars,
+    ...(activeModel?.meta?.contextWindow !== undefined && {
+      contextWindow: activeModel.meta.contextWindow,
+    }),
+    ...(activeModel !== undefined && { modelId: activeModel.id }),
+    sessionFile: session.file,
+    cwd,
+  });
+  const exec =
+    options.exec ??
+    localExec(cwd, () => ({ ...baseShellEnv, ...meterEnvVars(meterContext()) }));
 
   // Per-stream event sink bound only while a single run/resume is in flight.
   let activeEmit: ((ev: RunnerEvent) => void) | undefined;
@@ -281,7 +318,7 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
 
   // One-way wrapper around `session`: feeds per-call check/footer and converts
   // commit/rollback outcomes into RunnerEvents without Session calling back.
-  const boundSession: FreehandSession = {
+  const boundSession: DiskSession = {
     file: session.file,
     messages: () => session.messages(),
     set: (next) => session.set(next),
@@ -298,11 +335,15 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
         await session.commitTurn(reply, results);
         return;
       }
+      const footer =
+        results.length > 0 && meterFooter.mode !== "off"
+          ? await resolveMeterFooter(meterFooter, meterContext(), baseShellEnv)
+          : undefined;
       const outcome = session.commit(reply, results, {
         ...(activeModel?.makeCheck
           ? { check: activeModel.makeCheck(system, [BASH_TOOL_SPEC]) }
           : {}),
-        footer: meter.line(),
+        ...(footer !== undefined && { footer }),
       });
       if (outcome.kind === "edited") {
         emitNotice({
@@ -342,15 +383,15 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
     options.resilient,
   );
 
-  type FreehandApproval = {
+  type RunnerApproval = {
     readonly callId: string;
     readonly reply: ApprovalReply;
   };
-  type FreehandRequest = Request<AnyMessage> & {
-    readonly approval?: FreehandApproval;
+  type RunnerRequest = Request<AnyMessage> & {
+    readonly approval?: RunnerApproval;
   };
 
-  const execute = (answer: Answer): Execute<FreehandRequest> =>
+  const execute = (answer: Answer): Execute<RunnerRequest> =>
     async function* (calls, signal, request) {
       let approval = request?.approval;
       for (const call of calls) {
@@ -432,7 +473,7 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
     };
 
   const agent = agentWith(
-    (req: FreehandRequest) => model(req),
+    (req: RunnerRequest) => model(req),
     tools,
     boundSession,
     execute,
@@ -465,6 +506,7 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
           const { stream, initialTurns, approvedCallId } =
             await openStream(signal);
           let completedTurns = initialTurns;
+          currentPromptTurns = initialTurns;
           let turnHadToolCalls = false;
 
           for await (const chunk of stream) {
@@ -481,6 +523,7 @@ export function createFreehandRunner(options: FreehandRunnerOptions): Runner {
             } else if (isEnd(chunk)) {
               ch.push({ type: "turn_end", end: chunk });
               completedTurns++;
+              currentPromptTurns = completedTurns;
               const willContinue =
                 turnHadToolCalls || chunk.reason === "pause";
               turnHadToolCalls = false;

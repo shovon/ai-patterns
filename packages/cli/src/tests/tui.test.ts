@@ -161,6 +161,7 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     {
       print: true,
       model: "openai/gpt-6-astra:low",
+      meter: false,
       continueLast: true,
       quiet: false,
       autoApprove: true,
@@ -177,6 +178,7 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     mode: "rpc",
     print: false,
     model: "openai",
+    meter: false,
     continueLast: false,
     quiet: false,
     autoApprove: true,
@@ -192,6 +194,9 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     parseCliArgs([
       "-pq",
       "--model=gemini/gemini-4-carbon",
+      "--system=Base prompt",
+      "--append-system=@freehand.md",
+      "--meter",
       "--cwd=/tmp/repo",
       "--max-turns=12",
       "--max-dollars=2.5",
@@ -202,6 +207,9 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     {
       print: true,
       model: "gemini/gemini-4-carbon",
+      system: "Base prompt",
+      appendSystem: "@freehand.md",
+      meter: true,
       continueLast: false,
       cwd: "/tmp/repo",
       maxTurns: 12,
@@ -213,6 +221,8 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       prompt: "--not-a-flag hello",
     },
   );
+  assert.equal(parseCliArgs(["--meter-format", "t={turn}"]).meterFormat, "t={turn}");
+  assert.equal(parseCliArgs(["--meter-cmd=echo ok"]).meterCmd, "echo ok");
 
   // Strict unknown flags, missing values, and invalid numeric flags throw
   assert.throws(() => parseCliArgs(["--modle", "openai"]), /Unknown option/i);
@@ -1340,6 +1350,19 @@ test("issue #355: CLI handles --version, unknown flags, --resume missing file, -
     const badCwd = await runCli(["--cwd", join(dir, "no-such-dir"), "-p", "hi"]);
     assert.equal(badCwd.code, 1);
     assert.match(badCwd.stderr, /not an existing directory/i);
+
+    const meterConflict = await runCli(["--meter", "--meter-format", "t={turn}", "-p", "hi"]);
+    assert.equal(meterConflict.code, 1);
+    assert.match(meterConflict.stderr, /cannot be combined/i);
+
+    const missingPromptFile = await runCli([
+      "--append-system",
+      `@${join(dir, "no-such-prompt.md")}`,
+      "-p",
+      "hi",
+    ]);
+    assert.equal(missingPromptFile.code, 1);
+    assert.match(missingPromptFile.stderr, /prompt file not found/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

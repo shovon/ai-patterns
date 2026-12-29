@@ -106,7 +106,10 @@ export const cleanEnv = (
   return env;
 };
 
-const killProcessGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
+export const killProcessGroup = (
+  pid: number | undefined,
+  sig: NodeJS.Signals,
+) => {
   if (!pid) return;
   try {
     process.kill(-pid, sig);
@@ -138,16 +141,20 @@ export type ShellExecutor = (
 ) => Promise<string>;
 
 export const localExec =
-  (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()): ShellExecutor =>
+  (
+    cwd: string,
+    env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv) = cleanEnv,
+  ): ShellExecutor =>
   (command, { timeoutSec, signal, onOutput }) =>
     new Promise((resolveExec, reject) => {
       if (signal?.aborted) {
         reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
         return;
       }
+      const resolvedEnv = typeof env === "function" ? env() : env;
       const child = spawn("bash", ["-c", command], {
         cwd,
-        env,
+        env: resolvedEnv,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -268,7 +275,7 @@ export const bashWith = (
 export const bashIn = (
   cwd: string,
   onOutput?: (callId: string, chunk: ShellChunk) => void,
-  env?: NodeJS.ProcessEnv,
+  env?: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv),
 ) => bashWith(localExec(cwd, env), onOutput);
 
 export const commandOf = (call: ToolCall): string =>

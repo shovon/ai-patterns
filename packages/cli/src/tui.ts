@@ -1,5 +1,5 @@
 // Interactive `@earendil-works/pi-tui` frontend.
-// Pure presentation + UX shell over a per-conversation `(FreehandSession, Runner)`
+// Pure presentation + UX shell over a per-conversation `(DiskSession, Runner)`
 // dyad (`Frontend --> Runner --> Session`) and side-by-side `Catalog` / `Store` helpers.
 
 import { execFileSync } from "node:child_process";
@@ -37,13 +37,14 @@ import {
   type ProviderListItem,
   type ResolvedCatalog,
 } from "./catalog.ts";
+import type { MeterFooterConfig } from "./meter.ts";
 import {
-  createFreehandRunner,
+  createRunner,
   formatToolCall,
   type Runner,
   type RunnerEvent,
 } from "./runner.ts";
-import { freehandSession } from "./session.ts";
+import { diskSession } from "./session.ts";
 import {
   listSessions,
   newSessionFile,
@@ -90,16 +91,20 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: "auto-approve", description: "Toggle auto-approve mode for mutating tools (alias: /yolo)" },
   { name: "yolo", description: "Alias for /auto-approve" },
   { name: "help", description: "Show commands and keybindings" },
-  { name: "quit", description: "Exit Freehand TUI" },
+  { name: "quit", description: "Exit aip TUI" },
 ];
 
 export type StartTuiOptions = {
+  readonly system?: string;
+  readonly appendSystem?: string;
+  readonly meterFooter?: MeterFooterConfig;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly env?: NodeJS.ProcessEnv;
   readonly exec?: ShellExecutor;
 };
 
-const METER_FOOTER_PART = /^\n?\[harness\] turn \d+ \| /;
+const METER_FOOTER_PART = /^\n?\[harness\] turn \d+(?:\/\d+)? \| /;
 
 const extractToolResultOutput = (result: ToolResult): string => {
   const parts = result.content.filter(isText);
@@ -195,15 +200,23 @@ export async function startTui(
   let activeFile = sessionFile;
 
   const openRunner = (file: string, autoApprove: boolean): Runner =>
-    createFreehandRunner({
+    createRunner({
       cwd,
-      session: freehandSession(file),
+      session: diskSession(file),
       ...(activeEntry !== undefined && { model: activeEntry }),
+      ...(options.system !== undefined && { system: options.system }),
+      ...(options.appendSystem !== undefined && {
+        appendSystem: options.appendSystem,
+      }),
+      ...(options.meterFooter !== undefined && {
+        meterFooter: options.meterFooter,
+      }),
       autoApprove,
       ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
       ...(options.maxDollars !== undefined && {
         maxDollars: options.maxDollars,
       }),
+      ...(options.env !== undefined && { env: options.env }),
       ...(options.exec !== undefined && { exec: options.exec }),
     });
 
@@ -345,9 +358,9 @@ export async function startTui(
       : chalk.yellow("no model configured");
     historyContainer.addChild(
       new Text(
-        `${chalk.cyan.bold("Freehand")} ${chalk.dim("·")} ${modelLabel} ${chalk.dim("·")} ${chalk.dim(activeFile)}\n` +
+        `${chalk.cyan.bold("aip")} ${chalk.dim("·")} ${modelLabel} ${chalk.dim("·")} ${chalk.dim(activeFile)}\n` +
           chalk.dim(
-            "Built on @ai-patterns/* · build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/",
+            "Built on @ai-patterns/* · https://shovon.github.io/ai-patterns/",
           ),
         1,
         0,
@@ -1163,7 +1176,7 @@ export async function startTui(
             "  /resume                            Resume a saved session",
             "  /new                               Start a new session",
             "  /auto-approve (alias: /yolo)       Toggle tool approval gating",
-            "  /quit                              Exit Freehand TUI",
+            "  /quit                              Exit aip TUI",
             chalk.cyan.bold("Keys:"),
             "  Enter / Shift+Enter                Submit / newline",
             "  Esc                                Cancel active run or close dialog",
@@ -1172,7 +1185,7 @@ export async function startTui(
             "  Ctrl+O                             Expand/collapse last tool or thinking block",
             "  Ctrl+C (twice when idle)           Exit",
             chalk.dim(
-              "Built on @ai-patterns/* · build your own harness: https://shovon.github.io/ai-patterns/patterns/freehand/",
+              "Built on @ai-patterns/* · https://shovon.github.io/ai-patterns/",
             ),
           ].join("\n"),
         );

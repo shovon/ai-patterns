@@ -20,7 +20,6 @@ import {
 } from "@ai-patterns/conversation";
 import { createBashPolicy } from "../approval.ts";
 import { cleanEnv, localExec } from "../bash.ts";
-import { freehandSession } from "../session.ts";
 import {
   BUILTIN_CATALOG,
   MissingCredentialError,
@@ -31,7 +30,18 @@ import {
 import {
   assertSupportedPlatform,
   loadDotEnvIfPresent,
+  resolveMeterFooterConfig,
+  resolvePromptArg,
 } from "../cli.ts";
+import {
+  formatDefaultMeter,
+  formatMeterTemplate,
+  meterEnvVars,
+  runMeterCommand,
+  type MeterContext,
+} from "../meter.ts";
+import { composeSystemPrompt, defaultSystem } from "../prompt.ts";
+import { diskSession } from "../session.ts";
 import {
   cwdSlug,
   latestSession,
@@ -620,18 +630,145 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
   }
 });
 
-test("issue #355: freehandSession writeAtomic uses unique temp files and leaves no .tmp artifacts", () => {
+test("issue #355: diskSession writeAtomic uses unique temp files and leaves no .tmp artifacts", () => {
   const dir = mkdtempSync(join(tmpdir(), "freehand-atomic-"));
   try {
     const file = join(dir, "transcript.json");
-    const s1 = freehandSession(file);
-    const s2 = freehandSession(file);
+    const s1 = diskSession(file);
+    const s2 = diskSession(file);
     for (let i = 0; i < 10; i++) {
       s1.set([user(textPart(`s1-${i}`))]);
       s2.set([user(textPart(`s2-${i}`))]);
     }
     const entries = readdirSync(dir);
     assert.deepEqual(entries, ["transcript.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #358: defaultSystem is neutral and composeSystemPrompt/resolvePromptArg support inline and file prompts", () => {
+  const def = defaultSystem("/repo/demo");
+  assert.equal(def.length, 1);
+  assert.match(def[0]!.text, /bash\(command, timeout_s\?\)/);
+  assert.match(def[0]!.text, /\/repo\/demo/);
+  assert.doesNotMatch(def[0]!.text, /transcript\.json|Freehand|\[harness\]/i);
+
+  assert.equal(
+    composeSystemPrompt({ cwd: "/repo", appendSystem: "Extra rule." })[0]!.text,
+    `${defaultSystem("/repo")[0]!.text}\n\nExtra rule.`,
+  );
+  assert.equal(
+    composeSystemPrompt({ system: "Custom base.", appendSystem: "More." })[0]!.text,
+    "Custom base.\n\nMore.",
+  );
+  assert.deepEqual(composeSystemPrompt({ system: "" }), []);
+
+  const dir = mkdtempSync(join(tmpdir(), "aip-prompt-arg-"));
+  try {
+    const promptFile = join(dir, "freehand.md");
+    writeFileSync(promptFile, "Edit $AIP_SESSION_FILE safely.\n");
+    assert.equal(resolvePromptArg("inline text", dir), "inline text");
+    assert.equal(resolvePromptArg(promptFile, dir), "Edit $AIP_SESSION_FILE safely.\n");
+    assert.equal(resolvePromptArg(`@${promptFile}`, dir), "Edit $AIP_SESSION_FILE safely.\n");
+    assert.throws(
+      () => resolvePromptArg(`@${join(dir, "missing.md")}`, dir),
+      /prompt file not found/i,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #358: meter formatters (--meter, --meter-format, --meter-cmd) and AIP_* env vars", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-meter-"));
+  try {
+    const ctx: MeterContext = {
+      turn: 12,
+      promptTurn: 3,
+      maxTurns: 40,
+      context: 42_000,
+      contextWindow: 200_000,
+      in: 100_000,
+      cached: 68_000,
+      out: 2_500,
+      dollars: 0.1234,
+      maxDollars: 20,
+      elapsedMs: 24_000,
+      modelId: "openai/gpt-6-astra",
+      sessionFile: join(dir, "{turn}-transcript.json"),
+      cwd: dir,
+    };
+
+    const line = formatDefaultMeter(ctx);
+    assert.match(line, /^\[harness\] turn 3\/40 \| context 42000\/200000 \(21%\) \| in 100000 \(cached 68%\) out 2500 \| \$0\.12\/\$20\.00 \| 0\.4 min$/);
+
+    // Single-pass template expansion does not double-expand `{turn}` inside `{sessionFile}`
+    const tpl = formatMeterTemplate(
+      "t={turn}/{maxTurns} st={sessionTurn} ctx={contextPct}% cache={cachePct}% ${dollars}/{maxDollars} file={sessionFile} {unknown}",
+      ctx,
+    );
+    assert.equal(
+      tpl,
+      `t=3/40 st=12 ctx=21% cache=68% $0.12/20.00 file=${ctx.sessionFile} {unknown}`,
+    );
+
+    const env = meterEnvVars(ctx);
+    assert.equal(env.AIP_SESSION_FILE, ctx.sessionFile);
+    assert.equal(env.AIP_TURN, "3");
+    assert.equal(env.AIP_SESSION_TURN, "12");
+    assert.equal(env.AIP_MAX_TURNS, "40");
+    assert.equal(env.AIP_CONTEXT_TOKENS, "42000");
+    assert.equal(env.AIP_CONTEXT_WINDOW, "200000");
+    assert.equal(env.AIP_MODEL, "openai/gpt-6-astra");
+
+    // --meter-cmd reads stdin JSON + AIP_* env vars and fails soft on error/empty/timeout
+    const baseEnv = cleanEnv();
+    const fromEnv = await runMeterCommand(
+      'printf "[custom] %s/%s %s" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_MODEL"',
+      ctx,
+      baseEnv,
+    );
+    assert.equal(fromEnv, "[custom] 3/40 openai/gpt-6-astra");
+
+    const fromStdin = await runMeterCommand(
+      `node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); console.log("stdin:" + d.context + "/" + d.contextWindow);'`,
+      ctx,
+      baseEnv,
+    );
+    assert.equal(fromStdin, "stdin:42000/200000");
+
+    assert.equal(await runMeterCommand("true", ctx, baseEnv), undefined);
+    assert.equal(await runMeterCommand("echo nope; exit 1", ctx, baseEnv), undefined);
+    assert.equal(await runMeterCommand("sleep 5", ctx, baseEnv, 80), undefined);
+
+    // Flag mutual-exclusivity and empty-value validation
+    assert.deepEqual(resolveMeterFooterConfig({ meter: false }), { mode: "off" });
+    assert.deepEqual(resolveMeterFooterConfig({ meter: true }), { mode: "default" });
+    assert.deepEqual(
+      resolveMeterFooterConfig({ meter: false, meterFormat: "t={turn}" }),
+      { mode: "format", template: "t={turn}" },
+    );
+    assert.deepEqual(
+      resolveMeterFooterConfig({ meter: false, meterCmd: "echo hi" }),
+      { mode: "cmd", command: "echo hi" },
+    );
+    assert.throws(
+      () => resolveMeterFooterConfig({ meter: true, meterFormat: "t={turn}" }),
+      /cannot be combined/i,
+    );
+    assert.throws(
+      () => resolveMeterFooterConfig({ meter: false, meterFormat: "t={turn}", meterCmd: "echo hi" }),
+      /cannot be combined/i,
+    );
+    assert.throws(
+      () => resolveMeterFooterConfig({ meter: false, meterFormat: "   " }),
+      /non-empty/i,
+    );
+    assert.throws(
+      () => resolveMeterFooterConfig({ meter: false, meterCmd: "" }),
+      /non-empty/i,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

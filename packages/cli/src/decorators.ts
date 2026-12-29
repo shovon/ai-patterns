@@ -16,7 +16,7 @@ import {
 } from "@ai-patterns/conversation";
 import type { Session } from "@ai-patterns/agent-loop";
 import type { Meter } from "./meter.ts";
-import { isRevertable, type FreehandSession } from "./session.ts";
+import { isRevertable, type DiskSession } from "./session.ts";
 
 export type HarnessNotice =
   | { readonly type: "turn_start"; readonly turn: number }
@@ -232,7 +232,7 @@ export const retryEmpty =
  * `transcript.json`, rolling `session` back to the pre-edit snapshot and retrying.
  */
 export const withRollback =
-  (session: FreehandSession) =>
+  (session: DiskSession) =>
   <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
     model: Takes<R, Out>,
   ): Takes<R, Out> =>
@@ -289,13 +289,13 @@ export type ResilientOptions = {
 };
 
 /**
- * Composes Freehand's standard resilient model pipeline (`Provider -> Provider`):
+ * Composes the standard resilient model pipeline (`Provider -> Provider`):
  * transient backoff -> empty-reply retry (with discarded-token billing) ->
  * HTTP 400 transcript rollback -> logical turn metering & `turn_start` notice.
  */
 export const resilient = (
   model: Provider<AnyMessage, Part>,
-  session: FreehandSession,
+  session: DiskSession,
   meter: Meter,
   onNotice?: NoticeSink,
   opts: ResilientOptions = {},

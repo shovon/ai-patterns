@@ -1,7 +1,7 @@
 {
   "name": "@ai-patterns/cli",
   "version": "0.5.0",
-  "description": "Interactive terminal UI, headless CLI (-p), and JSONL RPC stdio server wrapping the Freehand harness on @ai-patterns/* and @earendil-works/pi-tui.",
+  "description": "Interactive terminal UI, headless CLI (-p), and JSONL RPC stdio server built on @ai-patterns/* and @earendil-works/pi-tui.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
   "repository": {

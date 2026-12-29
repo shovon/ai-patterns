@@ -128,12 +128,12 @@ export function removeAuthEntry(
 
 // ── User preferences (`settings.json`) ──────────────────────────────────────
 
-export type FreehandSettings = {
+export type CliSettings = {
   readonly defaultModel?: string;
 };
 
 export function loadSettings(settingsFile: string): {
-  settings: FreehandSettings;
+  settings: CliSettings;
   error?: string;
 } {
   if (!existsSync(settingsFile)) return { settings: {} };
@@ -164,8 +164,8 @@ export function loadSettings(settingsFile: string): {
 
 export function saveSettings(
   settingsFile: string,
-  patch: Partial<FreehandSettings>,
-): FreehandSettings {
+  patch: Partial<CliSettings>,
+): CliSettings {
   let existing: Record<string, unknown> = {};
   if (existsSync(settingsFile)) {
     try {
