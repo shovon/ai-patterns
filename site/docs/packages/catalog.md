@@ -47,14 +47,13 @@ Builds a `ResolvedCatalog` over a validated `CatalogConfig`, a `Record<string, P
 ```ts
 export type ModelEntry = {
   readonly id: string;
-  readonly providerId: string;
   readonly baseId: string;
   readonly variant?: string;
   readonly variants: readonly string[];
   readonly name: string;
   readonly model: Provider<AnyMessage, Part>;
-  readonly price: Price;
   readonly meta?: ModelMeta;
+  readonly price: Price;
   readonly makeCheck?: (
     system: readonly TextPart[],
     tools: readonly ToolSpec[],
@@ -64,16 +63,16 @@ export type ModelEntry = {
 
 Key methods on `ResolvedCatalog`:
 
-- **`resolve(ref?)`** — Resolves `<provider>/<model>`, `<provider>/<model>:<variant>`, or `<provider>` (first model) into a ready-to-call `ModelEntry` whose `model` binds merged provider/model/variant `settings` and runs the target provider's `cleaned(messages)` automatically. Throws `MissingCredentialError` when a referenced provider lacks both env and stored credentials.
-- **`listModels()` / `listProviders()`** — Enumerates configured models and per-provider auth availability (`"env" | "auth" | "config"`).
-- **`pickAvailableDefault(preferred?)`** — Picks the first available model following precedence: explicit `preferred` → persisted `defaultModel` → `config.default` → first available configured provider/model.
-- **`setAuth(providerId, apiKey)` / `clearAuth(providerId)` / `setDefaultModel(ref)`** — Hot-rotates credentials and evicts the cached provider instance without restarting the host process.
+- **`resolve(ref?)`** — Resolves `<provider>/<model>`, `<provider>/<model>:<variant>`, or `<provider>` (first model), defaulting to `pickDefault()`, into a ready-to-call `ModelEntry` whose `model` binds merged provider/model/variant `settings` and runs the target provider's `cleaned(messages)` automatically. Throws `MissingCredentialError` when a provider configures `client.apiKey` as a `$ENV_VAR` reference that is unset in `env` and has no stored credential in `auth` (providers without a `$ENV_VAR` `client.apiKey` reference do not throw `MissingCredentialError`).
+- **`list()` / `providers()`** — Enumerates configured models (`CatalogListItem[]`) and per-provider auth availability (`ProviderListItem[]`, with `authSource: "env" | "auth" | "config" | "none"`).
+- **`pickAvailableDefault()` / `pickDefault()`** — `pickAvailableDefault()` returns the first available model following precedence: `defaultModel` (from options or `setDefaultModel()`) → `config.default` → first available model in `list()`, or `undefined` when none are ready. `pickDefault()` falls back to `defaultModel`, `config.default`, or the first listed model when none are available.
+- **`setAuth(providerId, apiKey)` / `clearAuth(providerId)` / `setDefaultModel(modelId)`** — Hot-rotates credentials and evicts the cached provider instance without restarting the host process.
 
 ### Schema Parsing & Merging
 
 - **`BUILTIN_CATALOG`** — Built-in Anthropic, OpenAI, and Gemini (OpenAI-compatible) defaults with pricing metadata and effort variants (`low`, `medium`, `high`).
 - **`parseCatalog(raw)`** — Validates an untrusted `models.json` object against the catalog schema.
-- **`mergeCatalogConfigs(base, overlay)`** — Deep-merges user provider overrides, custom gateways (Ollama, OpenRouter, LiteLLM), and model additions over `base`.
+- **`mergeCatalogConfigs(base, overlay)`** — Merges an overlay onto `base` at the provider level: new provider IDs (such as Ollama, OpenRouter, or LiteLLM) are added, matching provider IDs are replaced wholesale by the overlay's provider definition, and `overlay.default` overrides `base.default` when present.
 - **`resolveEnv(value, env?)`** — Recursively resolves `"$ENV_VAR"` placeholders in `client` config objects.
 
 ## Usage Costing (`addUsage` & `createMeter`)
