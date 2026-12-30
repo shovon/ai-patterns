@@ -36,6 +36,7 @@ export const sidebar: DefaultTheme.SidebarItem[] = [
       { text: "@ai-patterns/observer", link: "/packages/observer" },
       { text: "@ai-patterns/spans", link: "/packages/spans" },
       { text: "@ai-patterns/fallback", link: "/packages/fallback" },
+      { text: "@ai-patterns/cli", link: "/packages/cli" },
     ],
   },
   {
