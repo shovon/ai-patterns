@@ -101,6 +101,11 @@ child.stdout.on("data", (chunk) => {
     if (!line.trim()) continue;
 
     const msg = JSON.parse(line);
+    if (msg.type === "response" && !msg.ok) {
+      console.error(msg.error);
+      child.stdin.end();
+      return;
+    }
     if (msg.type === "text_delta") process.stdout.write(msg.text);
 
     if (msg.type === "run_end" && msg.status === "approval_needed") {
@@ -198,11 +203,46 @@ Every `bash` tool call and `--meter-cmd` subprocess receives these read-only env
 
 ### Append-Only `events.jsonl` Mirror
 
-```sh
-# Mirror every JSONL response, RunnerEvent, and run_end stats record to disk
-aip --mode rpc --auto-approve < commands.jsonl \
-  | tee -a events.jsonl \
-  | jq -r 'select(.type == "text_delta") | .text'
+Because `aip --mode rpc` treats `stdin` EOF as a shutdown signal and aborts any in-flight run, keep `stdin` open until the terminal `run_end` event arrives before closing it (avoid piping a finite file directly via `< commands.jsonl`):
+
+```js
+// audit-mirror.mjs — stream every RPC record to events.jsonl until run_end
+import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+
+const audit = createWriteStream("events.jsonl", { flags: "a" });
+const child = spawn("aip", ["--mode", "rpc", "--auto-approve"], {
+  stdio: ["pipe", "pipe", "inherit"],
+});
+
+let buf = "";
+child.stdout.setEncoding("utf8");
+child.stdout.on("data", (chunk) => {
+  buf += chunk;
+  for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) {
+    const line = buf.slice(0, nl).replace(/\r$/, "");
+    buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+
+    audit.write(`${line}\n`);
+    const msg = JSON.parse(line);
+    if (msg.type === "response" && !msg.ok) {
+      console.error(msg.error);
+      child.stdin.end();
+      return;
+    }
+    if (msg.type === "text_delta") process.stdout.write(msg.text);
+    if (msg.type === "run_end") {
+      process.stdout.write("\n");
+      child.stdin.end();
+    }
+  }
+});
+
+child.on("close", () => audit.end());
+child.stdin.write(
+  `${JSON.stringify({ type: "prompt", id: "p1", input: "Summarize git log -n 5" })}\n`,
+);
 ```
 
 ### Mirroring `run_end` & `get_messages` Into SQLite
@@ -322,6 +362,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029` inside JSON strings).
 - **Correlation:** Every command accepts an optional string `id` echoed on its `{"type":"response","id"?:...,"command":...,"ok":true,"data"?:...}` or `{"type":"response","id"?:...,"command"?:...,"ok":false,"error":...}` record.
 - **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start`, canonical `RunnerEvent`s, and a terminal `run_end`. Overlapping runs reject with `ok: false`.
+- **Shutdown on `stdin` EOF:** Closing `stdin` triggers server shutdown and aborts any active run, so clients must keep `stdin` open until the terminal `run_end` arrives before closing it.
 
 | Direction | Records |
 | --- | --- |
