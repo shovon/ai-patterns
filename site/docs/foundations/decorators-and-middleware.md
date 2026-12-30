@@ -87,4 +87,4 @@ Decorators work best when the underlying contract stays intact. Stop adding wrap
 - [Middleware Around an Agent](/patterns/middleware) — Concrete `askedWith`, `reported`, `guarded`, and `capped` wrappers across all three seams.
 - [Tracing Providers](/patterns/tracing) — Non-invasive lifecycle observation (`asked`, `chunk`, `finished`, `failed`, `left`) with `@ai-patterns/observer`.
 - [Custom Agent Loop](/patterns/agent-loop) — Unpacking `loop()` and `@ai-patterns/agent-loop` primitives when a plain loop is clearer than wrapping `agentLoop()`.
-- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough composing `agentWith()`, a disk-backed `Session`, `withRollback()`, `meter.counting()`, and `capped()`.
+- [Freehand Agent Harness](/patterns/freehand/) — End-to-end walkthrough composing `agentWith()`, a disk-backed `Session`, `pipe()`, `retryTransient()`, `retryEmpty()`, `withRollback()`, `withMeter()`, `capped()`, and `withPromptGuard()`.

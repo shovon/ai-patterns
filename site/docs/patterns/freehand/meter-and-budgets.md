@@ -12,14 +12,14 @@ Appending the meter line onto the trailing `ToolResult` inside `freehandSession.
 - **One footer per turn:** Even if the model emits multiple `bash` calls in one turn, only the final `ToolResult` carries the `[harness]` line.
 - **Clean UI / tool streams:** Because `loopWith()` yields each raw `ToolResult` *before* calling `session.commitTurn()`, live UI streams and error objects stay free of `[harness]` lines while committed history keeps them for the model.
 
-## Meter & Budget Decorators (`meter.ts`)
+## Meter Decorator & Guards (`meter.ts`, `createMeter`, `capped`, `withPromptGuard`)
 
-Split metering into a **pure functional core** (`addUsage` and `defaultLine`) and two thin `Provider` decorators (`meter.counting` and `capped`), keeping tools untouched (see [Decorators & Middleware](/foundations/decorators-and-middleware)):
+Usage accounting and outer loop guards live in reusable packages, leaving only the `[harness]` formatter and a ten-line `Provider -> Provider` decorator to write in `meter.ts` (see [Decorators & Middleware](/foundations/decorators-and-middleware)):
 
-- **`addUsage(spent, usage, price)`:** Pure token/cost reducer. In `@ai-patterns/conversation`, `Usage.input` already includes `cacheRead` and `cacheWrite`, so fresh uncached tokens are `Math.max(0, input - cacheRead - cacheWrite)`.
-- **`meter.counting(provider)`:** Inner `Provider -> Provider` decorator that folds `chunk.usage` on every `End` chunk without altering the stream.
-- **`meter.line()` & `meter.stats()`:** Exposes the formatted `[harness]` status line (passed as `footer: meter.line` into `freehandSession()`) and current `{ turn, context, in, cached, out, dollars, elapsedMs }` for budget checks.
-- **`capped(provider, checkBudget)`:** Outer `Provider -> Provider` decorator that invokes `checkBudget()` after an `End` chunk only when the turn requests more work (tool calls or `reason === "pause"`), so a final answer on the last allowed turn still completes cleanly while a runaway loop stops before executing more tools.
+- **`createMeter(price, defaultLine)`** (`@ai-patterns/catalog`): Wraps the pure [`addUsage()`](/packages/catalog#usage-costing-addusage-createmeter) reducer (`fresh = Math.max(0, input - cacheRead - cacheWrite)` because `@ai-patterns/conversation` normalizes `Usage.input` to include cached tokens). Exposes `record(usage, countTurn?)`, `stats()`, `line()`, `setPrice()`, and `reset()`.
+- **`withMeter(meter)` (`meter.ts`)**: Thin `Provider -> Provider` decorator that records accepted `End.usage` on `meter` without altering the stream.
+- **`capped(checkBudget)`** (`@ai-patterns/agent-loop`): Outer `Provider -> Provider` guard that invokes `checkBudget(turn)` (1-indexed per-prompt turn count) after each `End` chunk only when the turn requests more work (tool calls or `reason === "pause"`), so a final answer on the last allowed turn still completes cleanly while a runaway loop stops before executing more tools.
+- **`withPromptGuard(session)`** (`@ai-patterns/agent-loop`): Outer `Session` safety guard that snapshots `session.messages()` on entry and rolls back to `beforePrompt` if a fatal error or abort occurs before progress—or would leave an orphaned `tool_call` or trailing unanswered `"user"` message on disk.
 
 <<< ./meter.ts#meter
 
@@ -42,7 +42,7 @@ Document the `file` part format for injecting images/screenshots into `transcrip
 
 ## Wiring the Composition Root (`main.ts`)
 
-No wrapper factory or options bag is needed—compose `freehandSession`, `meter.counting`, `withRollback`, `agentWith`, and `capped` directly in five lines at the entry point:
+No wrapper factory or options bag is needed—compose the model pipeline and agent pipeline directly with `pipe()` at the entry point:
 
 ```ts
 // main.ts (composition root)
@@ -56,7 +56,14 @@ import {
   type Part,
   type Provider,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
+import { agentWith, capped, withPromptGuard } from "@ai-patterns/agent-loop";
+import {
+  pipe,
+  retryEmpty,
+  retryTransient,
+  withRollback,
+} from "@ai-patterns/resilience";
+import { createMeter } from "@ai-patterns/catalog";
 import {
   anthropic,
   params,
@@ -64,9 +71,9 @@ import {
   type AnthropicSettings,
 } from "@ai-patterns/provider-anthropic";
 import { bashIn } from "./bash.ts";
-import { capped, createMeter } from "./meter.ts";
-import { freehandSystem, isRevertable } from "./transcript.ts";
-import { freehandSession, strictSequential, withRollback } from "./step-5.ts";
+import { defaultLine, withMeter } from "./meter.ts";
+import { freehandSystem } from "./transcript.ts";
+import { freehandSession, strictSequential } from "./step-5.ts";
 
 if (import.meta.main) {
   const cwd = process.cwd();
@@ -79,7 +86,10 @@ if (import.meta.main) {
   };
   const model: Provider<AnyMessage, Part> = (req) =>
     claude({ ...(req as Omit<AnthropicRequest, "settings">), settings });
-  const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+  const meter = createMeter(
+    { input: 4, cached: 0.2, caching: 5, output: 20 },
+    defaultLine,
+  );
   const tools = [bashIn(cwd)];
   const specs = tools.map((t) => t.spec);
   const system = freehandSystem(file, cwd);
@@ -90,21 +100,29 @@ if (import.meta.main) {
       tools: specs,
       settings,
     });
-  const checkBudget = () => {
-    const { turn, dollars } = meter.stats();
-    if (turn >= 30) throw new Error("maxTurns (30) reached");
-    if (dollars >= 5) throw new Error("maxDollars ($5) reached");
-  };
 
   const session = freehandSession({ file, check, footer: meter.line });
-  const counted = meter.counting(model);
-  const backed = withRollback(
-    counted,
-    session.accept,
-    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  const resilientModel = pipe(
+    model,
+    retryTransient(),
+    retryEmpty({
+      onDiscard: (end) => {
+        if (end.usage) meter.record(end.usage, false);
+      },
+    }),
+    withRollback(session),
+    withMeter(meter),
   );
-  const loop = agentWith(backed, tools, session, strictSequential);
-  const agent = capped(loop, checkBudget);
+  const agent = pipe(
+    agentWith(resilientModel, tools, session, strictSequential),
+    capped((turn) => {
+      if (turn >= 30) throw new Error("maxTurns (30) reached");
+      if (meter.stats().dollars >= 5) {
+        throw new Error("maxDollars ($5) reached");
+      }
+    }),
+    withPromptGuard(session),
+  );
 
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
@@ -119,11 +137,17 @@ if (import.meta.main) {
 }
 ```
 
-Notice the decorator stacking order: `meter.counting` sits inside `withRollback` (so rejected HTTP `400` calls are not double-counted), `withRollback` sits inside `agentWith` (so retries stay transparent to the loop), and `capped` sits outside `agentWith` (counting cumulative spend across all turns). Because every layer speaks the same `Provider` interface, adding `traced()` or `fallback()`—or dropping `capped()`—is adding or deleting one line at the root rather than waiting for a new option on a wrapper object.
+Notice the decorator stacking order (see [Composition Roots & Anti-Patterns](/foundations/composition-roots-and-anti-patterns)):
+
+- **`withMeter(meter)` sits *outside* `retryTransient()`, `retryEmpty()`, and `withRollback()`:** Failed HTTP `400`/`5xx` attempts and discarded empty replies never increment `meter.stats().turn`, while `retryEmpty({ onDiscard })` still bills discarded tokens via `meter.record(end.usage, false)` so dollar spend stays exact.
+- **`withRollback(session)` sits *inside* `agentWith()`:** HTTP `400` rollbacks recover transparently without ending the agent loop.
+- **`capped()` and `withPromptGuard(session)` sit *outside* `agentWith()`:** `capped()` enforces per-prompt turn limits and cumulative dollar spend across the full loop, and `withPromptGuard(session)` guarantees `transcript.json` never ends with a dangling prompt or orphaned `tool_call` on fatal errors or aborts.
+
+Because every layer speaks the same `Provider` interface, adding `traced()` or `fallback()`—or dropping `capped()`—is adding or deleting one line inside `pipe()` rather than waiting for a new option on a wrapper object.
 
 ## Sanity Check: Pure Pricing Math
 
-Test `addUsage()` and `defaultLine()` directly with no mocks or network calls:
+Test `@ai-patterns/catalog`'s `addUsage()` and `defaultLine()` directly with no mocks or network calls:
 
 <<< ./freehand.test.ts#test-ch6-meter
 

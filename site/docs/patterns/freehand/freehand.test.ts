@@ -17,6 +17,8 @@ import { fileURLToPath } from "node:url";
 import {
   isText,
   isToolResult,
+  restoreNative,
+  stripForStorage,
   text,
   textPart,
   user,
@@ -28,40 +30,48 @@ import {
   type ReasoningPart,
   type ToolResult,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
+import {
+  agentWith,
+  capped,
+  memorySession,
+  withPromptGuard,
+} from "@ai-patterns/agent-loop";
+import {
+  isRevertable,
+  pipe,
+  retryEmpty,
+  retryTransient,
+  withRollback,
+} from "@ai-patterns/resilience";
+import {
+  addUsage,
+  createMeter,
+  EMPTY_SPENT,
+  type Price,
+} from "@ai-patterns/catalog";
 import { params, type AnthropicRequest } from "@ai-patterns/provider-anthropic";
 import { calls, standIn, toldSince } from "../stand-ins.ts";
 import { bashSimpleIn } from "./bash-simple.ts";
 import { bashIn, cleanEnv, clipOutput } from "./bash.ts";
-import {
-  addUsage,
-  capped,
-  createMeter,
-  defaultLine,
-  EMPTY_SPENT,
-  type Price,
-} from "./meter.ts";
+import { defaultLine, withMeter } from "./meter.ts";
 import {
   editableSystem,
   freehandSystem,
-  isHttp400,
-  isRevertable,
   parseHistory,
   read,
-  restoreNative,
-  stripForDisc,
   write,
 } from "./transcript.ts";
-import { memorySession, strictSequential } from "./step-2.ts";
+import { strictSequential } from "./step-2.ts";
 import { naiveDiskSession } from "./step-3.ts";
 import { validatedDiskSession } from "./step-4.ts";
-import { freehandSession, retryEmpty, withRollback } from "./step-5.ts";
+import { freehandSession } from "./step-5.ts";
 import {
   bashIn as mainBashIn,
+  defaultLine as mainDefaultLine,
   freehandSession as mainFreehandSession,
   freehandSystem as mainSystem,
   strictSequential as mainStrictSequential,
-  withRollback as mainWithRollback,
+  withMeter as mainWithMeter,
 } from "./main.ts";
 
 const withTempDir = async (fn: (dir: string) => Promise<void>) => {
@@ -95,7 +105,7 @@ const checkStep2 = async (dir: string) => {
 };
 // #endregion test-ch2
 
-test("Chapter 2: bashSimpleIn + agentWith in-memory session", async () => {
+test("Chapter 2: bashSimpleIn + agentWith + memorySession", async () => {
   await withTempDir(checkStep2);
 });
 
@@ -289,12 +299,8 @@ test("Chapter 5: in-flight reply protection lets bash append a user message clea
     });
 
     const session = freehandSession({ file });
-    const backed = withRollback(
-      fakeModel,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    );
-    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+    const resilientModel = pipe(fakeModel, withRollback(session));
+    const agent = agentWith(resilientModel, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -308,7 +314,7 @@ test("Chapter 5: in-flight reply protection lets bash append a user message clea
   });
 });
 
-test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_call details, and usage", () => {
+test("Chapter 5: stripForStorage removes reasoning, vendor thinking, details, tool_call details, and usage", () => {
   const reasoning: ReasoningPart = { type: "reasoning", text: "hmm" };
   const thinking: NativePart = {
     type: "native",
@@ -338,7 +344,7 @@ test("Chapter 5: stripForDisc removes reasoning, vendor thinking, details, tool_
     },
   ];
 
-  const stripped = stripForDisc(input);
+  const stripped = stripForStorage(input);
   // Reasoning-only model turn is dropped completely so no empty `content: []` turn is written.
   assert.equal(stripped.length, 2);
   const modelMsg = stripped[1]!;
@@ -376,12 +382,8 @@ const checkHttp400Rollback = async (dir: string) => {
   };
 
   const session = freehandSession({ file });
-  const backed = withRollback(
-    flakyModel,
-    session.accept,
-    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-  );
-  const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+  const resilientModel = pipe(flakyModel, withRollback(session));
+  const agent = agentWith(resilientModel, [bashSimpleIn(dir)], session, strictSequential);
 
   const output = await text(
     agent({
@@ -395,27 +397,31 @@ const checkHttp400Rollback = async (dir: string) => {
 };
 // #endregion test-ch5-400
 
-test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' continuation", async () => {
+test("Chapter 5: HTTP 400 rollback, isRevertable exclusions, retryEmpty, policy enforcement, and pause continuation", async () => {
   await withTempDir(checkHttp400Rollback);
 
-  assert.equal(isHttp400({ status: 400 }), true);
-  assert.equal(isHttp400({ statusCode: 400 }), true);
-  assert.equal(isHttp400(new Error("INVALID_ARGUMENT: bad part")), true);
-  assert.equal(isHttp400({ status: 429 }), false);
-  assert.equal(
-    isHttp400(new Error("400 Request blocked due to prohibited content guidelines.")),
-    false,
-  );
+  // `@ai-patterns/resilience`'s `isRevertable` excludes policy blocks and context-length overflows.
+  assert.equal(isRevertable({ status: 400 }), true);
+  assert.equal(isRevertable({ statusCode: 400 }), true);
+  assert.equal(isRevertable(new Error("INVALID_ARGUMENT: bad part")), true);
   assert.equal(isRevertable(new TypeError("bad tool_result")), true);
-  assert.equal(isRevertable(new Error("anthropic: bad message")), true);
+  assert.equal(isRevertable({ status: 429 }), false);
+  assert.equal(isRevertable({ status: 503 }), false);
   assert.equal(
-    isRevertable(new Error("gemini: Request blocked due to prohibited content guidelines.")),
+    isRevertable(new Error("400 Request blocked due to prohibited content guidelines.")),
     false,
   );
-  assert.equal(isRevertable({ status: 503 }), false);
+  assert.equal(
+    isRevertable(
+      Object.assign(new Error("prompt is too long: 210000 tokens > 200000 maximum"), {
+        status: 400,
+      }),
+    ),
+    false,
+  );
 
   // `retryEmpty()` retries silent empty replies without committing empty turns to Session,
-  // passes through `pause`/`length`, and gives up cleanly after `maxRetries`.
+  // and gives up cleanly after `maxRetries`.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
     let callsCount = 0;
@@ -429,7 +435,12 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
       yield { type: "end", reason: "stop" } satisfies End;
     };
     const session = freehandSession({ file });
-    const agent = agentWith(retryEmpty(emptyOnce, 2), [bashSimpleIn(dir)], session, strictSequential);
+    const agent = agentWith(
+      pipe(emptyOnce, retryEmpty({ maxRetries: 2 })),
+      [bashSimpleIn(dir)],
+      session,
+      strictSequential,
+    );
     const out = await text(
       agent({
         system: freehandSystem(file),
@@ -447,7 +458,7 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
       yield { type: "end", reason: "unknown" } satisfies End;
     };
     await assert.rejects(
-      text(retryEmpty(alwaysEmpty, 2)({ messages: [user(textPart("hi"))] })),
+      text(retryEmpty({ maxRetries: 2 })(alwaysEmpty)({ messages: [user(textPart("hi"))] })),
       /model stopped early: unknown/,
     );
     assert.equal(exhaustedCalls, 3);
@@ -467,7 +478,7 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
       { from: "model", content: [textPart("checking"), signedCall], end: "stop" },
       { from: "tool", content: [{ type: "tool_result", id: "c1", content: [textPart("hi")] }] },
     ];
-    const edited = stripForDisc(liveWithDetails);
+    const edited = stripForStorage(liveWithDetails);
     // Simulate model editing visible text on that same post-last-user model turn.
     edited[1] = {
       from: "model",
@@ -507,12 +518,8 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
         }
       },
     });
-    const backed = withRollback(
-      fakeModel,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    );
-    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+    const resilientModel = pipe(fakeModel, withRollback(session));
+    const agent = agentWith(resilientModel, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -542,12 +549,8 @@ test("Chapter 5: HTTP 400 rollback, policy enforcement, and end === 'pause' cont
     };
 
     const session = freehandSession({ file });
-    const backed = withRollback(
-      pausingModel,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-    );
-    const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+    const resilientModel = pipe(pausingModel, withRollback(session));
+    const agent = agentWith(resilientModel, [bashSimpleIn(dir)], session, strictSequential);
 
     const output = await text(
       agent({
@@ -593,13 +596,13 @@ const checkMeterMath = () => {
 };
 // #endregion test-ch6-meter
 
-test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, bashIn, and capped budgets", async () => {
+test("Chapter 6: pure addUsage, withMeter outside retryEmpty, Channel 2/3 separation, capped, and withPromptGuard", async () => {
   checkMeterMath();
 
   // Channel 2/3 separation + one [harness] footer per turn even on multi-call turns.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
-    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 }, defaultLine);
     let hits = 0;
 
     const fakeModel: Provider<AnyMessage, Part> = async function* ({ messages }) {
@@ -624,13 +627,18 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
     };
 
     const session = freehandSession({ file, footer: meter.line });
-    const counted = meter.counting(fakeModel);
-    const backed = withRollback(
-      counted,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    const resilientModel = pipe(
+      fakeModel,
+      retryTransient(),
+      retryEmpty({
+        onDiscard: (end) => {
+          if (end.usage) meter.record(end.usage, false);
+        },
+      }),
+      withRollback(session),
+      withMeter(meter),
     );
-    const agent = agentWith(backed, [bashIn(dir)], session, strictSequential);
+    const agent = agentWith(resilientModel, [bashIn(dir)], session, strictSequential);
 
     const streamedResults: ToolResult[] = [];
     let finalText = "";
@@ -660,10 +668,65 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
     assert.match(finalText, /first \|\| boom\n+\(exit 2\)\n\[harness\] turn 1/);
   });
 
+  // `withMeter` outside `retryEmpty({ onDiscard })` bills discarded tokens without incrementing `turn`.
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    const meter = createMeter({ input: 10, cached: 0, caching: 0, output: 20 }, defaultLine);
+    let attempts = 0;
+
+    const emptyThenOk: Provider<AnyMessage, Part> = async function* () {
+      attempts++;
+      if (attempts === 1) {
+        yield { type: "reasoning", text: "thinking..." } satisfies ReasoningPart;
+        yield {
+          type: "end",
+          reason: "unknown",
+          usage: { input: 1_000, output: 200 },
+        } satisfies End;
+        return;
+      }
+      yield textPart("Final answer.");
+      yield {
+        type: "end",
+        reason: "stop",
+        usage: { input: 1_000, output: 100 },
+      } satisfies End;
+    };
+
+    const session = freehandSession({ file, footer: meter.line });
+    const resilientModel = pipe(
+      emptyThenOk,
+      retryEmpty({
+        onDiscard: (end) => {
+          if (end.usage) meter.record(end.usage, false);
+        },
+      }),
+      withRollback(session),
+      withMeter(meter),
+    );
+    const agent = agentWith(resilientModel, [bashIn(dir)], session, strictSequential);
+
+    const out = await text(
+      agent({
+        system: freehandSystem(file, dir),
+        messages: [...(await session.messages()), user(textPart("Answer cleanly."))],
+      }),
+    );
+
+    assert.equal(out, "Final answer.");
+    assert.equal(attempts, 2);
+    const stats = meter.stats();
+    assert.equal(stats.turn, 1);
+    assert.equal(stats.in, 2_000);
+    assert.equal(stats.out, 300);
+    // (2000 * 10 + 300 * 20) / 1e6 = 0.026
+    assert.ok(Math.abs(stats.dollars - 0.026) < 1e-9);
+  });
+
   // `capped()` lets a final answer on the last allowed turn succeed, and stops runaway tool turns.
   await withTempDir(async (dir) => {
     const file = join(dir, "transcript.json");
-    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 }, defaultLine);
     const loopingModel: Provider<AnyMessage, Part> = async function* () {
       yield calls("c1", "bash", { command: "echo loop" });
       yield {
@@ -674,16 +737,17 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
     };
 
     const session = freehandSession({ file, footer: meter.line });
-    const counted = meter.counting(loopingModel);
-    const backed = withRollback(
-      counted,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    const resilientModel = pipe(
+      loopingModel,
+      withRollback(session),
+      withMeter(meter),
     );
-    const loop = agentWith(backed, [bashIn(dir)], session, strictSequential);
-    const agent = capped(loop, () => {
-      if (meter.stats().turn >= 1) throw new Error("maxTurns (1) reached");
-    });
+    const agent = pipe(
+      agentWith(resilientModel, [bashIn(dir)], session, strictSequential),
+      capped((turn) => {
+        if (turn >= 1) throw new Error("maxTurns (1) reached");
+      }),
+    );
 
     await assert.rejects(
       text(
@@ -697,16 +761,39 @@ test("Chapter 6: pure addUsage, meter.counting, Channel 2/3 footer separation, b
   });
 
   // `capped()` directly tested on final turn vs. tool turn.
-  const finalOnLimit = capped(
-    standIn(() => [textPart("done")]),
-    () => {
-      throw new Error("should not fire on final answer");
-    },
-  );
+  const finalOnLimit = capped(() => {
+    throw new Error("should not fire on final answer");
+  })(standIn(() => [textPart("done")]));
   assert.equal(
     await text(finalOnLimit({ messages: [user(textPart("hi"))] })),
     "done",
   );
+
+  // `withPromptGuard(session)` rolls `transcript.json` back cleanly when a request fails before progress.
+  await withTempDir(async (dir) => {
+    const file = join(dir, "transcript.json");
+    const session = freehandSession({ file });
+    session.set([user(textPart("Previous question.")), { from: "model", content: [textPart("Previous answer.")], end: "stop" }]);
+
+    const brokenModel: Provider<AnyMessage, Part> = async function* () {
+      throw new Error("network down");
+    };
+    const agent = pipe(
+      agentWith(brokenModel, [bashIn(dir)], session, strictSequential),
+      withPromptGuard(session),
+    );
+
+    await assert.rejects(
+      text(
+        agent({
+          system: freehandSystem(file, dir),
+          messages: [...(await session.messages()), user(textPart("New prompt that fails."))],
+        }),
+      ),
+      /network down/,
+    );
+    assert.equal(read(file).length, 2);
+  });
 });
 
 test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and standalone main.ts with real Anthropic params()", async () => {
@@ -739,7 +826,7 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
   // Standalone main.ts end-to-end with real Anthropic params() pre-flight validation
   await withTempDir(async (dir) => {
     const file = join(dir, "session", "transcript.json");
-    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+    const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 }, mainDefaultLine);
     const tools = [mainBashIn(dir)];
     const specs = tools.map((t) => t.spec);
     const system = mainSystem(file, dir);
@@ -776,13 +863,24 @@ test("Chapter 6 & 7: clipOutput, cleanEnv secret isolation, atomic write, and st
         }),
       footer: meter.line,
     });
-    const counted = meter.counting(fakeModel);
-    const backed = mainWithRollback(
-      counted,
-      session.accept,
-      (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+    const resilientModel = pipe(
+      fakeModel,
+      retryTransient(),
+      retryEmpty({
+        onDiscard: (end) => {
+          if (end.usage) meter.record(end.usage, false);
+        },
+      }),
+      withRollback(session),
+      mainWithMeter(meter),
     );
-    const agent = agentWith(backed, tools, session, mainStrictSequential);
+    const agent = pipe(
+      agentWith(resilientModel, tools, session, mainStrictSequential),
+      capped((turn) => {
+        if (turn >= 30) throw new Error("maxTurns (30) reached");
+      }),
+      withPromptGuard(session),
+    );
 
     const output = await text(
       agent({
@@ -822,7 +920,7 @@ test("Chapter 5 & 7: mid-loop compaction preserves native blocks across tool tur
       content: [{ type: "tool_result", id: "c1", content: [textPart("huge output")] }],
     },
   ];
-  const edited = stripForDisc(live);
+  const edited = stripForStorage(live);
   edited[2] = {
     from: "tool",
     content: [{ type: "tool_result", id: "c1", content: [textPart("[compacted]")] }],
@@ -836,12 +934,8 @@ test("Chapter 5 & 7: mid-loop compaction preserves native blocks across tool tur
       label: "step-5",
       make: (model: Provider<AnyMessage, Part>, dir: string, file: string) => {
         const session = freehandSession({ file });
-        const backed = withRollback(
-          model,
-          session.accept,
-          (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-        );
-        const agent = agentWith(backed, [bashSimpleIn(dir)], session, strictSequential);
+        const resilientModel = pipe(model, withRollback(session));
+        const agent = agentWith(resilientModel, [bashSimpleIn(dir)], session, strictSequential);
         return { agent, session };
       },
     },
@@ -849,12 +943,8 @@ test("Chapter 5 & 7: mid-loop compaction preserves native blocks across tool tur
       label: "main",
       make: (model: Provider<AnyMessage, Part>, dir: string, file: string) => {
         const session = mainFreehandSession({ file });
-        const backed = mainWithRollback(
-          model,
-          session.accept,
-          (err) => (isRevertable(err) ? session.rollback(err) : undefined),
-        );
-        const agent = agentWith(backed, [mainBashIn(dir)], session, mainStrictSequential);
+        const resilientModel = pipe(model, withRollback(session));
+        const agent = agentWith(resilientModel, [mainBashIn(dir)], session, mainStrictSequential);
         return { agent, session };
       },
     },
@@ -973,13 +1063,13 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
                 openai: [
                   firstExisting([
                     join(repoDir, "node_modules", "openai", "index.d.mts"),
-                    join(repoDir, "packages", "provider-openai", "node_modules", "openai", "index.d.mts"),
+                    join(packagesDir(repoDir), "provider-openai", "node_modules", "openai", "index.d.mts"),
                   ]),
                 ],
                 "@google/genai": [
                   firstExisting([
                     join(repoDir, "node_modules", "@google", "genai", "dist", "node", "node.d.ts"),
-                    join(repoDir, "packages", "provider-gemini", "node_modules", "@google", "genai", "dist", "node", "node.d.ts"),
+                    join(packagesDir(repoDir), "provider-gemini", "node_modules", "@google", "genai", "dist", "node", "node.d.ts"),
                   ]),
                 ],
               },
@@ -1011,6 +1101,8 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       }
     });
   };
+
+  const packagesDir = (root: string) => join(root, "packages");
 
   // Chapter 1: standalone single-turn snippet in index.md
   await typecheckStage("Chapter 1", {
@@ -1052,9 +1144,7 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "system-ch4"),
       extractRegion("transcript.ts", "naive-io"),
       extractRegion("transcript.ts", "parse-history"),
-      extractRegion("transcript.ts", "strip-for-disc"),
-      extractRegion("transcript.ts", "restore-native"),
-      extractRegion("transcript.ts", "is-http-400"),
+      extractRegion("transcript.ts", "write-atomic"),
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),
     "step-5.ts": extractRegion("step-5.ts", "run"),
@@ -1070,25 +1160,27 @@ test("Incremental walkthrough chapters 1–7 each typecheck independently", asyn
       extractRegion("transcript.ts", "freehand-system"),
       extractRegion("transcript.ts", "naive-io"),
       extractRegion("transcript.ts", "parse-history"),
-      extractRegion("transcript.ts", "strip-for-disc"),
-      extractRegion("transcript.ts", "restore-native"),
-      extractRegion("transcript.ts", "is-http-400"),
+      extractRegion("transcript.ts", "write-atomic"),
       extractRegion("transcript.ts", "revert"),
     ].join("\n\n"),
     "step-5.ts": extractRegion("step-5.ts", "run"),
     "main.ts": extractFirstTsFence("meter-and-budgets.md", "import.meta.main"),
   });
 
-  // Chapter 7: standalone copy-pasteable meter.ts + main.ts only
+  // Chapter 7: standalone copy-pasteable main.ts only
   await typecheckStage("Chapter 7", {
-    "meter.ts": extractRegion("meter.ts", "meter"),
     "main.ts": extractRegion("main.ts", "main"),
   });
 
-  // Chapter 7 (Swapping Providers): multi-provider composition root in complete-and-deploy.md
-  await typecheckStage("Chapter 7 (Swapping Providers)", {
-    "meter.ts": extractRegion("meter.ts", "meter"),
+  // Chapter 7 (Swapping Providers — Catalog): dynamic catalog swap in complete-and-deploy.md
+  await typecheckStage("Chapter 7 (Swapping Providers — Catalog)", {
     "main.ts": extractRegion("main.ts", "main"),
-    "swap.ts": extractFirstTsFence("complete-and-deploy.md", "makeTarget"),
+    "swap-catalog.ts": extractFirstTsFence("complete-and-deploy.md", "loadCatalogConfig"),
+  });
+
+  // Chapter 7 (Swapping Providers — Direct OpenAI): direct vendor swap in complete-and-deploy.md
+  await typecheckStage("Chapter 7 (Swapping Providers — Direct OpenAI)", {
+    "main.ts": extractRegion("main.ts", "main"),
+    "swap-openai.ts": extractFirstTsFence("complete-and-deploy.md", "openaiParams"),
   });
 });

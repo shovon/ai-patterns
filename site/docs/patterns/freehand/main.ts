@@ -15,17 +15,14 @@ import { dirname, resolve } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import {
   isEnd,
-  isNative,
-  isReasoning,
-  isText,
-  isToolCall,
   parseMessages,
+  restoreNative,
+  stripForStorage,
   text,
   textPart,
   toolFailure,
   user,
   type AnyMessage,
-  type End,
   type Part,
   type Provider,
   type Takes,
@@ -42,13 +39,26 @@ import {
 import {
   agentWith,
   attachTurn,
+  capped,
   sequential,
   tool,
+  withPromptGuard,
   type Answer,
   type Execute,
   type Session,
 } from "@ai-patterns/agent-loop";
-import { capped, createMeter } from "./meter.ts";
+import {
+  pipe,
+  retryEmpty,
+  retryTransient,
+  withRollback,
+  type RollbackHandle,
+} from "@ai-patterns/resilience";
+import {
+  createMeter,
+  type Meter,
+  type MeterStats,
+} from "@ai-patterns/catalog";
 
 export type Validate = (req: {
   system: readonly TextPart[];
@@ -216,103 +226,6 @@ export const bashWith = (exec: ShellExecutor) =>
 export const bashIn = (cwd: string, env: NodeJS.ProcessEnv = cleanEnv()) =>
   bashWith(localExec(cwd, env));
 
-export const stripForDisc = (
-  messages: readonly AnyMessage[],
-): AnyMessage[] =>
-  messages.flatMap((m): AnyMessage[] => {
-    if (m.from !== "model") return [m];
-    const { details: _d, usage: _u, ...rest } = m;
-    const content = m.content
-      .filter((p) => !isReasoning(p) && !isNative(p))
-      .map((p) => {
-        if (isToolCall(p) && "details" in p) {
-          const { details: _td, ...partRest } = p as Record<string, unknown>;
-          return partRest as Part;
-        }
-        return p;
-      });
-    return content.length > 0 ? [{ ...rest, content }] : [];
-  });
-
-const callKey = (m: AnyMessage): string =>
-  m.from === "model"
-    ? m.content
-        .filter(isToolCall)
-        .map((c) => c.id)
-        .join("\0")
-    : "";
-
-export const restoreNative = (
-  edited: readonly AnyMessage[],
-  live: readonly AnyMessage[],
-): readonly AnyMessage[] => {
-  const byCall = new Map<string, Extract<AnyMessage, { from: "model" }>>();
-  for (const m of live) {
-    if (
-      m.from !== "model" ||
-      !m.content.some(
-        (p) => isNative(p) || (isToolCall(p) && p.details !== undefined),
-      )
-    ) {
-      continue;
-    }
-    const key = callKey(m);
-    if (key) byCall.set(key, m);
-  }
-  if (byCall.size === 0) return edited;
-
-  let lastUser = -1;
-  for (let i = edited.length - 1; i >= 0; i--) {
-    if (edited[i]!.from === "user") {
-      lastUser = i;
-      break;
-    }
-  }
-  return edited.map((m, i): AnyMessage => {
-    if (i <= lastUser || m.from !== "model") return m;
-    const orig = byCall.get(callKey(m));
-    if (!orig) return m;
-    if (JSON.stringify(stripForDisc([orig])) === JSON.stringify([m])) {
-      return orig;
-    }
-    const natives = m.content.some(isNative) ? [] : orig.content.filter(isNative);
-    const detailsByCallId = new Map(
-      orig.content
-        .filter(isToolCall)
-        .filter((c) => c.details !== undefined)
-        .map((c) => [c.id, c.details]),
-    );
-    const content = m.content.map((p): Part => {
-      if (!isToolCall(p) || p.details !== undefined) return p;
-      const details = detailsByCallId.get(p.id);
-      return details !== undefined ? { ...p, details } : p;
-    });
-    return { ...m, content: [...natives, ...content] };
-  });
-};
-
-export const isHttp400 = (err: unknown): boolean => {
-  const e = err as {
-    status?: number;
-    statusCode?: number;
-    message?: string;
-  } | null;
-  const msg = String(e?.message ?? "");
-  if (/prohibited.?content/i.test(msg)) return false;
-  if (e?.status === 400 || e?.statusCode === 400) return true;
-  return /\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg);
-};
-
-export const isRevertable = (err: unknown): boolean => {
-  const msg = String((err as { message?: string } | null)?.message ?? "");
-  if (/prohibited.?content/i.test(msg)) return false;
-  return (
-    isHttp400(err) ||
-    err instanceof TypeError ||
-    /^(anthropic|openai|gemini):/i.test(msg)
-  );
-};
-
 export const validateHistory = (
   messages: unknown,
   check?: (messages: readonly AnyMessage[]) => void,
@@ -339,7 +252,7 @@ export const read = (
 export const write = (file: string, messages: readonly AnyMessage[]) => {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(stripForDisc(messages), null, 2));
+  writeFileSync(tmp, JSON.stringify(stripForStorage(messages), null, 2));
   renameSync(tmp, file);
 };
 
@@ -369,67 +282,18 @@ export const appendRevertNotice = (
   ];
 };
 
-export const retryEmpty =
-  <R, Out extends Part>(
-    model: Takes<R, Out>,
-    maxRetries = 2,
-  ): Takes<R, Out> =>
-  async function* (request) {
-    for (let attempt = 0; ; attempt++) {
-      const buffered: (Out | End)[] = [];
-      let hasContent = false;
-      let keepEmpty = false;
-      for await (const chunk of model(request)) {
-        if (
-          (isText(chunk) && chunk.text.trim() !== "") ||
-          isToolCall(chunk)
-        ) {
-          hasContent = true;
-        }
-        if (
-          isEnd(chunk) &&
-          (chunk.reason === "pause" || chunk.reason === "length")
-        ) {
-          keepEmpty = true;
-        }
-        if (hasContent) {
-          if (buffered.length > 0) {
-            yield* buffered;
-            buffered.length = 0;
-          }
-          yield chunk;
-        } else {
-          buffered.push(chunk);
-        }
-      }
-      if (hasContent || keepEmpty || attempt >= maxRetries) {
-        yield* buffered;
-        return;
-      }
-    }
-  };
+export const defaultLine = (s: MeterStats) =>
+  `[harness] turn ${s.turn} | context ${s.context} tokens | ` +
+  `total in ${s.in} (cached ${s.cached}) out ${s.out} | ` +
+  `$${s.dollars.toFixed(2)} | ${(s.elapsedMs / 60_000).toFixed(1)} min elapsed`;
 
-export const withRollback =
-  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
-    model: Takes<R, Out>,
-    onAccept: () => void,
-    onReject: (err: unknown) => readonly AnyMessage[] | undefined,
-  ): Takes<R, Out> =>
+export const withMeter =
+  (meter: Meter) =>
+  <R, Out extends Part>(provider: Takes<R, Out>): Takes<R, Out> =>
   async function* (request) {
-    let accepted = false;
-    try {
-      for await (const chunk of model(request)) {
-        if (!accepted) {
-          accepted = true;
-          onAccept();
-        }
-        yield chunk;
-      }
-    } catch (err) {
-      if (accepted) throw err;
-      const recovered = onReject(err);
-      if (!recovered) throw err;
-      yield* model({ ...request, messages: recovered });
+    for await (const chunk of provider(request)) {
+      if (isEnd(chunk)) meter.record(chunk.usage, true);
+      yield chunk;
     }
   };
 
@@ -449,10 +313,7 @@ export type FreehandSessionOptions = {
   footer?: () => string;
 };
 
-export type FreehandSession = Session & {
-  accept: () => void;
-  rollback: (err: unknown) => readonly AnyMessage[] | undefined;
-};
+export type FreehandSession = Session & RollbackHandle;
 
 export function freehandSession({
   file,
@@ -461,12 +322,12 @@ export function freehandSession({
   footer,
 }: FreehandSessionOptions): FreehandSession {
   let live: readonly AnyMessage[] = read(file, check);
-  let disk: readonly AnyMessage[] = stripForDisc(live);
+  let disk: readonly AnyMessage[] = stripForStorage(live);
   let fallback: readonly AnyMessage[] | undefined;
 
   const project = (next: readonly AnyMessage[]) => {
     live = next;
-    disk = stripForDisc(next);
+    disk = stripForStorage(next);
     write(file, disk);
   };
 
@@ -534,7 +395,10 @@ if (import.meta.main) {
   };
   const model: Provider<AnyMessage, Part> = (req) =>
     claude({ ...(req as Omit<AnthropicRequest, "settings">), settings });
-  const meter = createMeter({ input: 4, cached: 0.2, caching: 5, output: 20 });
+  const meter = createMeter(
+    { input: 4, cached: 0.2, caching: 5, output: 20 },
+    defaultLine,
+  );
   const tools = [bashIn(cwd)];
   const specs = tools.map((t) => t.spec);
   const system = freehandSystem(file, cwd);
@@ -545,22 +409,29 @@ if (import.meta.main) {
       tools: specs,
       settings,
     });
-  const checkBudget = () => {
-    const { turn, dollars } = meter.stats();
-    if (turn >= 30) throw new Error("maxTurns (30) reached");
-    if (dollars >= 5) throw new Error("maxDollars ($5) reached");
-  };
 
   const session = freehandSession({ file, check, footer: meter.line });
-  const counted = meter.counting(model);
-  const retried = retryEmpty(counted);
-  const backed = withRollback(
-    retried,
-    session.accept,
-    (err) => (isRevertable(err) ? session.rollback(err) : undefined),
+  const resilientModel = pipe(
+    model,
+    retryTransient(),
+    retryEmpty({
+      onDiscard: (end) => {
+        if (end.usage) meter.record(end.usage, false);
+      },
+    }),
+    withRollback(session),
+    withMeter(meter),
   );
-  const loop = agentWith(backed, tools, session, strictSequential);
-  const agent = capped(loop, checkBudget);
+  const agent = pipe(
+    agentWith(resilientModel, tools, session, strictSequential),
+    capped((turn) => {
+      if (turn >= 30) throw new Error("maxTurns (30) reached");
+      if (meter.stats().dollars >= 5) {
+        throw new Error("maxDollars ($5) reached");
+      }
+    }),
+    withPromptGuard(session),
+  );
 
   const prompt =
     process.argv.slice(2).join(" ") || "What Node version is installed here?";
