@@ -23,6 +23,7 @@ import {
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
+import { parsePromptInput } from "./io.ts";
 import {
   createRunner,
   type Runner,
@@ -148,21 +149,6 @@ const serializeNotice = (notice: HarnessNotice): RpcNotice | undefined => {
     case "transcript_reverted":
       return { type: "transcript_reverted", error: errorMessage(notice.error) };
   }
-};
-
-const isPromptPart = (v: unknown): v is TextPart | FilePart =>
-  isPlainObject(v) &&
-  ((v.type === "text" && typeof v.text === "string") ||
-    (v.type === "file" &&
-      typeof v.mediaType === "string" &&
-      (typeof v.data === "string" || typeof v.url === "string")));
-
-const parsePromptInput = (v: unknown): string | readonly (TextPart | FilePart)[] | undefined => {
-  if (typeof v === "string") return v.trim().length > 0 ? v : undefined;
-  if (Array.isArray(v) && v.length > 0 && v.every(isPromptPart)) {
-    return v.some((p) => p.type === "file" || p.text.trim().length > 0) ? v : undefined;
-  }
-  return undefined;
 };
 
 const parseApprovalReply = (v: unknown): ApprovalReply | undefined => {

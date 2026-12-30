@@ -3,28 +3,61 @@
 // - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
 // - `-p` / `--print` (or piped stdin) drives `createRunner()` directly
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { ToolCall } from "@ai-patterns/conversation";
-import { buildCatalog, type ResolvedCatalog } from "@ai-patterns/catalog";
+import {
+  stripForStorage,
+  type AnyMessage,
+  type FilePart,
+  type TextPart,
+  type ToolCall,
+} from "@ai-patterns/conversation";
+import {
+  buildCatalog,
+  EMPTY_SPENT,
+  type ResolvedCatalog,
+} from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { cleanEnv, createBashTool } from "./bash.ts";
+import {
+  formatDoctorReport,
+  formatModelsList,
+  formatSessionsList,
+  parseMessagesStdin,
+  parsePartsStdin,
+  type DoctorInfo,
+  type ParsedMessagesInput,
+  type PrintResult,
+} from "./io.ts";
 import { defaultLine } from "./meter.ts";
 import {
   createRunner,
   type RunnerEvent,
 } from "./runner.ts";
-import { diskSession } from "./session.ts";
+import { diskSession, readTranscript } from "./session.ts";
 import {
+  createEphemeralSessionFile,
   latestSession,
+  listSessions,
   loadAuthStore,
   loadSettings,
   newSessionFile,
   resolveXdgPaths,
 } from "./store.ts";
 import { resolvePresentation, type HarnessTool } from "./tools.ts";
+
+export {
+  formatDoctorReport,
+  formatModelsList,
+  formatSessionsList,
+  parseMessagesStdin,
+  parsePartsStdin,
+  type DoctorInfo,
+  type ParsedMessagesInput,
+  type PrintResult,
+};
 
 export type {
   RpcCommand,
@@ -59,12 +92,20 @@ export type CliArgs = {
   postTurn?: string;
   continueLast: boolean;
   resumeFile?: string;
+  noSession: boolean;
   cwd?: string;
   maxTurns?: number;
   maxDollars?: number;
   quiet: boolean;
   autoApprove: boolean;
   modelsFile?: string;
+  listModels: boolean;
+  listSessions: boolean;
+  doctor: boolean;
+  parts: boolean;
+  messages: boolean;
+  emitMessages: boolean;
+  emitResult: boolean;
   version: boolean;
   help: boolean;
   prompt: string;
@@ -110,6 +151,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       "post-turn": { type: "string" },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
+      "no-session": { type: "boolean", default: false },
       cwd: { type: "string", short: "C" },
       "max-turns": { type: "string" },
       "max-dollars": { type: "string" },
@@ -117,6 +159,13 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       "auto-approve": { type: "boolean", default: false },
       yolo: { type: "boolean", default: false },
       "models-file": { type: "string" },
+      "list-models": { type: "boolean", default: false },
+      "list-sessions": { type: "boolean", default: false },
+      doctor: { type: "boolean", default: false },
+      parts: { type: "boolean", default: false },
+      messages: { type: "boolean", default: false },
+      "emit-messages": { type: "boolean", default: false },
+      "emit-result": { type: "boolean", default: false },
       version: { type: "boolean", short: "V", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -144,6 +193,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     }),
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
+    noSession: values["no-session"],
     ...(values.cwd !== undefined && { cwd: values.cwd }),
     ...(maxTurns !== undefined && { maxTurns }),
     ...(maxDollars !== undefined && { maxDollars }),
@@ -152,6 +202,13 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values["models-file"] !== undefined && {
       modelsFile: values["models-file"],
     }),
+    listModels: values["list-models"],
+    listSessions: values["list-sessions"],
+    doctor: values.doctor,
+    parts: values.parts,
+    messages: values.messages,
+    emitMessages: values["emit-messages"],
+    emitResult: values["emit-result"],
     version: values.version,
     help: values.help,
     prompt: positionals.join(" ").trim(),
@@ -208,11 +265,23 @@ Options:
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
+      --no-session           Run ephemerally without saving a persistent session transcript
       --max-turns <n>        Maximum model turns per prompt (default: 40)
       --max-dollars <usd>    Maximum cumulative session spend in USD (default: 20)
   -q, --quiet                Suppress non-error status/tool output on stderr in -p mode
       --auto-approve, --yolo Auto-approve all tool calls without prompting
       --models-file <path>   Override models.json path (default: ~/.config/ai-patterns/models.json)
+
+Headless I/O (-p):
+      --parts                Read stdin as JSON (TextPart | FilePart)[] for one user turn
+      --messages             Read stdin as JSON AnyMessage[] history (ephemeral by default)
+      --emit-messages        Write full updated portable AnyMessage[] to stdout
+      --emit-result          Write run summary { status, text, model?, sessionFile?, stats, error?, messages? } to stdout
+
+Inspection:
+      --list-models          List configured models, variants, and credential status
+      --list-sessions        List saved sessions for the working directory
+      --doctor               Print runtime, XDG paths, provider credential sources, and warnings
   -V, --version              Show CLI version
   -h, --help                 Show this help message
 
@@ -243,10 +312,10 @@ export const loadDotEnvIfPresent = (cwd = process.cwd()) => {
   }
 };
 
-const readPipedStdin = (): string => {
+const readRawPipedStdin = (): string => {
   if (process.stdin.isTTY) return "";
   try {
-    return readFileSync(0, "utf8").trim();
+    return readFileSync(0, "utf8");
   } catch {
     return "";
   }
@@ -269,6 +338,9 @@ export type RunPrintOptions = {
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly quiet?: boolean;
+  readonly ephemeral?: boolean;
+  readonly emitMessages?: boolean;
+  readonly emitResult?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
@@ -278,25 +350,49 @@ export async function runPrint(
   cwd: string,
   catalog: ResolvedCatalog,
   sessionFile: string,
-  fullPrompt: string,
+  fullPrompt: string | readonly (TextPart | FilePart)[],
   initialModel?: string,
   autoApprove = false,
   options: RunPrintOptions = {},
 ): Promise<number> {
   const quiet = options.quiet ?? false;
+  const ephemeral = options.ephemeral ?? false;
+  const emitMessages = options.emitMessages ?? false;
+  const emitResult = options.emitResult ?? false;
+  const structuredOut = emitMessages || emitResult;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const log = (text: string) => {
     if (!quiet) stderr.write(text);
+  };
+  const writeResult = (payload: PrintResult) => {
+    stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   };
 
   let entry;
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
-    stderr.write(
-      `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
-    );
+    const errMsg = err instanceof Error ? err.message : String(err);
+    stderr.write(`[harness] error: ${errMsg}\n`);
+    if (emitResult) {
+      let existingMessages: readonly AnyMessage[] | undefined;
+      if (emitMessages) {
+        try {
+          existingMessages = stripForStorage(readTranscript(sessionFile));
+        } catch {
+          existingMessages = [];
+        }
+      }
+      writeResult({
+        status: "error",
+        text: "",
+        ...(!ephemeral && { sessionFile }),
+        stats: { ...EMPTY_SPENT, elapsedMs: 0 },
+        error: errMsg,
+        ...(emitMessages && { messages: existingMessages ?? [] }),
+      });
+    }
     return 1;
   }
   const session = diskSession(sessionFile);
@@ -350,6 +446,8 @@ export async function runPrint(
   log(`[harness] model: ${entry.id}\n`);
   let inReasoning = false;
   let wroteText = false;
+  let currentTurnText = "";
+  let finalText = "";
 
   const printDenyReply = {
     kind: "deny" as const,
@@ -364,6 +462,7 @@ export async function runPrint(
       for await (const ev of stream) {
         switch (ev.type) {
           case "turn_start":
+            currentTurnText = "";
             log(`\n[turn ${ev.turn} · waiting…]\n`);
             break;
           case "notice":
@@ -405,8 +504,14 @@ export async function runPrint(
               inReasoning = false;
               log("\n");
             }
-            wroteText = true;
-            stdout.write(ev.text);
+            currentTurnText += ev.text;
+            if (currentTurnText.length > 0) {
+              finalText = currentTurnText;
+            }
+            if (!structuredOut) {
+              wroteText = true;
+              stdout.write(ev.text);
+            }
             break;
           case "tool_start": {
             const label = resolvePresentation(
@@ -456,7 +561,7 @@ export async function runPrint(
               inReasoning = false;
               log("\n");
             }
-            if (wroteText) {
+            if (!structuredOut && wroteText) {
               stdout.write("\n");
               wroteText = false;
             }
@@ -472,6 +577,31 @@ export async function runPrint(
         autoApprove ? { kind: "allow" } : printDenyReply,
         ac.signal,
       );
+    }
+  };
+
+  const emitStructuredOutcome = async (
+    status: "done" | "aborted" | "error",
+    error?: string,
+  ): Promise<void> => {
+    if (emitResult) {
+      const msgs = emitMessages
+        ? stripForStorage(await runner.messages())
+        : undefined;
+      writeResult({
+        status,
+        text: finalText,
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+        stats: runner.snapshot().stats,
+        ...(error !== undefined && { error }),
+        ...(msgs !== undefined && { messages: msgs }),
+      });
+      return;
+    }
+    if (emitMessages && status === "done") {
+      const msgs = stripForStorage(await runner.messages());
+      stdout.write(`${JSON.stringify(msgs, null, 2)}\n`);
     }
   };
 
@@ -491,18 +621,23 @@ export async function runPrint(
     }
     if (ac.signal.aborted) {
       log("[harness] aborted.\n");
+      await emitStructuredOutcome("aborted");
       return exitSignal ? signalExitCode(exitSignal) : 130;
     }
-    log(`[harness] transcript: ${sessionFile}\n`);
+    if (!ephemeral) {
+      log(`[harness] transcript: ${sessionFile}\n`);
+    }
+    await emitStructuredOutcome("done");
     return 0;
   } catch (err) {
     if (ac.signal.aborted) {
       log("[harness] aborted.\n");
+      await emitStructuredOutcome("aborted");
       return exitSignal ? signalExitCode(exitSignal) : 130;
     }
-    stderr.write(
-      `[harness] error: ${err instanceof Error ? err.message : String(err)}\n`,
-    );
+    const errMsg = err instanceof Error ? err.message : String(err);
+    stderr.write(`[harness] error: ${errMsg}\n`);
+    await emitStructuredOutcome("error", errMsg);
     return 1;
   } finally {
     process.removeListener("SIGINT", onSigint);
@@ -533,6 +668,38 @@ export async function main(
     process.exit(0);
   }
 
+  const inspectFlags = [
+    args.listModels ? "--list-models" : undefined,
+    args.listSessions ? "--list-sessions" : undefined,
+    args.doctor ? "--doctor" : undefined,
+  ].filter((f): f is string => f !== undefined);
+  if (inspectFlags.length > 1) {
+    process.stderr.write(
+      `Error: ${inspectFlags.join(" and ")} cannot be combined.\n\n` + USAGE,
+    );
+    process.exit(1);
+  }
+  if (inspectFlags.length === 1) {
+    if (
+      args.mode !== undefined ||
+      args.print ||
+      args.parts ||
+      args.messages ||
+      args.emitMessages ||
+      args.emitResult ||
+      args.noSession ||
+      args.continueLast ||
+      args.resumeFile !== undefined ||
+      args.prompt.length > 0
+    ) {
+      process.stderr.write(
+        `Error: ${inspectFlags[0]} cannot be combined with run modes, session flags, or a prompt.\n\n` +
+          USAGE,
+      );
+      process.exit(1);
+    }
+  }
+
   if (args.mode !== undefined && args.mode !== "rpc") {
     process.stderr.write(
       `Error: unsupported --mode "${args.mode}". Supported modes: rpc.\n\n` +
@@ -540,9 +707,17 @@ export async function main(
     );
     process.exit(1);
   }
-  if (args.mode === "rpc" && (args.print || args.prompt.length > 0)) {
+  if (
+    args.mode === "rpc" &&
+    (args.print ||
+      args.parts ||
+      args.messages ||
+      args.emitMessages ||
+      args.emitResult ||
+      args.prompt.length > 0)
+  ) {
     process.stderr.write(
-      "Error: --mode rpc cannot be combined with -p/--print or a positional prompt.\n\n" +
+      "Error: --mode rpc cannot be combined with -p/--print, structured I/O flags, or a positional prompt.\n\n" +
         USAGE,
     );
     process.exit(1);
@@ -550,6 +725,26 @@ export async function main(
   if (args.continueLast && args.resumeFile !== undefined) {
     process.stderr.write(
       "Error: --continue (-c) and --resume cannot be combined.\n\n" + USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.noSession && (args.continueLast || args.resumeFile !== undefined)) {
+    process.stderr.write(
+      "Error: --no-session cannot be combined with --continue (-c) or --resume.\n\n" +
+        USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.parts && args.messages) {
+    process.stderr.write(
+      "Error: --parts and --messages cannot be combined.\n\n" + USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.messages && (args.continueLast || args.resumeFile !== undefined)) {
+    process.stderr.write(
+      "Error: --messages cannot be combined with --continue (-c) or --resume.\n\n" +
+        USAGE,
     );
     process.exit(1);
   }
@@ -599,6 +794,7 @@ export async function main(
   // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
   const shellEnv = cleanEnv(undefined, undefined, baseEnv);
+  const dotEnvPresent = existsSync(resolve(cwd, ".env"));
   loadDotEnvIfPresent(cwd);
   const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
@@ -629,11 +825,43 @@ export async function main(
 
   const initialModel = args.model ?? process.env.AI_PATTERNS_MODEL;
 
-  const sessionFile = resolvedResumeFile
-    ? resolvedResumeFile
-    : args.continueLast
-      ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-      : newSessionFile(cwd, xdgPaths);
+  if (args.listModels) {
+    for (const w of configWarnings) {
+      process.stderr.write(`[catalog] warning: ${w}\n`);
+    }
+    process.stdout.write(formatModelsList(catalog, initialModel));
+    process.exit(0);
+  }
+  if (args.listSessions) {
+    process.stdout.write(
+      formatSessionsList(cwd, listSessions(cwd, xdgPaths)),
+    );
+    process.exit(0);
+  }
+  if (args.doctor) {
+    process.stdout.write(
+      formatDoctorReport({
+        version: CLI_VERSION,
+        cwd,
+        modelsFile,
+        xdgPaths,
+        catalog,
+        ...(settings.defaultModel !== undefined && {
+          settingsDefaultModel: settings.defaultModel,
+        }),
+        ...(process.env.AI_PATTERNS_MODEL !== undefined && {
+          envModel: process.env.AI_PATTERNS_MODEL,
+        }),
+        ...(args.model !== undefined && { cliModel: args.model }),
+        baseEnv,
+        mergedEnv: process.env,
+        dotEnvLoaded: dotEnvPresent,
+        sessionCount: listSessions(cwd, xdgPaths).length,
+        configWarnings,
+      }),
+    );
+    process.exit(0);
+  }
 
   const defaultTools: readonly HarnessTool[] = [
     createBashTool({ cwd, env: shellEnv }),
@@ -644,58 +872,128 @@ export async function main(
     for (const w of configWarnings) {
       process.stderr.write(`[catalog] warning: ${w}\n`);
     }
-    const { startRpc } = await import("./rpc.ts");
-    const exitSignal = await startRpc(catalog, xdgPaths, {
-      cwd,
-      sessionFile,
-      tools: defaultTools,
-      ...(initialModel !== undefined && { initialModel }),
-      ...(resolvedSystem !== undefined && { system: resolvedSystem }),
-      ...(resolvedAppendSystem !== undefined && {
-        appendSystem: resolvedAppendSystem,
-      }),
-      ...(postTurnCmd !== undefined && { postTurnCmd }),
-      autoApprove: args.autoApprove,
-      ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
-      ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-      env: baseEnv,
-    });
-    process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
-  }
-
-  const piped = readPipedStdin();
-  const fullPrompt = [piped, args.prompt].filter(Boolean).join("\n\n");
-  const headless = args.print || !process.stdin.isTTY;
-
-  if (!headless) {
-    const notices = configWarnings.map((w) => `Warning: ${w}`);
-    const { startTui } = await import("./tui.ts");
-    const exitSignal = await startTui(
-      cwd,
-      catalog,
-      xdgPaths,
-      sessionFile,
-      initialModel,
-      args.autoApprove,
-      fullPrompt || undefined,
-      notices,
-      undefined,
-      {
+    const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
+    const sessionFile = ephemeral
+      ? ephemeral.file
+      : resolvedResumeFile
+        ? resolvedResumeFile
+        : args.continueLast
+          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+          : newSessionFile(cwd, xdgPaths);
+    let exitCode = 0;
+    try {
+      const { startRpc } = await import("./rpc.ts");
+      const exitSignal = await startRpc(catalog, xdgPaths, {
+        cwd,
+        sessionFile,
         tools: defaultTools,
+        ...(initialModel !== undefined && { initialModel }),
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
         }),
         ...(postTurnCmd !== undefined && { postTurnCmd }),
+        autoApprove: args.autoApprove,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
         env: baseEnv,
-      },
-    );
-    process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
+      });
+      exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
+    } finally {
+      ephemeral?.cleanup();
+    }
+    process.exit(exitCode);
   }
 
-  if (!fullPrompt) {
+  if ((args.parts || args.messages) && process.stdin.isTTY) {
+    const flag = args.parts ? "--parts" : "--messages";
+    process.stderr.write(
+      `Error: ${flag} requires piped JSON on stdin (stdin is a TTY).\n`,
+    );
+    process.exit(1);
+  }
+
+  const rawPiped = readRawPipedStdin();
+  const headless =
+    args.print ||
+    args.parts ||
+    args.messages ||
+    args.emitMessages ||
+    args.emitResult ||
+    !process.stdin.isTTY;
+
+  let printPrompt: string | readonly (TextPart | FilePart)[];
+  let seedMessages: readonly AnyMessage[] | undefined;
+
+  if (args.parts) {
+    try {
+      printPrompt = parsePartsStdin(rawPiped, args.prompt);
+    } catch (err) {
+      process.stderr.write(
+        `Error: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  } else if (args.messages) {
+    try {
+      const parsed = parseMessagesStdin(rawPiped, args.prompt);
+      seedMessages = parsed.seedMessages;
+      printPrompt = parsed.prompt;
+    } catch (err) {
+      process.stderr.write(
+        `Error: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  } else {
+    printPrompt = [rawPiped.trim(), args.prompt].filter(Boolean).join("\n\n");
+  }
+
+  if (!headless) {
+    const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
+    const sessionFile = ephemeral
+      ? ephemeral.file
+      : resolvedResumeFile
+        ? resolvedResumeFile
+        : args.continueLast
+          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+          : newSessionFile(cwd, xdgPaths);
+    let exitCode = 0;
+    try {
+      const notices = configWarnings.map((w) => `Warning: ${w}`);
+      const { startTui } = await import("./tui.ts");
+      const exitSignal = await startTui(
+        cwd,
+        catalog,
+        xdgPaths,
+        sessionFile,
+        initialModel,
+        args.autoApprove,
+        typeof printPrompt === "string" && printPrompt.length > 0
+          ? printPrompt
+          : undefined,
+        notices,
+        undefined,
+        {
+          tools: defaultTools,
+          ...(resolvedSystem !== undefined && { system: resolvedSystem }),
+          ...(resolvedAppendSystem !== undefined && {
+            appendSystem: resolvedAppendSystem,
+          }),
+          ...(postTurnCmd !== undefined && { postTurnCmd }),
+          ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
+          ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+          env: baseEnv,
+        },
+      );
+      exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
+    } finally {
+      ephemeral?.cleanup();
+    }
+    process.exit(exitCode);
+  }
+
+  if (typeof printPrompt === "string" && !printPrompt) {
     process.stderr.write(
       "Error: print mode requires a prompt argument or piped stdin.\n\n" + USAGE,
     );
@@ -707,12 +1005,27 @@ export async function main(
     }
   }
 
-  process.exit(
-    await runPrint(
+  const ephemeral =
+    args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
+  const sessionFile = ephemeral
+    ? ephemeral.file
+    : resolvedResumeFile
+      ? resolvedResumeFile
+      : args.continueLast
+        ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+        : newSessionFile(cwd, xdgPaths);
+
+  if (seedMessages !== undefined) {
+    writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
+  }
+
+  let exitCode = 0;
+  try {
+    exitCode = await runPrint(
       cwd,
       catalog,
       sessionFile,
-      fullPrompt,
+      printPrompt,
       initialModel,
       args.autoApprove,
       {
@@ -723,10 +1036,16 @@ export async function main(
         }),
         ...(postTurnCmd !== undefined && { postTurnCmd }),
         quiet: args.quiet,
+        ephemeral: ephemeral !== undefined,
+        emitMessages: args.emitMessages,
+        emitResult: args.emitResult,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
         env: baseEnv,
       },
-    ),
-  );
+    );
+  } finally {
+    ephemeral?.cleanup();
+  }
+  process.exit(exitCode);
 }

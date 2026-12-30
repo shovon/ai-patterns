@@ -40,13 +40,19 @@ Requirements:
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
 | `-C`, `--cwd <dir>` | Working directory for `bash`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
+| `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
+| `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
+| `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Accepts a trailing `user` message or a trailing `model` message plus a positional prompt. |
+| `--emit-messages` | Write the full updated portable `AnyMessage[]` (`stripForStorage`) to `stdout` in `-p` mode (writes nothing to `stdout` on runtime error/abort so shell pipelines stay fail-safe). |
+| `--emit-result` | Write a compact JSON run summary `{ status, text, model?, sessionFile?, stats, error?, messages? }` to `stdout` in `-p` mode (`status`: `"done" \| "aborted" \| "error"`, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
+| `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
 | `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (default policy allows strict `cwd`-scoped read-only commands and asks/denies mutating ones). |
 | `--models-file <path>` | Override the `models.json` overlay path (default `~/.config/ai-patterns/models.json`). |
 
 ### Exit Codes
 
-- **`0`:** Completed normally (or `--help` / `--version`).
+- **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
 - **`1`:** Invalid flags, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
 - **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), or `SIGHUP` (`129`), after tearing down any running `bash` child process group (`SIGTERM` → `SIGKILL`) and rolling back dangling turns via `withPromptGuard()`.
 
@@ -419,6 +425,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | `~/.config/ai-patterns/settings.json` | Persisted interactive defaults (`defaultModel` selected in `/model`) |
 | `~/.config/ai-patterns/models.json` | Provider/model overlay merged over `BUILTIN_CATALOG` ([Pluggable Model Catalogs](/patterns/model-catalog)) |
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
+| `~/.local/share/ai-patterns/history.json` | Persistent TUI Up-arrow prompt input history (`0600`) |
 
 `aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking secrets/overrides into `bash` subprocesses (`cleanEnv`).
 
