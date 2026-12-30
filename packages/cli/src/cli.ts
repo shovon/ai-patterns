@@ -429,12 +429,13 @@ export async function runPrint(
   };
   stdoutStream?.on("error", onStdoutError);
 
+  try {
   const writeStdout = (
     chunk: string,
     signal?: AbortSignal,
     flush = false,
   ): Promise<void> => {
-    if (brokenPipe) return Promise.resolve();
+    if (brokenPipe || signal?.aborted) return Promise.resolve();
     if (!stdoutStream) {
       stdout.write(chunk);
       return Promise.resolve();
@@ -491,36 +492,32 @@ export async function runPrint(
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
-    try {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      stderr.write(`[harness] error: ${errMsg}\n`);
-      if (emitResult || emitEvents) {
-        let existingMessages: readonly AnyMessage[] | undefined;
-        if (emitMessages) {
-          try {
-            existingMessages = stripForStorage(readTranscript(sessionFile));
-          } catch {
-            existingMessages = [];
-          }
-        }
-        const outcome: PrintResult = {
-          status: "error",
-          text: "",
-          ...(!ephemeral && { sessionFile }),
-          stats: { ...EMPTY_SPENT, elapsedMs: 0 },
-          error: errMsg,
-          ...(emitMessages && { messages: existingMessages ?? [] }),
-        };
-        if (emitEvents) {
-          await writeEvent({ type: "run_end", ...outcome }, undefined, true);
-        } else {
-          await writeResult(outcome);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    stderr.write(`[harness] error: ${errMsg}\n`);
+    if (emitResult || emitEvents) {
+      let existingMessages: readonly AnyMessage[] | undefined;
+      if (emitMessages) {
+        try {
+          existingMessages = stripForStorage(readTranscript(sessionFile));
+        } catch {
+          existingMessages = [];
         }
       }
-      return 1;
-    } finally {
-      stdoutStream?.off("error", onStdoutError);
+      const outcome: PrintResult = {
+        status: "error",
+        text: "",
+        ...(!ephemeral && { sessionFile }),
+        stats: { ...EMPTY_SPENT, elapsedMs: 0 },
+        error: errMsg,
+        ...(emitMessages && { messages: existingMessages ?? [] }),
+      };
+      if (emitEvents) {
+        await writeEvent({ type: "run_end", ...outcome }, undefined, true);
+      } else {
+        await writeResult(outcome);
+      }
     }
+    return 1;
   }
   const session = diskSession(sessionFile);
   const tools =
@@ -808,10 +805,12 @@ export async function runPrint(
     await emitStructuredOutcome("error", errMsg);
     return 1;
   } finally {
-    stdoutStream?.off("error", onStdoutError);
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
     process.removeListener("SIGHUP", onSighup);
+  }
+  } finally {
+    stdoutStream?.off("error", onStdoutError);
   }
 }
 

@@ -1359,6 +1359,20 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       /emitEvents and emitResult cannot be combined/i,
     );
 
+    // onStdoutError listener is cleaned up even if diskSession throws on corrupt transcript
+    const { PassThrough } = await import("node:stream");
+    const corruptFile = join(dir, "corrupt.json");
+    writeFileSync(corruptFile, "{not valid json");
+    const pt = new PassThrough();
+    await assert.rejects(() =>
+      runPrint(dir, catalog, corruptFile, "hi", "test/m1", true, {
+        emitEvents: true,
+        stdout: pt,
+        stderr: capture().stderr,
+      }),
+    );
+    assert.equal(pt.listenerCount("error"), 0);
+
     // 4. Missing credentials / catalog.resolve failure emits only run_end(status=error), no run_start
     const unauthCatalog = buildCatalog(
       {
