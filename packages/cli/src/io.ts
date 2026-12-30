@@ -1,7 +1,8 @@
 // Headless CLI structured I/O and inspection seam:
 // - Shared `(TextPart | FilePart)[]` validation (reused by `--parts` and `--mode rpc`)
+// - Shared `RunnerEvent` / `HarnessNotice` serialization (reused by `--mode rpc` and `--emit-events`)
 // - `--parts` and `--messages` stdin parsers
-// - `--emit-result` payload type
+// - `--emit-result` (`PrintResult`) and `--emit-events` (`PrintEvent`) payload contracts
 // - `--list-models`, `--list-sessions`, and `--doctor` formatters
 
 import { existsSync } from "node:fs";
@@ -14,6 +15,8 @@ import {
   type TextPart,
 } from "@ai-patterns/conversation";
 import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
+import type { HarnessNotice } from "./decorators.ts";
+import type { RunnerEvent } from "./runner.ts";
 import {
   sessionsDirForCwd,
   type SessionSummary,
@@ -173,6 +176,81 @@ export type PrintResult = {
   readonly stats: MeterStats;
   readonly error?: string;
   readonly messages?: readonly AnyMessage[];
+};
+
+export type SerializedNotice =
+  | {
+      readonly type: "retry_transient";
+      readonly attempt: number;
+      readonly max: number;
+      readonly error: string;
+    }
+  | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
+  | {
+      readonly type: "transcript_edited";
+      readonly before: number;
+      readonly after: number;
+    }
+  | { readonly type: "transcript_reverted"; readonly error: string }
+  | { readonly type: "post_turn_error"; readonly message: string };
+
+export type SerializedRunnerEvent =
+  | Exclude<RunnerEvent, { readonly type: "notice" }>
+  | { readonly type: "notice"; readonly notice: SerializedNotice };
+
+export type PrintRunStartEvent = {
+  readonly type: "run_start";
+  readonly model: string;
+  readonly sessionFile?: string;
+};
+
+export type PrintRunEndEvent = PrintResult & {
+  readonly type: "run_end";
+};
+
+export type PrintEvent =
+  | PrintRunStartEvent
+  | Exclude<SerializedRunnerEvent, { readonly type: "approval_needed" }>
+  | PrintRunEndEvent;
+
+const errorMessage = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
+/** Serializes a `HarnessNotice` into JSON-safe form (shared by `--mode rpc` and `--emit-events`). */
+export const serializeNotice = (
+  notice: HarnessNotice,
+): SerializedNotice | undefined => {
+  switch (notice.type) {
+    case "turn_start":
+      return undefined;
+    case "retry_transient":
+      return {
+        type: "retry_transient",
+        attempt: notice.attempt,
+        max: notice.max,
+        error: errorMessage(notice.error),
+      };
+    case "retry_empty":
+    case "transcript_edited":
+    case "post_turn_error":
+      return notice;
+    case "transcript_reverted":
+      return {
+        type: "transcript_reverted",
+        error: errorMessage(notice.error),
+      };
+  }
+};
+
+/** Serializes a `RunnerEvent` into JSON-safe form (shared by `--mode rpc` and `--emit-events`). */
+export const serializeRunnerEvent = (
+  ev: RunnerEvent,
+): SerializedRunnerEvent | undefined => {
+  if (ev.type === "notice") {
+    const notice = serializeNotice(ev.notice);
+    return notice ? { type: "notice", notice } : undefined;
+  }
+  return ev;
 };
 
 const formatContextWindow = (tokens?: number): string | undefined => {
