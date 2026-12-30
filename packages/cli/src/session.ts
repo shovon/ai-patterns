@@ -17,6 +17,7 @@ import {
   stripForStorage,
   textPart,
   type AnyMessage,
+  type Part,
   type ToolResult,
 } from "@ai-patterns/conversation";
 import { attachTurn, type Session } from "@ai-patterns/agent-loop";
@@ -32,6 +33,18 @@ const writeAtomic = (file: string, messages: readonly AnyMessage[]): void => {
   renameSync(tmp, file);
 };
 
+/** Standard `TextPart.details` tag marking harness- or `--post-turn`-injected tool result footers. */
+export const INJECTED_FOOTER_DETAILS = { aip: { footer: true } } as const;
+
+export const isInjectedFooterPart = (part: Part): boolean => {
+  const aip = part.details?.aip;
+  return (
+    typeof aip === "object" &&
+    aip !== null &&
+    (aip as { readonly footer?: unknown }).footer === true
+  );
+};
+
 const withFooter = (
   results: readonly ToolResult[],
   line: string,
@@ -40,7 +53,13 @@ const withFooter = (
   const last = results.at(-1)!;
   return [
     ...results.slice(0, -1),
-    { ...last, content: [...last.content, textPart(`\n${line}`)] },
+    {
+      ...last,
+      content: [
+        ...last.content,
+        { ...textPart(`\n${line}`), details: INJECTED_FOOTER_DETAILS },
+      ],
+    },
   ];
 };
 

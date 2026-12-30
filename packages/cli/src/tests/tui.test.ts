@@ -19,6 +19,7 @@ import {
 import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "@ai-patterns/catalog";
 import { createBashTool } from "../bash.ts";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
+import { diskSession, INJECTED_FOOTER_DETAILS } from "../session.ts";
 import {
   loadAuthStore,
   loadSettings,
@@ -1630,6 +1631,7 @@ test("issue #355: startTui renderSavedTranscript restores tool outputs, error st
                 {
                   type: "text",
                   text: "\n[harness] turn 1 | context 10 tokens | total in 10 (cached 0) out 5 | $0.00 | 0.0 min elapsed",
+                  details: INJECTED_FOOTER_DETAILS,
                 },
               ],
             },
@@ -1689,15 +1691,19 @@ test("issue #355: startTui renderSavedTranscript restores tool outputs, error st
   }
 });
 
-test("issue #367: structural extractToolResultOutput strips arbitrary hook footers and runPrint surfaces post_turn_error/revert/exit 2 under --quiet", async () => {
-  // 1. Structural trailing `\n`-prefixed footer stripping works for any hook output
+test("issue #367: extractToolResultOutput strips only tagged injected footers and runPrint surfaces post_turn_error/revert/exit 2 under --quiet", async () => {
+  // 1. Only parts tagged with `details.aip.footer === true` are stripped; legitimate `\n`-prefixed tool parts stay intact
   assert.equal(
     extractToolResultOutput({
       type: "tool_result",
       id: "t1",
       content: [
         { type: "text", text: "(no output)" },
-        { type: "text", text: "\nCUSTOM_HOOK_FOOTER 42% ctx" },
+        {
+          type: "text",
+          text: "\nCUSTOM_HOOK_FOOTER 42% ctx",
+          details: INJECTED_FOOTER_DETAILS,
+        },
       ],
     }),
     "(no output)",
@@ -1709,8 +1715,16 @@ test("issue #367: structural extractToolResultOutput strips arbitrary hook foote
       error: true,
       content: [
         { type: "text", text: "user denied command: keep files" },
-        { type: "text", text: "\n[custom] nudge" },
-        { type: "text", text: "\n[harness] second footer" },
+        {
+          type: "text",
+          text: "\n[custom] nudge",
+          details: INJECTED_FOOTER_DETAILS,
+        },
+        {
+          type: "text",
+          text: "\n[harness] second footer",
+          details: INJECTED_FOOTER_DETAILS,
+        },
       ],
     }),
     "user denied command: keep files",
@@ -1721,12 +1735,40 @@ test("issue #367: structural extractToolResultOutput strips arbitrary hook foote
       id: "t3",
       content: [
         { type: "text", text: "part one" },
-        { type: "text", text: "part two" },
-        { type: "text", text: "\n[custom] footer" },
+        { type: "text", text: "\nlegitimate trailing tool part" },
+        {
+          type: "text",
+          text: "\n[custom] footer",
+          details: INJECTED_FOOTER_DETAILS,
+        },
       ],
     }),
-    "part one\npart two",
+    "part one\n\nlegitimate trailing tool part",
   );
+
+  // Round-trip: diskSession.reconcile({ footer }) writes tagged footer that extractToolResultOutput strips cleanly
+  const roundTripDir = mkdtempSync(join(tmpdir(), "aip-footer-roundtrip-"));
+  try {
+    const sess = diskSession(join(roundTripDir, "transcript.json"));
+    sess.set([{ from: "user", content: [textPart("run")] }]);
+    const rtCall: ToolCall = {
+      type: "tool_call",
+      id: "rt1",
+      name: "bash",
+      input: { command: "true" },
+    };
+    sess.commit!(
+      [{ from: "model", content: [rtCall], end: "stop" }],
+      [{ type: "tool_result", id: "rt1", content: [textPart("(no output)")] }],
+    );
+    sess.reconcile!({ footer: "CUSTOM_POST_TURN_LINE", source: "hook" });
+    const savedMsgs = parseMessages(JSON.parse(readFileSync(sess.file, "utf8")));
+    const toolMsg = savedMsgs.at(-1);
+    assert.ok(toolMsg?.from === "tool");
+    assert.equal(extractToolResultOutput(toolMsg.content[0]!), "(no output)");
+  } finally {
+    rmSync(roundTripDir, { recursive: true, force: true });
+  }
 
   // 2. runPrint(..., { quiet: true }) still writes post_turn_error and transcript_reverted to stderr while keeping stdout pure
   const dir = mkdtempSync(join(tmpdir(), "aip-print-post-turn-"));

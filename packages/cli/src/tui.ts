@@ -26,6 +26,7 @@ import {
   isText,
   isToolCall,
   type AnyMessage,
+  type TextPart,
   type ToolCall,
   type ToolResult,
 } from "@ai-patterns/conversation";
@@ -41,7 +42,7 @@ import {
   type Runner,
   type RunnerEvent,
 } from "./runner.ts";
-import { diskSession } from "./session.ts";
+import { diskSession, isInjectedFooterPart } from "./session.ts";
 import {
   listSessions,
   newSessionFile,
@@ -108,12 +109,10 @@ export type StartTuiOptions = {
 };
 
 export const extractToolResultOutput = (result: ToolResult): string => {
-  const parts = result.content.filter(isText);
-  let end = parts.length;
-  while (end > 1 && parts[end - 1]!.text.startsWith("\n")) {
-    end--;
-  }
-  return parts.slice(0, end).map((p) => p.text).join("\n").trim();
+  const parts = result.content.filter(
+    (part): part is TextPart => isText(part) && !isInjectedFooterPart(part),
+  );
+  return parts.map((p) => p.text).join("\n").trim();
 };
 
 export async function startTui(
