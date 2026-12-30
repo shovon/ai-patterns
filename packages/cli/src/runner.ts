@@ -1,10 +1,10 @@
 // Harness-agnostic `Runner` interface + concrete `createRunner()` implementation
 // built on `agentWith()`'s native stop-and-resume via `pendingToolCalls`.
 // Strictly one-way `Frontend --> Runner --> Session`:
-// - Zero `catalog.ts`, `store.ts`, or UI imports
+// - Zero `bash.ts`, `catalog.ts`, `store.ts`, or UI imports
 // - Zero reverse callbacks (`askApproval`, `NoticeSink`) across the frontend seam
-// - Streams canonical turn deltas, live tool output, notices, and approval pauses
-//   over one `AsyncIterable<RunnerEvent>`
+// - Streams canonical turn deltas, live tool output, notices, assessments, and
+//   approval pauses over one `AsyncIterable<RunnerEvent>`
 
 import {
   isEnd,
@@ -36,15 +36,11 @@ import {
   type MeterStats,
   type Price,
 } from "@ai-patterns/catalog";
-import { createBashPolicy, type ApprovalReply } from "./approval.ts";
 import {
-  BASH_TOOL_SPEC,
-  bashWith,
-  cleanEnv,
-  commandOf,
-  localExec,
-  type ShellExecutor,
-} from "./bash.ts";
+  createTriage,
+  sessionScopeKey,
+  type ApprovalReply,
+} from "./approval.ts";
 import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
@@ -54,13 +50,18 @@ import {
   type ResilientOptions,
 } from "./decorators.ts";
 import {
-  meterEnvVars,
   resolveMeterFooter,
   type MeterContext,
   type MeterFooterConfig,
 } from "./meter.ts";
 import { composeSystemPrompt } from "./prompt.ts";
 import type { DiskSession } from "./session.ts";
+import {
+  resolvePresentation,
+  type HarnessTool,
+  type HarnessToolRuntime,
+  type ToolAssessment,
+} from "./tools.ts";
 
 export type RunnerModel = {
   readonly id: string;
@@ -81,8 +82,13 @@ export type RunnerEvent =
       readonly type: "tool_call";
       readonly call: ToolCall;
       readonly needsApproval: boolean;
+      readonly assessment?: ToolAssessment;
     }
-  | { readonly type: "tool_start"; readonly call: ToolCall }
+  | {
+      readonly type: "tool_start";
+      readonly call: ToolCall;
+      readonly assessment?: ToolAssessment;
+    }
   | {
       readonly type: "tool_output";
       readonly callId: string;
@@ -97,7 +103,11 @@ export type RunnerEvent =
       readonly elapsedMs: number;
       readonly output: string;
     }
-  | { readonly type: "approval_needed"; readonly call: ToolCall }
+  | {
+      readonly type: "approval_needed";
+      readonly call: ToolCall;
+      readonly assessment?: ToolAssessment;
+    }
   | { readonly type: "notice"; readonly notice: HarnessNotice }
   | { readonly type: "turn_end"; readonly end: End };
 
@@ -111,6 +121,7 @@ export type RunnerSnapshot = {
 export type RunnerOptions = {
   readonly cwd: string;
   readonly session: DiskSession;
+  readonly tools?: readonly HarnessTool[];
   readonly model?: RunnerModel;
   readonly system?: string;
   readonly appendSystem?: string;
@@ -120,7 +131,6 @@ export type RunnerOptions = {
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
-  readonly exec?: ShellExecutor;
 };
 
 export type Runner = {
@@ -135,59 +145,12 @@ export type Runner = {
   ) => AsyncIterable<RunnerEvent>;
   readonly cancelPending: () => Promise<void>;
   readonly pendingApproval: () => Promise<ToolCall | undefined>;
+  readonly describeCall: (call: ToolCall) => ToolAssessment;
   readonly setModel: (entry: RunnerModel | undefined) => void;
   readonly setAutoApprove: (next: boolean) => void;
   readonly snapshot: () => RunnerSnapshot;
   readonly messages: () => Promise<readonly AnyMessage[]>;
 };
-
-/**
- * Formats a tool call for human-readable presentation without coupling Views to `bash.ts`.
- * Returns `{ prefix, detail, label }` (e.g. `bash` -> `$ <cmd>`; other tools -> `<name> <summary>`).
- */
-export function formatToolCall(call: ToolCall): {
-  readonly prefix: string;
-  readonly detail: string;
-  readonly label: string;
-} {
-  const input =
-    typeof call.input === "object" &&
-    call.input !== null &&
-    !Array.isArray(call.input)
-      ? (call.input as Record<string, unknown>)
-      : undefined;
-
-  if (call.name === "bash") {
-    const cmd = typeof input?.command === "string" ? input.command : "";
-    if (cmd) return { prefix: "$", detail: cmd, label: `$ ${cmd}` };
-    return { prefix: "$", detail: "bash", label: "bash" };
-  }
-
-  const pathArg =
-    typeof input?.path === "string"
-      ? input.path
-      : typeof input?.file_path === "string"
-        ? input.file_path
-        : typeof input?.file === "string"
-          ? input.file
-          : undefined;
-  if (pathArg) {
-    return {
-      prefix: call.name,
-      detail: pathArg,
-      label: `${call.name} ${pathArg}`,
-    };
-  }
-  if (input && Object.keys(input).length > 0) {
-    const summary = JSON.stringify(input);
-    return {
-      prefix: call.name,
-      detail: summary,
-      label: `${call.name} ${summary}`,
-    };
-  }
-  return { prefix: call.name, detail: "", label: call.name };
-}
 
 /** Counts completed `model` turns since the last `user` message (survives pauses & restarts). */
 export function turnsSinceLastUser(messages: readonly AnyMessage[]): number {
@@ -276,17 +239,13 @@ export function createRunner(options: RunnerOptions): Runner {
 
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
-  const policy = createBashPolicy(options.autoApprove ?? false, { cwd });
-  const system = composeSystemPrompt({
-    cwd,
-    ...(options.system !== undefined && { system: options.system }),
-    ...(options.appendSystem !== undefined && {
-      appendSystem: options.appendSystem,
-    }),
-  });
+  const triage = createTriage(options.autoApprove ?? false);
+  const harnessTools = options.tools ?? [];
+  const toolsByName = new Map(harnessTools.map((t) => [t.name, t]));
   const meterFooter: MeterFooterConfig = options.meterFooter ?? { mode: "off" };
-  const baseShellEnv = options.env ?? cleanEnv();
+  const baseMeterEnv = options.env ?? process.env;
   let currentPromptTurns = 0;
+
   const meterContext = (): MeterContext => ({
     ...meter.stats(),
     promptTurn: currentPromptTurns,
@@ -299,15 +258,50 @@ export function createRunner(options: RunnerOptions): Runner {
     sessionFile: session.file,
     cwd,
   });
-  const exec =
-    options.exec ??
-    localExec(cwd, () => ({ ...baseShellEnv, ...meterEnvVars(meterContext()) }));
 
   // Per-stream event sink bound only while a single run/resume is in flight.
   let activeEmit: ((ev: RunnerEvent) => void) | undefined;
 
   const emit = (ev: RunnerEvent) => {
     activeEmit?.(ev);
+  };
+
+  const runtime: HarnessToolRuntime = {
+    emitOutput(callId, chunk) {
+      emit({
+        type: "tool_output",
+        callId,
+        ...(chunk.stream !== undefined && { stream: chunk.stream }),
+        text: chunk.text,
+      });
+    },
+    meterContext,
+  };
+
+  const tools = harnessTools.map((t) => t.build(runtime));
+  const toolSpecs = tools.map((t) => t.spec);
+
+  const system = composeSystemPrompt({
+    cwd,
+    tools: toolSpecs,
+    ...(options.system !== undefined && { system: options.system }),
+    ...(options.appendSystem !== undefined && {
+      appendSystem: options.appendSystem,
+    }),
+  });
+
+  // Per-run cache so tool assessments (which may inspect the filesystem) run once per call.
+  const callAssessments = new Map<string, ToolAssessment>();
+  const assessCall = (call: ToolCall): ToolAssessment => {
+    const cached = callAssessments.get(call.id);
+    if (cached) return cached;
+    const raw = toolsByName.get(call.name)?.assess?.(call);
+    const resolved: ToolAssessment = {
+      ...raw,
+      presentation: resolvePresentation(call, raw),
+    };
+    callAssessments.set(call.id, resolved);
+    return resolved;
   };
 
   const emitNotice = (notice: HarnessNotice) => {
@@ -339,11 +333,11 @@ export function createRunner(options: RunnerOptions): Runner {
       }
       const footer =
         results.length > 0 && meterFooter.mode !== "off"
-          ? await resolveMeterFooter(meterFooter, meterContext(), baseShellEnv)
+          ? await resolveMeterFooter(meterFooter, meterContext(), baseMeterEnv)
           : undefined;
       const outcome = session.commit(reply, results, {
         ...(activeModel?.makeCheck
-          ? { check: activeModel.makeCheck(system, [BASH_TOOL_SPEC]) }
+          ? { check: activeModel.makeCheck(system, toolSpecs) }
           : {}),
         ...(footer !== undefined && { footer }),
       });
@@ -358,17 +352,6 @@ export function createRunner(options: RunnerOptions): Runner {
       }
     },
   };
-
-  const tools = [
-    bashWith(exec, (callId, chunk) => {
-      emit({
-        type: "tool_output",
-        callId,
-        stream: chunk.stream,
-        text: chunk.text,
-      });
-    }),
-  ];
 
   const model = resilient(
     (req) => {
@@ -399,6 +382,7 @@ export function createRunner(options: RunnerOptions): Runner {
       for (const call of calls) {
         signal?.throwIfAborted();
 
+        const assessment = assessCall(call);
         const decision =
           approval?.callId === call.id ? approval.reply : undefined;
         if (decision) {
@@ -419,10 +403,10 @@ export function createRunner(options: RunnerOptions): Runner {
             continue;
           }
           if (decision.kind === "allow_session") {
-            policy.allowForSession(commandOf(call));
+            triage.allowForSession(sessionScopeKey(call, assessment));
           }
         } else {
-          const verdict = policy.policy(call);
+          const verdict = triage.decide(call, assessment);
           if (verdict === "deny") {
             const msg = "blocked by policy";
             emit({
@@ -444,7 +428,7 @@ export function createRunner(options: RunnerOptions): Runner {
         }
 
         const startedAt = Date.now();
-        emit({ type: "tool_start", call });
+        emit({ type: "tool_start", call, assessment });
         const res = await answer(call, signal);
         const elapsedMs = Date.now() - startedAt;
         if (res !== null) {
@@ -495,6 +479,7 @@ export function createRunner(options: RunnerOptions): Runner {
         throw new Error("Runner already has an active run.");
       }
 
+      callAssessments.clear();
       const localAc = new AbortController();
       const signal = externalSignal
         ? AbortSignal.any([localAc.signal, externalSignal])
@@ -517,10 +502,16 @@ export function createRunner(options: RunnerOptions): Runner {
               ch.push({ type: "text_delta", text: chunk.text });
             } else if (isToolCall(chunk)) {
               turnHadToolCalls = true;
+              const assessment = assessCall(chunk);
               const needsApproval =
-                policy.policy(chunk) === "ask" &&
+                triage.decide(chunk, assessment) === "ask" &&
                 approvedCallId !== chunk.id;
-              ch.push({ type: "tool_call", call: chunk, needsApproval });
+              ch.push({
+                type: "tool_call",
+                call: chunk,
+                needsApproval,
+                assessment,
+              });
             } else if (isEnd(chunk)) {
               ch.push({ type: "turn_end", end: chunk });
               completedTurns++;
@@ -541,7 +532,12 @@ export function createRunner(options: RunnerOptions): Runner {
 
           const remaining = pendingToolCalls(await thread.messages());
           if (remaining.length > 0) {
-            ch.push({ type: "approval_needed", call: remaining[0]! });
+            const nextPending = remaining[0]!;
+            ch.push({
+              type: "approval_needed",
+              call: nextPending,
+              assessment: assessCall(nextPending),
+            });
           }
           ch.close();
         } catch (err) {
@@ -611,13 +607,23 @@ export function createRunner(options: RunnerOptions): Runner {
       return pending[0];
     },
 
+    describeCall(call) {
+      const cached = callAssessments.get(call.id);
+      if (cached) return cached;
+      const raw = toolsByName.get(call.name)?.assess?.(call);
+      return {
+        ...raw,
+        presentation: resolvePresentation(call, raw),
+      };
+    },
+
     setModel(entry) {
       activeModel = entry;
       meter.setPrice(entry?.price ?? ZERO_PRICE);
     },
 
     setAutoApprove(next) {
-      policy.setAutoApprove(next);
+      triage.setAutoApprove(next);
     },
 
     snapshot() {
@@ -627,7 +633,7 @@ export function createRunner(options: RunnerOptions): Runner {
           contextWindow: activeModel.meta.contextWindow,
         }),
         stats: meter.stats(),
-        autoApprove: policy.isAutoApprove(),
+        autoApprove: triage.isAutoApprove(),
       };
     },
 

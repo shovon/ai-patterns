@@ -25,8 +25,9 @@ import {
   type ProtocolFactory,
 } from "@ai-patterns/catalog";
 import { loadCatalogConfig } from "@ai-patterns/catalog/defaults";
-import { createBashPolicy } from "../approval.ts";
+import { createTriage, sessionScopeKey } from "../approval.ts";
 import { cleanEnv, localExec } from "../bash.ts";
+import { assessBashCall } from "../bash-assess.ts";
 import {
   assertSupportedPlatform,
   loadDotEnvIfPresent,
@@ -54,6 +55,7 @@ import {
   saveSettings,
   setAuthApiKey,
 } from "../store.ts";
+import { BASH_TOOL_SPEC } from "../bash.ts";
 
 const bashCall = (id: string, command: string): ToolCall => ({
   type: "tool_call",
@@ -62,21 +64,58 @@ const bashCall = (id: string, command: string): ToolCall => ({
   input: { command },
 });
 
-test("createBashPolicy distinguishes safe read-only commands, metacharacters, session rules, and autoApprove toggle", () => {
-  const p = createBashPolicy();
-  assert.equal(p.policy(bashCall("1", "pwd")), "allow");
-  assert.equal(p.policy(bashCall("2", "git status")), "allow");
-  assert.equal(p.policy(bashCall("3", "git status && rm -rf /tmp/x")), "ask");
-  assert.equal(p.policy(bashCall("4", "ls > out.txt")), "ask");
-  assert.equal(p.policy(bashCall("5", "npm test")), "ask");
+test("assessBashCall and createTriage separate tool concerns from harness triage", () => {
+  const triage = createTriage();
+  const evalBash = (id: string, cmd: string) => {
+    const call = bashCall(id, cmd);
+    const assessment = assessBashCall(call);
+    return { call, assessment, verdict: triage.decide(call, assessment) };
+  };
 
-  p.allowForSession("npm test");
-  assert.equal(p.policy(bashCall("6", "npm test")), "allow");
-  assert.equal(p.isAutoApprove(), false);
+  const r1 = evalBash("1", "pwd");
+  assert.equal(r1.assessment.concern?.level, "none");
+  assert.equal(r1.verdict, "allow");
 
-  p.setAutoApprove(true);
-  assert.equal(p.isAutoApprove(), true);
-  assert.equal(p.policy(bashCall("7", "rm -rf dist && echo ok")), "allow");
+  const r2 = evalBash("2", "git status");
+  assert.equal(r2.assessment.concern?.level, "none");
+  assert.equal(r2.verdict, "allow");
+
+  const r3 = evalBash("3", "git status && rm -rf /tmp/x");
+  assert.equal(r3.assessment.concern?.level, "confirm");
+  assert.ok(r3.assessment.concern?.reason);
+  assert.equal(r3.verdict, "ask");
+
+  const r4 = evalBash("4", "ls > out.txt");
+  assert.equal(r4.assessment.concern?.level, "confirm");
+  assert.equal(r4.verdict, "ask");
+
+  const r5 = evalBash("5", "npm test");
+  assert.equal(r5.assessment.concern?.level, "confirm");
+  assert.equal(r5.assessment.scope?.key, "bash:npm test");
+  assert.equal(r5.verdict, "ask");
+
+  triage.allowForSession(sessionScopeKey(r5.call, r5.assessment));
+  assert.equal(evalBash("6", "npm test").verdict, "allow");
+  assert.equal(evalBash("6b", "npm run build").verdict, "ask");
+  assert.equal(triage.isAutoApprove(), false);
+
+  // Unassessed tool (no assessment or missing concern) fails safe to "ask"
+  const opaqueCall: ToolCall = {
+    type: "tool_call",
+    id: "u1",
+    name: "deploy",
+    input: { env: "prod" },
+  };
+  assert.equal(triage.decide(opaqueCall), "ask");
+  triage.allowForSession(sessionScopeKey(opaqueCall));
+  assert.equal(triage.decide(opaqueCall), "allow");
+
+  // autoApprove ignores both confirm and danger concerns
+  triage.setAutoApprove(true);
+  assert.equal(triage.isAutoApprove(), true);
+  assert.equal(evalBash("7", "rm -rf dist && echo ok").verdict, "allow");
+  assert.equal(evalBash("8", "cat .env").assessment.concern?.level, "danger");
+  assert.equal(evalBash("8", "cat .env").verdict, "allow");
 });
 
 test("localExec streams stdout/stderr incrementally and kills process group immediately on abort", async () => {
@@ -529,9 +568,9 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
     writeFileSync(outside, "outside secret\n");
     symlinkSync(outside, join(repo, "src", "link-out.txt"));
 
-    const p = createBashPolicy(false, { cwd: repo });
+    const triage = createTriage(false);
 
-    // Safe read-only commands inside cwd -> allow
+    // Safe read-only commands inside cwd -> concern.level === "none" -> allow
     for (const cmd of [
       "pwd",
       "whoami",
@@ -559,10 +598,13 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
       "rg -in export",
       "rg -n -C 2 export src",
     ]) {
-      assert.equal(p.policy(bashCall("ok", cmd)), "allow", `expected allow: ${cmd}`);
+      const call = bashCall("ok", cmd);
+      const assessment = assessBashCall(call, repo);
+      assert.equal(assessment.concern?.level, "none", `expected none: ${cmd}`);
+      assert.equal(triage.decide(call, assessment), "allow", `expected allow: ${cmd}`);
     }
 
-    // Unsafe / escaping / mutating / secret-targeting commands -> ask
+    // Unsafe / escaping / mutating / secret-targeting commands -> ask (with reason)
     for (const cmd of [
       // Mutating git branch & dangerous git flags
       "git branch -D main",
@@ -623,7 +665,26 @@ test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, 
       "tail -f src/index.ts",
       "date -s 2020-01-01",
     ]) {
-      assert.equal(p.policy(bashCall("no", cmd)), "ask", `expected ask: ${cmd}`);
+      const call = bashCall("no", cmd);
+      const assessment = assessBashCall(call, repo);
+      assert.notEqual(assessment.concern?.level, "none", `expected concern: ${cmd}`);
+      assert.ok(assessment.concern?.reason, `expected reason: ${cmd}`);
+      assert.equal(triage.decide(call, assessment), "ask", `expected ask: ${cmd}`);
+    }
+
+    // Sensitive paths, symlink escapes, and exec flags specifically elevate to "danger"
+    for (const cmd of [
+      "cat .env",
+      "cat src/link-out.txt",
+      "cat /etc/passwd",
+      "git show HEAD:.env",
+      "rg --pre sh foo",
+    ]) {
+      assert.equal(
+        assessBashCall(bashCall("danger", cmd), repo).concern?.level,
+        "danger",
+        `expected danger: ${cmd}`,
+      );
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -647,16 +708,26 @@ test("issue #355: diskSession writeAtomic uses unique temp files and leaves no .
   }
 });
 
-test("issue #358: defaultSystem is neutral and composeSystemPrompt/resolvePromptArg support inline and file prompts", () => {
-  const def = defaultSystem("/repo/demo");
+test("issue #358: defaultSystem is neutral and tool-driven, and composeSystemPrompt/resolvePromptArg support inline and file prompts", () => {
+  const noTools = defaultSystem("/repo/demo");
+  assert.equal(noTools.length, 1);
+  assert.match(noTools[0]!.text, /\/repo\/demo/);
+  assert.doesNotMatch(noTools[0]!.text, /bash/i);
+  assert.deepEqual(defaultSystem(), []);
+
+  const def = defaultSystem("/repo/demo", [BASH_TOOL_SPEC]);
   assert.equal(def.length, 1);
-  assert.match(def[0]!.text, /bash\(command, timeout_s\?\)/);
+  assert.match(def[0]!.text, /one tool: bash/);
   assert.match(def[0]!.text, /\/repo\/demo/);
   assert.doesNotMatch(def[0]!.text, /transcript\.json|Freehand|\[harness\]/i);
 
   assert.equal(
-    composeSystemPrompt({ cwd: "/repo", appendSystem: "Extra rule." })[0]!.text,
-    `${defaultSystem("/repo")[0]!.text}\n\nExtra rule.`,
+    composeSystemPrompt({
+      cwd: "/repo",
+      tools: [BASH_TOOL_SPEC],
+      appendSystem: "Extra rule.",
+    })[0]!.text,
+    `${defaultSystem("/repo", [BASH_TOOL_SPEC])[0]!.text}\n\nExtra rule.`,
   );
   assert.equal(
     composeSystemPrompt({ system: "Custom base.", appendSystem: "More." })[0]!.text,

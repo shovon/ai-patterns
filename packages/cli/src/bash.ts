@@ -6,6 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { textPart, type ToolCall } from "@ai-patterns/conversation";
 import { tool } from "@ai-patterns/agent-loop";
+import { assessBashCall } from "./bash-assess.ts";
+import { meterEnvVars } from "./meter.ts";
+import type { HarnessTool } from "./tools.ts";
 
 export const MAX_OUTPUT_CHARS = 250_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -277,6 +280,32 @@ export const bashIn = (
   onOutput?: (callId: string, chunk: ShellChunk) => void,
   env?: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv),
 ) => bashWith(localExec(cwd, env), onOutput);
+
+export type BashToolOptions = {
+  readonly cwd: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly exec?: ShellExecutor;
+};
+
+export const createBashTool = (options: BashToolOptions): HarnessTool => {
+  const { cwd } = options;
+  const baseEnv = options.env ?? cleanEnv();
+  return {
+    name: BASH_TOOL_SPEC.name,
+    assess: (call) => assessBashCall(call, cwd),
+    build: (runtime) => {
+      const exec =
+        options.exec ??
+        localExec(cwd, () => ({
+          ...baseEnv,
+          ...meterEnvVars(runtime.meterContext()),
+        }));
+      return bashWith(exec, (callId, chunk) => {
+        runtime.emitOutput(callId, chunk);
+      });
+    },
+  };
+};
 
 export const commandOf = (call: ToolCall): string =>
   String((call.input as { command?: string } | null)?.command ?? "");
