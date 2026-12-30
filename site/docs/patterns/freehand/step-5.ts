@@ -1,16 +1,13 @@
-// Chapter 5: Hardened `freehandSession` (atomic writes, `stripForDisc`, `restoreNative`,
-// policy checks, single `project()` sync point) paired with a generic `withRollback` decorator.
+// Chapter 5: Hardened `freehandSession` implementing `Session & RollbackHandle`
+// using `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative` and
+// `@ai-patterns/resilience`'s `withRollback`.
 
 // #region run
 import {
-  isEnd,
-  isText,
-  isToolCall,
+  restoreNative,
+  stripForStorage,
   toolFailure,
   type AnyMessage,
-  type End,
-  type Part,
-  type Takes,
 } from "@ai-patterns/conversation";
 import {
   attachTurn,
@@ -19,81 +16,14 @@ import {
   type Execute,
   type Session,
 } from "@ai-patterns/agent-loop";
+import type { RollbackHandle } from "@ai-patterns/resilience";
 import {
   appendRevertNotice,
   read,
-  restoreNative,
-  stripForDisc,
   validateHistory,
   withFooter,
   write,
 } from "./transcript.ts";
-
-/** Retries empty model replies (no text or tool calls) without committing empty turns. */
-export const retryEmpty =
-  <R, Out extends Part>(
-    model: Takes<R, Out>,
-    maxRetries = 2,
-  ): Takes<R, Out> =>
-  async function* (request) {
-    for (let attempt = 0; ; attempt++) {
-      const buffered: (Out | End)[] = [];
-      let hasContent = false;
-      let keepEmpty = false;
-      for await (const chunk of model(request)) {
-        if (
-          (isText(chunk) && chunk.text.trim() !== "") ||
-          isToolCall(chunk)
-        ) {
-          hasContent = true;
-        }
-        if (
-          isEnd(chunk) &&
-          (chunk.reason === "pause" || chunk.reason === "length")
-        ) {
-          keepEmpty = true;
-        }
-        if (hasContent) {
-          if (buffered.length > 0) {
-            yield* buffered;
-            buffered.length = 0;
-          }
-          yield chunk;
-        } else {
-          buffered.push(chunk);
-        }
-      }
-      if (hasContent || keepEmpty || attempt >= maxRetries) {
-        yield* buffered;
-        return;
-      }
-    }
-  };
-
-/** Pre-stream rejection recovery decorator (e.g., HTTP 400 rollback on a bad model edit). */
-export const withRollback =
-  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
-    model: Takes<R, Out>,
-    onAccept: () => void,
-    onReject: (err: unknown) => readonly AnyMessage[] | undefined,
-  ): Takes<R, Out> =>
-  async function* (request) {
-    let accepted = false;
-    try {
-      for await (const chunk of model(request)) {
-        if (!accepted) {
-          accepted = true;
-          onAccept();
-        }
-        yield chunk;
-      }
-    } catch (err) {
-      if (accepted) throw err;
-      const recovered = onReject(err);
-      if (!recovered) throw err;
-      yield* model({ ...request, messages: recovered });
-    }
-  };
 
 export type FreehandSessionOptions = {
   file: string;
@@ -105,10 +35,7 @@ export type FreehandSessionOptions = {
   footer?: () => string;
 };
 
-export type FreehandSession = Session & {
-  accept: () => void;
-  rollback: (err: unknown) => readonly AnyMessage[] | undefined;
-};
+export type FreehandSession = Session & RollbackHandle;
 
 export function freehandSession({
   file,
@@ -117,13 +44,13 @@ export function freehandSession({
   footer,
 }: FreehandSessionOptions): FreehandSession {
   let live: readonly AnyMessage[] = read(file, check);
-  let disk: readonly AnyMessage[] = stripForDisc(live);
+  let disk: readonly AnyMessage[] = stripForStorage(live);
   let fallback: readonly AnyMessage[] | undefined;
 
   // Single sync point: every transition updates memory AND re-projects transcript.json.
   const project = (next: readonly AnyMessage[]) => {
     live = next;
-    disk = stripForDisc(next);
+    disk = stripForStorage(next);
     write(file, disk);
   };
 

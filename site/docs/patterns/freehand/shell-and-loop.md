@@ -16,7 +16,7 @@ const out = await bashSimpleIn("/tmp").run({ command: "pwd" });
 
 ## Session-Backed Agent Loop (`agentWith`)
 
-Instead of hand-writing a `for (;;)` loop or fighting `agentLoop()`'s private in-memory `messages` array when Chapter 3 moves history onto disk, compose the agent directly with [`agentWith()`](/packages/agent-loop#agentwithmodel-tools-session-dispatch) from `@ai-patterns/agent-loop`.
+Instead of hand-writing a `for (;;)` loop or fighting `agentLoop()`'s private in-memory `messages` array when Chapter 3 moves history onto disk, compose the agent directly with [`agentWith()`](/packages/agent-loop#agentwithmodel-tools-session-dispatch) and [`memorySession()`](/packages/agent-loop#parallelanswer-sequentialanswer-attachturnbase-reply-results-and-memorysessioninitial) from `@ai-patterns/agent-loop`.
 
 `agentWith(model, tools, session, dispatch)` delegates history ownership to a `Session` (`{ messages, set, commitTurn }`) and tool-batch execution to a `dispatch` function—while returning a standard streaming `Provider` you can consume with `text()`, `for await`, or `traced()`:
 
@@ -25,7 +25,7 @@ Instead of hand-writing a `for (;;)` loop or fighting `agentLoop()`'s private in
 Notice two deliberate choices:
 
 - **Sequential dispatch (`strictSequential`):** Unlike read-only lookups, two `bash` calls in the same turn often depend on side effects from the first command. Wrapping `sequential()` with `?? toolFailure(...)` also turns hallucinated unknown tool names into readable errors for the model instead of pausing the loop (omit that fallback and pass plain `sequential` if you want unknown tools to pause for caller approval).
-- **Swappable `Session` (`memorySession()`):** Starting with an in-memory `Session` built on `attachTurn()` means Chapters 3 through 6 only swap or upgrade the `Session`—`agentWith()` never changes.
+- **Swappable `Session` (`memorySession()`):** Starting with `@ai-patterns/agent-loop`'s built-in `memorySession()` (backed by `attachTurn()`) means Chapters 3 through 6 only swap or upgrade the `Session`—`agentWith()` never changes.
 
 ## Anthropic CLI Entrypoint (`main.ts`)
 
@@ -42,13 +42,13 @@ import {
   type Part,
   type Provider,
 } from "@ai-patterns/conversation";
-import { agentWith } from "@ai-patterns/agent-loop";
+import { agentWith, memorySession } from "@ai-patterns/agent-loop";
 import {
   anthropic,
   type AnthropicRequest,
 } from "@ai-patterns/provider-anthropic";
 import { bashSimpleIn } from "./bash.ts";
-import { memorySession, strictSequential } from "./step-2.ts";
+import { strictSequential } from "./step-2.ts";
 
 if (import.meta.main) {
   const claude = anthropic(new Anthropic());
