@@ -27,6 +27,7 @@ import {
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
+  loadDotEnvIfPresent,
   parseCliArgs,
   parseMessagesStdin,
   parsePartsStdin,
@@ -34,6 +35,7 @@ import {
   signalExitCode,
   type PrintResult,
 } from "../cli.ts";
+import { createRpcServer } from "../rpc.ts";
 import {
   appendPromptHistory,
   createEphemeralSessionFile,
@@ -144,6 +146,15 @@ test("issue #355 Tier 2: parsePartsStdin validates (TextPart | FilePart)[] and a
   );
   assert.throws(
     () => parsePartsStdin(JSON.stringify([{ type: "text", text: "hi", settings: "bad" }])),
+    /JSON array/i,
+  );
+  assert.throws(
+    () =>
+      parsePartsStdin(
+        JSON.stringify([
+          { type: "file", mediaType: "image/png", data: "aGVsbG8=", url: 123 },
+        ]),
+      ),
     /JSON array/i,
   );
   assert.throws(
@@ -837,6 +848,264 @@ test("issue #355 Tier 2: --messages -> --emit-messages round-trip preserves seed
     } finally {
       eph2.cleanup();
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #372 review fixes: doctor model sources, provider-shorthand --list-models, non-apiKey missingEnv, and .env errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-review-372-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const dummyFactory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        yield { type: "end", reason: "stop" };
+      },
+    });
+
+    // 1. No catalog default + only anthropic key -> "first available" (not "none"), empty envModel ignored
+    const noDefCatalog = buildCatalog(
+      {
+        providers: {
+          anthropic: {
+            api: "anthropic",
+            client: { apiKey: "$ANTHROPIC_API_KEY" },
+            models: [{ id: "m1" }],
+          },
+          openai: {
+            api: "openai",
+            client: { apiKey: "$OPENAI_API_KEY" },
+            models: [{ id: "m2" }],
+          },
+          gateway: {
+            api: "chat-completions",
+            client: { apiKey: "literal-key", baseURL: "$GATEWAY_URL" },
+            models: [{ id: "gw1" }],
+          },
+        },
+      },
+      {
+        anthropic: dummyFactory,
+        openai: dummyFactory,
+        "chat-completions": dummyFactory,
+      },
+      { ANTHROPIC_API_KEY: "ant-key" },
+    );
+
+    const docFirstAvail = formatDoctorReport({
+      version: CLI_VERSION,
+      cwd: dir,
+      modelsFile: xdgPaths.modelsFile,
+      xdgPaths,
+      catalog: noDefCatalog,
+      envModel: "   ",
+      baseEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      mergedEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      dotEnvLoaded: false,
+      sessionCount: 0,
+      configWarnings: [],
+    });
+    assert.match(docFirstAvail, /Model:\s+anthropic\/m1 \(first available\)/);
+    // Non-apiKey missingEnv surfaced alongside models.json auth source
+    assert.match(docFirstAvail, /✗ gateway.*models\.json, missing \$GATEWAY_URL/);
+
+    // 2. Fallback from unavailable settings.json default -> "first available", NOT stale "settings.json"
+    const docFallback = formatDoctorReport({
+      version: CLI_VERSION,
+      cwd: dir,
+      modelsFile: xdgPaths.modelsFile,
+      xdgPaths,
+      catalog: noDefCatalog,
+      settingsDefaultModel: "openai/m2",
+      baseEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      mergedEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      dotEnvLoaded: false,
+      sessionCount: 0,
+      configWarnings: [],
+    });
+    assert.match(docFallback, /Model:\s+anthropic\/m1 \(first available\)/);
+
+    // 3. Unavailable settings.json default with no keys -> "settings.json, unavailable"
+    const unavailCatalog = buildCatalog(
+      {
+        providers: {
+          openai: {
+            api: "openai",
+            client: { apiKey: "$OPENAI_API_KEY" },
+            models: [{ id: "m2" }],
+          },
+        },
+      },
+      { openai: dummyFactory },
+      {},
+      { defaultModel: "openai/m2" },
+    );
+    const docUnavail = formatDoctorReport({
+      version: CLI_VERSION,
+      cwd: dir,
+      modelsFile: xdgPaths.modelsFile,
+      xdgPaths,
+      catalog: unavailCatalog,
+      settingsDefaultModel: "openai/m2",
+      baseEnv: {},
+      mergedEnv: {},
+      dotEnvLoaded: false,
+      sessionCount: 0,
+      configWarnings: [],
+    });
+    assert.match(docUnavail, /Model:\s+openai\/m2 \(settings\.json, unavailable\)/);
+
+    // 4. --list-models resolves provider shorthand ("openai") and surfaces non-apiKey missingEnv
+    const modelsList = formatModelsList(noDefCatalog, "openai");
+    assert.match(modelsList, /✗ openai\/m2 \(default\)/);
+    assert.match(modelsList, /✗ gateway\/gw1\s+\[models\.json, missing \$GATEWAY_URL\]/);
+
+    // 5. loadDotEnvIfPresent reports load error when .env is a directory, and --doctor surfaces it
+    const badEnvDir = join(dir, "bad-env-repo");
+    mkdirSync(join(badEnvDir, ".env"), { recursive: true });
+    const dotRes = loadDotEnvIfPresent(badEnvDir);
+    assert.equal(dotRes.loaded, false);
+    assert.ok(dotRes.error && dotRes.error.length > 0);
+
+    const docBadEnv = formatDoctorReport({
+      version: CLI_VERSION,
+      cwd: badEnvDir,
+      modelsFile: xdgPaths.modelsFile,
+      xdgPaths,
+      catalog: noDefCatalog,
+      baseEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      mergedEnv: { ANTHROPIC_API_KEY: "ant-key" },
+      dotEnvLoaded: dotRes.loaded,
+      ...(dotRes.error !== undefined && { dotEnvError: dotRes.error }),
+      sessionCount: 0,
+      configWarnings: [`failed loading ${join(badEnvDir, ".env")}: ${dotRes.error}`],
+    });
+    assert.match(docBadEnv, /\.env failed to load/);
+    assert.match(docBadEnv, /Warnings:\n  ! failed loading/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #372 review fixes: --emit-result preserves text across end.reason === 'pause' continuations", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-pause-text-"));
+  try {
+    let call = 0;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        call++;
+        if (call === 1) {
+          yield textPart("part 1 ");
+          yield { type: "end", reason: "pause", usage: { input: 10, output: 5 } };
+          return;
+        }
+        yield textPart("part 2");
+        yield { type: "end", reason: "stop", usage: { input: 15, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    const cap = capture();
+    const code = await runPrint(
+      dir,
+      catalog,
+      join(dir, "s.json"),
+      "continue across pause",
+      "test/m1",
+      true,
+      {
+        emitResult: true,
+        ephemeral: true,
+        stdout: cap.stdout,
+        stderr: cap.stderr,
+      },
+    );
+    assert.equal(code, 0);
+    const parsed = JSON.parse(cap.getOut()) as PrintResult;
+    assert.equal(parsed.status, "done");
+    assert.equal(parsed.text, "part 1 part 2");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #372 review fixes: --no-session keeps RPC new_session inside ephemeral dir with zero XDG persistence", async () => {
+  const { PassThrough } = await import("node:stream");
+  const dir = mkdtempSync(join(tmpdir(), "aip-rpc-ephemeral-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const dummyFactory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        yield textPart("hi");
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 2 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: dummyFactory },
+      {},
+    );
+    const eph = createEphemeralSessionFile();
+    const ephDir = dirname(eph.file);
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outBuf = "";
+    output.on("data", (c: Buffer) => {
+      outBuf += c.toString("utf8");
+    });
+
+    const server = createRpcServer(
+      catalog,
+      xdgPaths,
+      {
+        cwd: dir,
+        sessionFile: eph.file,
+        createSessionFile: eph.nextFile,
+        initialModel: "test/m1",
+      },
+      input,
+      output,
+    );
+
+    input.write(`${JSON.stringify({ id: "1", type: "new_session" })}\n`);
+    await new Promise((r) => setTimeout(r, 30));
+    input.end();
+    await server.closed;
+
+    const line = outBuf.trim().split("\n")[0]!;
+    const res = JSON.parse(line) as { ok: boolean; data: { sessionFile: string } };
+    assert.equal(res.ok, true);
+    assert.equal(dirname(res.data.sessionFile), ephDir);
+    assert.notEqual(res.data.sessionFile, eph.file);
+    assert.equal(existsSync(sessionsDirForCwd(dir, xdgPaths)), false);
+
+    eph.cleanup();
+    assert.equal(existsSync(ephDir), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

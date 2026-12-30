@@ -273,6 +273,7 @@ export function latestSession(
 
 export type EphemeralSession = {
   readonly file: string;
+  readonly nextFile: () => string;
   readonly cleanup: () => void;
 };
 
@@ -281,10 +282,13 @@ export function createEphemeralSessionFile(
 ): EphemeralSession {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   chmodSync(dir, 0o700);
-  const file = join(dir, "session.json");
+  let seq = 0;
+  const nextFile = (): string => join(dir, `session-${++seq}.json`);
+  const file = nextFile();
   let cleaned = false;
   return {
     file,
+    nextFile,
     cleanup() {
       if (cleaned) return;
       cleaned = true;

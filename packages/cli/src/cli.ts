@@ -302,13 +302,22 @@ export const assertSupportedPlatform = (
   return true;
 };
 
-export const loadDotEnvIfPresent = (cwd = process.cwd()) => {
+export type DotEnvResult = {
+  readonly loaded: boolean;
+  readonly error?: string;
+};
+
+export const loadDotEnvIfPresent = (cwd = process.cwd()): DotEnvResult => {
   const file = resolve(cwd, ".env");
-  if (!existsSync(file)) return;
+  if (!existsSync(file)) return { loaded: false };
   try {
     process.loadEnvFile(file);
-  } catch {
-    // ignore malformed .env
+    return { loaded: true };
+  } catch (err) {
+    return {
+      loaded: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 };
 
@@ -448,6 +457,7 @@ export async function runPrint(
   let wroteText = false;
   let currentTurnText = "";
   let finalText = "";
+  let continueTextAfterPause = false;
 
   const printDenyReply = {
     kind: "deny" as const,
@@ -462,7 +472,11 @@ export async function runPrint(
       for await (const ev of stream) {
         switch (ev.type) {
           case "turn_start":
-            currentTurnText = "";
+            if (continueTextAfterPause) {
+              continueTextAfterPause = false;
+            } else {
+              currentTurnText = "";
+            }
             log(`\n[turn ${ev.turn} · waiting…]\n`);
             break;
           case "notice":
@@ -557,6 +571,7 @@ export async function runPrint(
             pending = ev.call;
             break;
           case "turn_end":
+            continueTextAfterPause = ev.end.reason === "pause";
             if (inReasoning) {
               inReasoning = false;
               log("\n");
@@ -794,8 +809,7 @@ export async function main(
   // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
   const shellEnv = cleanEnv(undefined, undefined, baseEnv);
-  const dotEnvPresent = existsSync(resolve(cwd, ".env"));
-  loadDotEnvIfPresent(cwd);
+  const dotEnv = loadDotEnvIfPresent(cwd);
   const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
     ? resolve(args.modelsFile)
@@ -811,6 +825,9 @@ export async function main(
   });
 
   const configWarnings: string[] = [];
+  if (dotEnv.error) {
+    configWarnings.push(`failed loading ${resolve(cwd, ".env")}: ${dotEnv.error}`);
+  }
   if (overlayError) {
     configWarnings.push(`failed loading ${modelsFile}: ${overlayError}`);
   }
@@ -823,7 +840,8 @@ export async function main(
     );
   }
 
-  const initialModel = args.model ?? process.env.AI_PATTERNS_MODEL;
+  const envModel = process.env.AI_PATTERNS_MODEL?.trim() || undefined;
+  const initialModel = args.model ?? envModel;
 
   if (args.listModels) {
     for (const w of configWarnings) {
@@ -849,13 +867,12 @@ export async function main(
         ...(settings.defaultModel !== undefined && {
           settingsDefaultModel: settings.defaultModel,
         }),
-        ...(process.env.AI_PATTERNS_MODEL !== undefined && {
-          envModel: process.env.AI_PATTERNS_MODEL,
-        }),
+        ...(envModel !== undefined && { envModel }),
         ...(args.model !== undefined && { cliModel: args.model }),
         baseEnv,
         mergedEnv: process.env,
-        dotEnvLoaded: dotEnvPresent,
+        dotEnvLoaded: dotEnv.loaded,
+        ...(dotEnv.error !== undefined && { dotEnvError: dotEnv.error }),
         sessionCount: listSessions(cwd, xdgPaths).length,
         configWarnings,
       }),
@@ -886,6 +903,9 @@ export async function main(
       const exitSignal = await startRpc(catalog, xdgPaths, {
         cwd,
         sessionFile,
+        ...(ephemeral !== undefined && {
+          createSessionFile: ephemeral.nextFile,
+        }),
         tools: defaultTools,
         ...(initialModel !== undefined && { initialModel }),
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
@@ -976,6 +996,9 @@ export async function main(
         undefined,
         {
           tools: defaultTools,
+          ...(ephemeral !== undefined && {
+            createSessionFile: ephemeral.nextFile,
+          }),
           ...(resolvedSystem !== undefined && { system: resolvedSystem }),
           ...(resolvedAppendSystem !== undefined && {
             appendSystem: resolvedAppendSystem,
@@ -1015,12 +1038,11 @@ export async function main(
         ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
         : newSessionFile(cwd, xdgPaths);
 
-  if (seedMessages !== undefined) {
-    writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
-  }
-
   let exitCode = 0;
   try {
+    if (seedMessages !== undefined) {
+      writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
+    }
     exitCode = await runPrint(
       cwd,
       catalog,

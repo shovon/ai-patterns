@@ -22,10 +22,12 @@ import { createBashTool } from "../bash.ts";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import { diskSession, INJECTED_FOOTER_DETAILS } from "../session.ts";
 import {
+  createEphemeralSessionFile,
   loadAuthStore,
   loadSettings,
   newSessionFile,
   resolveXdgPaths,
+  sessionsDirForCwd,
 } from "../store.ts";
 import { extractToolResultOutput, startTui } from "../tui.ts";
 import {
@@ -2098,6 +2100,74 @@ test("issue #355 Tier 2: startTui persists Up-arrow prompt history across runs a
     fake2.sendInput("\x04");
     await tui2;
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #372 review fixes: /new in TUI stays ephemeral under createSessionFile (--no-session)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-tui-ephemeral-"));
+  const eph = createEphemeralSessionFile();
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const dummyFactory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        yield textPart("ephemeral reply");
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 2 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: dummyFactory },
+      {},
+    );
+    const fake = createFakeTerminal();
+    const tui = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      eph.file,
+      "test/m1",
+      true,
+      undefined,
+      [],
+      fake.terminal,
+      {
+        tools: [createBashTool({ cwd: dir })],
+        createSessionFile: eph.nextFile,
+      },
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    fake.sendInput("/new");
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 40));
+    fake.sendInput("hello ephemeral");
+    fake.sendInput("\r");
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (stripTerminalSequences(fake.getOutput()).includes("ephemeral reply")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(stripTerminalSequences(fake.getOutput()).includes("ephemeral reply"));
+
+    fake.sendInput("\x04");
+    await tui;
+
+    // XDG sessions dir was never created; session-2.json lived in ephemeral dir
+    assert.equal(existsSync(sessionsDirForCwd(dir, xdgPaths)), false);
+  } finally {
+    eph.cleanup();
     rmSync(dir, { recursive: true, force: true });
   }
 });

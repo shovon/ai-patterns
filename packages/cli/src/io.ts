@@ -35,6 +35,8 @@ export const isPromptPart = (v: unknown): v is TextPart | FilePart =>
     (v.type === "file" &&
       typeof v.mediaType === "string" &&
       v.mediaType.trim().length > 0 &&
+      (v.data === undefined || typeof v.data === "string") &&
+      (v.url === undefined || typeof v.url === "string") &&
       (typeof v.data === "string" || typeof v.url === "string")));
 
 /** Parses a prompt input accepted by both `--mode rpc` and `--parts`. */
@@ -185,20 +187,56 @@ const formatContextWindow = (tokens?: number): string | undefined => {
 };
 
 const formatAuthLabel = (
+  available: boolean,
   authSource: "env" | "auth" | "config" | "none",
   envVar?: string,
   missingEnv?: string,
 ): string => {
+  let base: string;
   switch (authSource) {
     case "env":
-      return envVar ? `env ($${envVar})` : "env";
+      base = envVar ? `env ($${envVar})` : "env";
+      break;
     case "auth":
-      return "auth.json";
+      base = "auth.json";
+      break;
     case "config":
-      return "models.json";
+      base = "models.json";
+      break;
     case "none":
       return missingEnv ? `missing $${missingEnv}` : "no credentials";
   }
+  if (!available && missingEnv) {
+    return `${base}, missing $${missingEnv}`;
+  }
+  return base;
+};
+
+/** Resolves a model ref (including provider shorthand like `openai` or variant suffix) to its base `<provider>/<model>` ID. */
+const resolveModelBaseId = (
+  catalog: ResolvedCatalog,
+  ref?: string,
+): string | undefined => {
+  const trimmed = ref?.trim();
+  if (!trimmed) return undefined;
+  const items = catalog.list();
+  if (!trimmed.includes("/")) {
+    return items.find((item) => item.providerId === trimmed)?.id;
+  }
+  return items.find(
+    (item) => trimmed === item.id || trimmed.startsWith(`${item.id}:`),
+  )?.id;
+};
+
+const refsMatch = (
+  catalog: ResolvedCatalog,
+  a: string,
+  b: string,
+): boolean => {
+  if (a === b) return true;
+  const baseA = resolveModelBaseId(catalog, a);
+  const baseB = resolveModelBaseId(catalog, b);
+  return baseA !== undefined && baseA === baseB;
 };
 
 export function formatModelsList(
@@ -207,15 +245,14 @@ export function formatModelsList(
 ): string {
   const items = catalog.list();
   if (items.length === 0) return "No models configured.\n";
+  const explicitDefault = selectedDefault?.trim() || undefined;
   const effectiveDefault =
-    selectedDefault ?? catalog.pickAvailableDefault() ?? catalog.defaultId;
+    explicitDefault ?? catalog.pickAvailableDefault() ?? catalog.defaultId;
+  const defaultBaseId = resolveModelBaseId(catalog, effectiveDefault);
   const lines: string[] = [];
   for (const item of items) {
     const status = item.available ? "✓" : "✗";
-    const isDefault =
-      effectiveDefault !== undefined &&
-      (effectiveDefault === item.id ||
-        effectiveDefault.startsWith(`${item.id}:`));
+    const isDefault = defaultBaseId !== undefined && item.id === defaultBaseId;
     const defaultTag = isDefault ? " (default)" : "";
     const metaParts: string[] = [];
     if (item.variants.length > 0) {
@@ -224,7 +261,12 @@ export function formatModelsList(
     const ctx = formatContextWindow(item.meta?.contextWindow);
     if (ctx) metaParts.push(ctx);
     metaParts.push(
-      formatAuthLabel(item.authSource, item.envVar, item.missingEnv),
+      formatAuthLabel(
+        item.available,
+        item.authSource,
+        item.envVar,
+        item.missingEnv,
+      ),
     );
     lines.push(
       `${status} ${item.id}${defaultTag}  [${metaParts.join(" · ")}]`,
@@ -262,6 +304,7 @@ export type DoctorInfo = {
   readonly baseEnv: NodeJS.ProcessEnv;
   readonly mergedEnv: NodeJS.ProcessEnv;
   readonly dotEnvLoaded: boolean;
+  readonly dotEnvError?: string;
   readonly sessionCount: number;
   readonly configWarnings: readonly string[];
   readonly nodeVersion?: string;
@@ -283,9 +326,12 @@ export function formatDoctorReport(info: DoctorInfo): string {
   lines.push(`aip ${info.version}`);
   lines.push(`Runtime:    Node ${nodeVersion} (${platform}/${arch})`);
   lines.push(`CWD:        ${info.cwd}`);
-  lines.push(
-    `Project:    .env ${info.dotEnvLoaded ? `loaded (${dotEnvPath})` : `not found (${dotEnvPath})`}`,
-  );
+  const dotEnvStatus = info.dotEnvError
+    ? `failed to load (${dotEnvPath}): ${info.dotEnvError}`
+    : info.dotEnvLoaded
+      ? `loaded (${dotEnvPath})`
+      : `not found (${dotEnvPath})`;
+  lines.push(`Project:    .env ${dotEnvStatus}`);
   lines.push("");
   lines.push("Paths:");
   lines.push(
@@ -305,22 +351,44 @@ export function formatDoctorReport(info: DoctorInfo): string {
   );
   lines.push("");
 
-  const effectiveModel =
-    info.cliModel ??
-    info.envModel ??
-    info.catalog.pickAvailableDefault() ??
-    info.settingsDefaultModel ??
-    info.catalog.defaultId ??
-    "(none)";
-  const modelSource = info.cliModel
-    ? "--model"
-    : info.envModel
-      ? "AI_PATTERNS_MODEL"
-      : info.settingsDefaultModel
-        ? "settings.json"
-        : info.catalog.defaultId
-          ? "catalog default"
-          : "none";
+  const cliModel = info.cliModel?.trim() || undefined;
+  const envModel = info.envModel?.trim() || undefined;
+  const settingsDefault = info.settingsDefaultModel?.trim() || undefined;
+  const catalogDefault = info.catalog.defaultId?.trim() || undefined;
+
+  let effectiveModel: string;
+  let modelSource: string;
+  if (cliModel) {
+    effectiveModel = cliModel;
+    modelSource = "--model";
+  } else if (envModel) {
+    effectiveModel = envModel;
+    modelSource = "AI_PATTERNS_MODEL";
+  } else {
+    const picked = info.catalog.pickAvailableDefault();
+    if (picked) {
+      effectiveModel = picked;
+      if (settingsDefault && refsMatch(info.catalog, picked, settingsDefault)) {
+        modelSource = "settings.json";
+      } else if (
+        catalogDefault &&
+        refsMatch(info.catalog, picked, catalogDefault)
+      ) {
+        modelSource = "catalog default";
+      } else {
+        modelSource = "first available";
+      }
+    } else if (settingsDefault) {
+      effectiveModel = settingsDefault;
+      modelSource = "settings.json, unavailable";
+    } else if (catalogDefault) {
+      effectiveModel = catalogDefault;
+      modelSource = "catalog default, unavailable";
+    } else {
+      effectiveModel = "(none)";
+      modelSource = "none";
+    }
+  }
   lines.push(`Model:      ${effectiveModel} (${modelSource})`);
   lines.push("");
   lines.push("Providers:");
@@ -335,11 +403,20 @@ export function formatDoctorReport(info: DoctorInfo): string {
         !fromHost &&
         typeof info.mergedEnv[p.envVar] === "string" &&
         info.mergedEnv[p.envVar]!.trim().length > 0;
-      credSource = fromDotEnv
+      const envLabel = fromDotEnv
         ? `.env ($${p.envVar})`
         : `env ($${p.envVar})`;
+      credSource =
+        !p.available && p.missingEnv
+          ? `${envLabel}, missing $${p.missingEnv}`
+          : envLabel;
     } else {
-      credSource = formatAuthLabel(p.authSource, p.envVar, p.missingEnv);
+      credSource = formatAuthLabel(
+        p.available,
+        p.authSource,
+        p.envVar,
+        p.missingEnv,
+      );
     }
     lines.push(
       `  ${status} ${p.id.padEnd(12)} ${p.api.padEnd(18)} ${credSource} (${p.models.length} ${p.models.length === 1 ? "model" : "models"})`,

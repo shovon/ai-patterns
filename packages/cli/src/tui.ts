@@ -101,6 +101,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
 
 export type StartTuiOptions = {
   readonly tools?: readonly HarnessTool[];
+  readonly createSessionFile?: () => string;
   readonly system?: string;
   readonly appendSystem?: string;
   readonly postTurnCmd?: string;
@@ -1202,8 +1203,11 @@ export async function startTui(
       case "resume":
         openResumePicker();
         return true;
-      case "new":
-        void switchSession(newSessionFile(cwd, xdgPaths)).catch((err) =>
+      case "new": {
+        const nextFile = options.createSessionFile
+          ? options.createSessionFile()
+          : newSessionFile(cwd, xdgPaths);
+        void switchSession(nextFile).catch((err) =>
           appendNotice(
             chalk.red(
               `[session] ${err instanceof Error ? err.message : String(err)}`,
@@ -1211,6 +1215,7 @@ export async function startTui(
           ),
         );
         return true;
+      }
       case "auto-approve":
       case "yolo": {
         const next = !runner.snapshot().autoApprove;

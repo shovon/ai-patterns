@@ -111,6 +111,7 @@ export type RpcModelData = {
 export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
+  readonly createSessionFile?: () => string;
   readonly tools?: readonly HarnessTool[];
   readonly initialModel?: string;
   readonly system?: string;
@@ -518,7 +519,9 @@ export function createRpcServer(
 
       case "new_session": {
         if (activeRun) return fail("cannot switch session while a run is active");
-        sessionFile = newSessionFile(cwd, xdgPaths);
+        sessionFile = options.createSessionFile
+          ? options.createSessionFile()
+          : newSessionFile(cwd, xdgPaths);
         sessionId = basename(sessionFile, ".json");
         runner = makeRunner(sessionFile);
         return sendOk("new_session", id, { sessionId, sessionFile });

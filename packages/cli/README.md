@@ -28,7 +28,7 @@ npx @ai-patterns/cli -p -q --model openai "summarize git status"
 git diff | npx @ai-patterns/cli -p -q --no-session --model gemini "review this diff"
 
 # Structured multimodal prompt parts on stdin (+ optional plain-text positional prompt)
-jq -n --arg data "$(base64 -i shot.png)" '[{type:"file",mediaType:"image/png",data:$data}]' \
+jq -n --arg data "$(base64 < shot.png | tr -d '\n')" '[{type:"file",mediaType:"image/png",data:$data}]' \
   | aip --parts --emit-result "what is broken here?"
 
 # Stateless AnyMessage[] Unix filter (ephemeral by default)
