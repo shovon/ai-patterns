@@ -1,7 +1,8 @@
 // Headless CLI structured I/O and inspection seam:
 // - Shared `(TextPart | FilePart)[]` validation (reused by `--parts` and `--mode rpc`)
+// - Shared `RunnerEvent` / `HarnessNotice` serialization (reused by `--mode rpc` and `--emit-events`)
 // - `--parts` and `--messages` stdin parsers
-// - `--emit-result` payload type
+// - `--emit-result` (`PrintResult`) and `--emit-events` (`PrintEvent`) payload contracts
 // - `--list-models`, `--list-sessions`, and `--doctor` formatters
 
 import { existsSync } from "node:fs";

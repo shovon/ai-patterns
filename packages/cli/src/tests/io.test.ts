@@ -1209,6 +1209,32 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       !events1.some((e) => (e as { type: string }).type === "approval_needed"),
       "approval_needed must be suppressed in -p --emit-events",
     );
+    // Relative event ordering: run_start -> turn_start -> reasoning_delta -> tool_call -> turn_end -> tool_start -> tool_output -> tool_done -> text_delta -> run_end
+    const idx = (pred: (e: PrintEvent) => boolean) => events1.findIndex(pred);
+    const iRunStart = idx((e) => e.type === "run_start");
+    const iTurnStart = idx((e) => e.type === "turn_start");
+    const iReason = idx((e) => e.type === "reasoning_delta");
+    const iToolCall = idx((e) => e.type === "tool_call" && e.call.id === "c_ok");
+    const iTurn1End = idx((e) => e.type === "turn_end");
+    const iToolStart = idx((e) => e.type === "tool_start" && e.call.id === "c_ok");
+    const iToolOut = idx((e) => e.type === "tool_output" && e.callId === "c_ok");
+    const iToolDone = idx((e) => e.type === "tool_done" && e.call.id === "c_ok");
+    const iText = idx((e) => e.type === "text_delta");
+    const iRunEnd = idx((e) => e.type === "run_end");
+    assert.ok(
+      iRunStart === 0 &&
+        iRunStart < iTurnStart &&
+        iTurnStart < iReason &&
+        iReason < iToolCall &&
+        iToolCall < iTurn1End &&
+        iTurn1End < iToolStart &&
+        iToolStart < iToolOut &&
+        iToolOut < iToolDone &&
+        iToolDone < iText &&
+        iText < iRunEnd &&
+        iRunEnd === events1.length - 1,
+      `unexpected event order: ${events1.map((e) => e.type).join(" -> ")}`,
+    );
     const end1 = events1.at(-1)! as PrintRunEndEvent;
     assert.equal(end1.type, "run_end");
     assert.equal(end1.status, "done");
@@ -1243,15 +1269,31 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
     assert.equal(end2.sessionFile, file2);
     assert.equal("messages" in end2, false);
 
-    // 3. Runtime error (--max-turns + fail-soft post_turn_error notice) emits notice + run_end(status=error) with partial messages
+    // 3. Runtime error (--max-turns) + fail-soft post_turn_error & retry_transient notice serialization
     let loopCalls = 0;
     const loopFactory: ProtocolFactory = () => ({
       cleaned: (m) => m,
       provider: async function* () {
         loopCalls++;
+        if (loopCalls === 1) {
+          const transient = Object.assign(new Error("temporary 503"), {
+            status: 503,
+          });
+          throw transient;
+        }
+        if (loopCalls === 2) {
+          yield {
+            type: "tool_call",
+            id: "c_loop_1",
+            name: "bash",
+            input: { command: "pwd" },
+          } satisfies ToolCall;
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
         yield {
           type: "tool_call",
-          id: `c_loop_${loopCalls}`,
+          id: "c_loop_2",
           name: "bash",
           input: { command: "pwd" },
         } satisfies ToolCall;
@@ -1275,7 +1317,8 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       "test/m1",
       true,
       {
-        maxTurns: 1,
+        maxTurns: 2,
+        postTurnCmd: 'echo "hook boom" >&2; exit 1',
         ephemeral: true,
         emitEvents: true,
         emitMessages: true,
@@ -1290,11 +1333,31 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       .split("\n")
       .map((l) => JSON.parse(l) as PrintEvent);
     assert.equal(errEvents[0]!.type, "run_start");
+    const retryNotice = errEvents.find(
+      (e) => e.type === "notice" && e.notice.type === "retry_transient",
+    );
+    assert.ok(retryNotice && retryNotice.type === "notice" && retryNotice.notice.type === "retry_transient");
+    assert.match(retryNotice.notice.error, /temporary 503/);
+    const hookNotice = errEvents.find(
+      (e) => e.type === "notice" && e.notice.type === "post_turn_error",
+    );
+    assert.ok(hookNotice && hookNotice.type === "notice" && hookNotice.notice.type === "post_turn_error");
+    assert.match(hookNotice.notice.message, /hook boom/);
     const errEnd = errEvents.at(-1)! as PrintRunEndEvent;
     assert.equal(errEnd.type, "run_end");
     assert.equal(errEnd.status, "error");
-    assert.match(errEnd.error ?? "", /maxTurns \(1\) reached/i);
+    assert.match(errEnd.error ?? "", /maxTurns \(2\) reached/i);
     assert.ok(Array.isArray(errEnd.messages));
+
+    // Programmatic guard: runPrint rejects emitEvents + emitResult
+    await assert.rejects(
+      () =>
+        runPrint(dir, catalog, join(dir, "conflict.json"), "hi", "test/m1", true, {
+          emitEvents: true,
+          emitResult: true,
+        }),
+      /emitEvents and emitResult cannot be combined/i,
+    );
 
     // 4. Missing credentials / catalog.resolve failure emits only run_end(status=error), no run_start
     const unauthCatalog = buildCatalog(
@@ -1395,6 +1458,165 @@ process.exit(code);
     assert.equal(abortEnd.type, "run_end");
     assert.equal(abortEnd.status, "aborted");
     assert.ok(Array.isArray(abortEnd.messages));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #374 review fixes: bin.ts --emit-events flushes >64 KiB piped stdout cleanly, composes with --parts/--messages, and handles EPIPE with PGID teardown", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-emit-events-pipe-"));
+  try {
+    const configHome = join(dir, "config");
+    const dataHome = join(dir, "data");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      XDG_CONFIG_HOME: configHome,
+      XDG_DATA_HOME: dataHome,
+      ANTHROPIC_API_KEY: "",
+      OPENAI_API_KEY: "",
+      GEMINI_API_KEY: "",
+    };
+
+    // 1. bin.ts subprocess: --emit-events auto-enables headless mode without -p,
+    // invalid --parts JSON produces empty stdout + exit 1
+    const badParts = await runCli(["--parts", "--emit-events"], {
+      env,
+      cwd: dir,
+      stdin: "{bad json",
+    });
+    assert.equal(badParts.code, 1);
+    assert.equal(badParts.stdout, "");
+    assert.match(badParts.stderr, /Invalid JSON/i);
+
+    // 2. bin.ts subprocess: >64 KiB piped --messages with --emit-events --emit-messages
+    // flushes completely before process.exit() even under a slow reader!
+    const largeText = "X".repeat(120_000);
+    const seedHistory = [
+      { from: "user", content: [{ type: "text", text: largeText }] },
+      { from: "model", content: [{ type: "text", text: "ack" }], end: "stop" },
+    ];
+    const binPath = resolve(import.meta.dirname, "..", "bin.ts");
+    const largeRes = await new Promise<{
+      code: number | null;
+      stdout: string;
+      stderr: string;
+    }>((res) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "-C",
+          "@ai-patterns/source",
+          binPath,
+          "--messages",
+          "--emit-events",
+          "--emit-messages",
+          "follow up",
+        ],
+        { stdio: ["pipe", "pipe", "pipe"], env, cwd: dir },
+      );
+      let stdout = "";
+      let stderr = "";
+      // Slow consumer: pause stdout briefly so kernel pipe backpressure triggers before reading
+      child.stdout?.pause();
+      setTimeout(() => {
+        child.stdout?.on("data", (c: Buffer) => {
+          stdout += c.toString("utf8");
+        });
+        child.stdout?.resume();
+      }, 60);
+      child.stderr?.on("data", (c: Buffer) => {
+        stderr += c.toString("utf8");
+      });
+      child.on("close", (code) => res({ code, stdout, stderr }));
+      child.stdin?.write(JSON.stringify(seedHistory));
+      child.stdin?.end();
+    });
+    assert.equal(largeRes.code, 1);
+    assert.ok(largeRes.stdout.length > 120_000, `expected >120 KiB flushed, got ${largeRes.stdout.length}`);
+    const parsedEnd = JSON.parse(largeRes.stdout.trim()) as PrintRunEndEvent;
+    assert.equal(parsedEnd.type, "run_end");
+    assert.equal(parsedEnd.status, "error");
+    assert.equal("sessionFile" in parsedEnd, false);
+    assert.equal(parsedEnd.messages?.length, 2);
+    assert.equal(
+      isText(parsedEnd.messages![0]!.content[0]!)
+        ? parsedEnd.messages![0]!.content[0]!.text.length
+        : 0,
+      120_000,
+    );
+
+    // 3. EPIPE early consumer disconnect aborts run cleanly and tears down detached bash PGID
+    const pidsFile = join(dir, "epipe-pids.txt");
+    const cliUrl = new URL("../cli.ts", import.meta.url).href;
+    const epipeRes = await new Promise<{
+      code: number | null;
+      stderr: string;
+    }>((res) => {
+      const script = `
+import { buildCatalog } from "@ai-patterns/catalog";
+import { runPrint } from ${JSON.stringify(cliUrl)};
+const factory = () => ({
+  cleaned: (m) => m,
+  provider: async function* () {
+    yield {
+      type: "tool_call",
+      id: "c_epipe",
+      name: "bash",
+      input: {
+        command: 'sleep 30 & SPID=$!; printf "%s %s\\n" "$$" "$SPID" > ${pidsFile}; for i in $(seq 1 200); do echo "CHUNK_$i"; sleep 0.05; done; wait'
+      },
+    };
+    yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+  },
+});
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  { anthropic: factory },
+  {},
+);
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "epipe.json"))}, "stream", "test/m1", true, { emitEvents: true, ephemeral: true, quiet: true });
+process.exit(code);
+`;
+      const child = spawn(
+        process.execPath,
+        ["-C", "@ai-patterns/source", "--input-type=module", "-e", script],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let out = "";
+      let stderr = "";
+      let closedPipe = false;
+      child.stdout?.on("data", (c: Buffer) => {
+        out += c.toString("utf8");
+        if (!closedPipe && out.includes("CHUNK_1")) {
+          closedPipe = true;
+          child.stdout?.destroy();
+        }
+      });
+      child.stderr?.on("data", (c: Buffer) => {
+        stderr += c.toString("utf8");
+      });
+      child.on("close", (code) => res({ code, stderr }));
+    });
+    assert.equal(epipeRes.code, signalExitCode("SIGPIPE"), `stderr=${epipeRes.stderr}`);
+    assert.doesNotMatch(epipeRes.stderr, /Unhandled 'error' event|ERR_UNHANDLED_ERROR/i);
+
+    // Verify detached bash + sleep processes were torn down
+    assert.equal(existsSync(pidsFile), true);
+    const [bashPid, sleepPid] = readFileSync(pidsFile, "utf8")
+      .trim()
+      .split(/\s+/)
+      .map(Number);
+    const isAlive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(isAlive(bashPid!), false, `bash pid ${bashPid} should be terminated`);
+    assert.equal(isAlive(sleepPid!), false, `sleep pid ${sleepPid} should be terminated`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

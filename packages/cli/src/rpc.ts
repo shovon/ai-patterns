@@ -26,6 +26,7 @@ import {
   parsePromptInput,
   serializeRunnerEvent,
   type SerializedNotice,
+  type SerializedRunnerEvent,
 } from "./io.ts";
 import {
   createRunner,
@@ -58,8 +59,7 @@ export type RpcRunEndEvent =
 
 export type RpcEvent =
   | { readonly type: "run_start" }
-  | Exclude<RunnerEvent, { readonly type: "notice" }>
-  | { readonly type: "notice"; readonly notice: RpcNotice }
+  | SerializedRunnerEvent
   | RpcRunEndEvent;
 
 export type RpcCommand =

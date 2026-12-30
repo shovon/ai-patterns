@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import {
   stripForStorage,
@@ -337,10 +338,14 @@ export const loadDotEnvIfPresent = (cwd = process.cwd()): DotEnvResult => {
   }
 };
 
-const readRawPipedStdin = (): string => {
+const readRawPipedStdin = async (): Promise<string> => {
   if (process.stdin.isTTY) return "";
   try {
-    return readFileSync(0, "utf8");
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
   } catch {
     return "";
   }
@@ -386,49 +391,136 @@ export async function runPrint(
   const emitMessages = options.emitMessages ?? false;
   const emitResult = options.emitResult ?? false;
   const emitEvents = options.emitEvents ?? false;
+  if (emitEvents && emitResult) {
+    throw new Error("runPrint: emitEvents and emitResult cannot be combined.");
+  }
   const structuredOut = emitMessages || emitResult || emitEvents;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const log = (text: string) => {
     if (!quiet) stderr.write(text);
   };
-  const writeResult = (payload: PrintResult) => {
-    stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+
+  const isWritableStream = (
+    s: Pick<NodeJS.WriteStream, "write">,
+  ): s is Writable =>
+    typeof (s as Partial<Writable>).once === "function" &&
+    typeof (s as Partial<Writable>).off === "function" &&
+    "writableEnded" in s;
+
+  const stdoutStream = isWritableStream(stdout) ? stdout : undefined;
+  let brokenPipe = false;
+  const ac = new AbortController();
+  let exitSignal: NodeJS.Signals | undefined;
+
+  const onStdoutError = (err: NodeJS.ErrnoException) => {
+    brokenPipe = true;
+    if (!exitSignal && err.code === "EPIPE") {
+      exitSignal = "SIGPIPE";
+    }
+    if (!ac.signal.aborted) {
+      ac.abort(
+        new DOMException(
+          err.code === "EPIPE" ? "Broken pipe" : err.message,
+          "AbortError",
+        ),
+      );
+    }
   };
-  const writeEvent = (ev: PrintEvent) => {
-    stdout.write(`${JSON.stringify(ev)}\n`);
+  stdoutStream?.on("error", onStdoutError);
+
+  const writeStdout = (
+    chunk: string,
+    signal?: AbortSignal,
+    flush = false,
+  ): Promise<void> => {
+    if (brokenPipe) return Promise.resolve();
+    if (!stdoutStream) {
+      stdout.write(chunk);
+      return Promise.resolve();
+    }
+    if (stdoutStream.writableEnded || stdoutStream.destroyed) {
+      brokenPipe = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolveWrite) => {
+      let settled = false;
+      let writeDone = false;
+      let writeReturned = false;
+      let needDrain = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        stdoutStream.off("drain", onDrain);
+        stdoutStream.off("close", done);
+        stdoutStream.off("error", done);
+        signal?.removeEventListener("abort", done);
+        resolveWrite();
+      };
+      const onDrain = () => {
+        needDrain = false;
+        if (!flush || writeDone) done();
+      };
+      stdoutStream.once("close", done);
+      stdoutStream.once("error", done);
+      signal?.addEventListener("abort", done, { once: true });
+      const ok = stdoutStream.write(chunk, (err) => {
+        if (err) {
+          done();
+          return;
+        }
+        writeDone = true;
+        if (writeReturned && !needDrain) done();
+      });
+      writeReturned = true;
+      if (!ok) {
+        needDrain = true;
+        stdoutStream.once("drain", onDrain);
+      } else if (!flush || writeDone) {
+        done();
+      }
+    });
   };
+
+  const writeResult = (payload: PrintResult): Promise<void> =>
+    writeStdout(`${JSON.stringify(payload, null, 2)}\n`, undefined, true);
+  const writeEvent = (ev: PrintEvent, signal?: AbortSignal, flush = false): Promise<void> =>
+    writeStdout(`${JSON.stringify(ev)}\n`, signal, flush);
 
   let entry;
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    stderr.write(`[harness] error: ${errMsg}\n`);
-    if (emitResult || emitEvents) {
-      let existingMessages: readonly AnyMessage[] | undefined;
-      if (emitMessages) {
-        try {
-          existingMessages = stripForStorage(readTranscript(sessionFile));
-        } catch {
-          existingMessages = [];
+    try {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      stderr.write(`[harness] error: ${errMsg}\n`);
+      if (emitResult || emitEvents) {
+        let existingMessages: readonly AnyMessage[] | undefined;
+        if (emitMessages) {
+          try {
+            existingMessages = stripForStorage(readTranscript(sessionFile));
+          } catch {
+            existingMessages = [];
+          }
+        }
+        const outcome: PrintResult = {
+          status: "error",
+          text: "",
+          ...(!ephemeral && { sessionFile }),
+          stats: { ...EMPTY_SPENT, elapsedMs: 0 },
+          error: errMsg,
+          ...(emitMessages && { messages: existingMessages ?? [] }),
+        };
+        if (emitEvents) {
+          await writeEvent({ type: "run_end", ...outcome }, undefined, true);
+        } else {
+          await writeResult(outcome);
         }
       }
-      const outcome: PrintResult = {
-        status: "error",
-        text: "",
-        ...(!ephemeral && { sessionFile }),
-        stats: { ...EMPTY_SPENT, elapsedMs: 0 },
-        error: errMsg,
-        ...(emitMessages && { messages: existingMessages ?? [] }),
-      };
-      if (emitEvents) {
-        writeEvent({ type: "run_end", ...outcome });
-      } else {
-        writeResult(outcome);
-      }
+      return 1;
+    } finally {
+      stdoutStream?.off("error", onStdoutError);
     }
-    return 1;
   }
   const session = diskSession(sessionFile);
   const tools =
@@ -459,8 +551,6 @@ export async function runPrint(
     ...(options.env !== undefined && { env: options.env }),
   });
 
-  const ac = new AbortController();
-  let exitSignal: NodeJS.Signals | undefined;
   const onSignal = (sig: NodeJS.Signals) => {
     if (exitSignal) return;
     exitSignal = sig;
@@ -480,11 +570,14 @@ export async function runPrint(
 
   log(`[harness] model: ${entry.id}\n`);
   if (emitEvents) {
-    writeEvent({
-      type: "run_start",
-      model: entry.id,
-      ...(!ephemeral && { sessionFile }),
-    });
+    await writeEvent(
+      {
+        type: "run_start",
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+      },
+      ac.signal,
+    );
   }
   let inReasoning = false;
   let wroteText = false;
@@ -506,7 +599,7 @@ export async function runPrint(
         if (emitEvents && ev.type !== "approval_needed") {
           const serialized = serializeRunnerEvent(ev);
           if (serialized && serialized.type !== "approval_needed") {
-            writeEvent(serialized);
+            await writeEvent(serialized, ac.signal);
           }
         }
         switch (ev.type) {
@@ -563,7 +656,7 @@ export async function runPrint(
             }
             if (!structuredOut) {
               wroteText = true;
-              stdout.write(ev.text);
+              await writeStdout(ev.text, ac.signal);
             }
             break;
           case "tool_start": {
@@ -616,7 +709,7 @@ export async function runPrint(
               log("\n");
             }
             if (!structuredOut && wroteText) {
-              stdout.write("\n");
+              await writeStdout("\n", ac.signal, true);
               wroteText = false;
             }
             log(`${defaultLine(runner.snapshot().stats)}\n`);
@@ -638,27 +731,32 @@ export async function runPrint(
     status: "done" | "aborted" | "error",
     error?: string,
   ): Promise<void> => {
+    if (brokenPipe) return;
     if (emitEvents) {
       const msgs = emitMessages
         ? stripForStorage(await runner.messages())
         : undefined;
-      writeEvent({
-        type: "run_end",
-        status,
-        text: finalText,
-        model: entry.id,
-        ...(!ephemeral && { sessionFile }),
-        stats: runner.snapshot().stats,
-        ...(error !== undefined && { error }),
-        ...(msgs !== undefined && { messages: msgs }),
-      });
+      await writeEvent(
+        {
+          type: "run_end",
+          status,
+          text: finalText,
+          model: entry.id,
+          ...(!ephemeral && { sessionFile }),
+          stats: runner.snapshot().stats,
+          ...(error !== undefined && { error }),
+          ...(msgs !== undefined && { messages: msgs }),
+        },
+        undefined,
+        true,
+      );
       return;
     }
     if (emitResult) {
       const msgs = emitMessages
         ? stripForStorage(await runner.messages())
         : undefined;
-      writeResult({
+      await writeResult({
         status,
         text: finalText,
         model: entry.id,
@@ -671,7 +769,7 @@ export async function runPrint(
     }
     if (emitMessages && status === "done") {
       const msgs = stripForStorage(await runner.messages());
-      stdout.write(`${JSON.stringify(msgs, null, 2)}\n`);
+      await writeStdout(`${JSON.stringify(msgs, null, 2)}\n`, undefined, true);
     }
   };
 
@@ -710,6 +808,7 @@ export async function runPrint(
     await emitStructuredOutcome("error", errMsg);
     return 1;
   } finally {
+    stdoutStream?.off("error", onStdoutError);
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
     process.removeListener("SIGHUP", onSighup);
@@ -996,7 +1095,7 @@ export async function main(
     process.exit(1);
   }
 
-  const rawPiped = readRawPipedStdin();
+  const rawPiped = await readRawPipedStdin();
   const headless =
     args.print ||
     args.parts ||
