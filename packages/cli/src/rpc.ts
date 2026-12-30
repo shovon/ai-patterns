@@ -20,10 +20,13 @@ import type { ApprovalReply } from "./approval.ts";
 import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
-  type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
-import { parsePromptInput } from "./io.ts";
+import {
+  parsePromptInput,
+  serializeRunnerEvent,
+  type SerializedNotice,
+} from "./io.ts";
 import {
   createRunner,
   type Runner,
@@ -39,12 +42,7 @@ const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
 export const isValidSessionId = (id: string): boolean =>
   id.length > 0 && id !== "." && id !== ".." && VALID_SESSION_ID.test(id);
 
-export type RpcNotice =
-  | { readonly type: "retry_transient"; readonly attempt: number; readonly max: number; readonly error: string }
-  | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
-  | { readonly type: "transcript_edited"; readonly before: number; readonly after: number }
-  | { readonly type: "transcript_reverted"; readonly error: string }
-  | { readonly type: "post_turn_error"; readonly message: string };
+export type RpcNotice = SerializedNotice;
 
 export type RpcRunEndEvent =
   | { readonly type: "run_end"; readonly status: "done"; readonly stats: MeterStats }
@@ -136,21 +134,6 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
 
 const errorMessage = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
-
-const serializeNotice = (notice: HarnessNotice): RpcNotice | undefined => {
-  switch (notice.type) {
-    case "turn_start":
-      return undefined;
-    case "retry_transient":
-      return { type: "retry_transient", attempt: notice.attempt, max: notice.max, error: errorMessage(notice.error) };
-    case "retry_empty":
-    case "transcript_edited":
-    case "post_turn_error":
-      return notice;
-    case "transcript_reverted":
-      return { type: "transcript_reverted", error: errorMessage(notice.error) };
-  }
-};
 
 const parseApprovalReply = (v: unknown): ApprovalReply | undefined => {
   if (!isPlainObject(v)) return undefined;
@@ -364,16 +347,13 @@ export function createRpcServer(
       await writeRecord({ type: "run_start" }, ac.signal);
       try {
         for await (const ev of startStream(ac.signal)) {
-          if (ev.type === "notice") {
-            const serialized = serializeNotice(ev.notice);
-            if (serialized) await writeRecord({ type: "notice", notice: serialized }, ac.signal);
-          } else {
-            if (ev.type === "approval_needed") {
-              approvalCall = ev.call;
-              approvalAssessment = ev.assessment;
-            }
-            await writeRecord(ev, ac.signal);
+          const serialized = serializeRunnerEvent(ev);
+          if (!serialized) continue;
+          if (serialized.type === "approval_needed") {
+            approvalCall = serialized.call;
+            approvalAssessment = serialized.assessment;
           }
+          await writeRecord(serialized, ac.signal);
         }
       } catch (err) {
         failed = true;

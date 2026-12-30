@@ -49,6 +49,7 @@ test("forwarding shim re-exports @ai-patterns/cli API", () => {
     messages: false,
     emitMessages: false,
     emitResult: false,
+    emitEvents: false,
     version: false,
     help: false,
     prompt: "hello",

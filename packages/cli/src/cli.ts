@@ -27,9 +27,15 @@ import {
   formatSessionsList,
   parseMessagesStdin,
   parsePartsStdin,
+  serializeRunnerEvent,
   type DoctorInfo,
   type ParsedMessagesInput,
+  type PrintEvent,
   type PrintResult,
+  type PrintRunEndEvent,
+  type PrintRunStartEvent,
+  type SerializedNotice,
+  type SerializedRunnerEvent,
 } from "./io.ts";
 import { defaultLine } from "./meter.ts";
 import {
@@ -54,9 +60,15 @@ export {
   formatSessionsList,
   parseMessagesStdin,
   parsePartsStdin,
+  serializeRunnerEvent,
   type DoctorInfo,
   type ParsedMessagesInput,
+  type PrintEvent,
   type PrintResult,
+  type PrintRunEndEvent,
+  type PrintRunStartEvent,
+  type SerializedNotice,
+  type SerializedRunnerEvent,
 };
 
 export type {
@@ -106,6 +118,7 @@ export type CliArgs = {
   messages: boolean;
   emitMessages: boolean;
   emitResult: boolean;
+  emitEvents: boolean;
   version: boolean;
   help: boolean;
   prompt: string;
@@ -166,6 +179,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       messages: { type: "boolean", default: false },
       "emit-messages": { type: "boolean", default: false },
       "emit-result": { type: "boolean", default: false },
+      "emit-events": { type: "boolean", default: false },
       version: { type: "boolean", short: "V", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -209,6 +223,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     messages: values.messages,
     emitMessages: values["emit-messages"],
     emitResult: values["emit-result"],
+    emitEvents: values["emit-events"],
     version: values.version,
     help: values.help,
     prompt: positionals.join(" ").trim(),
@@ -277,6 +292,7 @@ Headless I/O (-p):
       --messages             Read stdin as JSON AnyMessage[] history (ephemeral by default)
       --emit-messages        Write full updated portable AnyMessage[] to stdout
       --emit-result          Write run summary { status, text, model?, sessionFile?, stats, error?, messages? } to stdout
+      --emit-events          Stream LF-delimited NDJSON run_start, RunnerEvent, and run_end records to stdout
 
 Inspection:
       --list-models          List configured models, variants, and credential status
@@ -350,6 +366,7 @@ export type RunPrintOptions = {
   readonly ephemeral?: boolean;
   readonly emitMessages?: boolean;
   readonly emitResult?: boolean;
+  readonly emitEvents?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
@@ -368,7 +385,8 @@ export async function runPrint(
   const ephemeral = options.ephemeral ?? false;
   const emitMessages = options.emitMessages ?? false;
   const emitResult = options.emitResult ?? false;
-  const structuredOut = emitMessages || emitResult;
+  const emitEvents = options.emitEvents ?? false;
+  const structuredOut = emitMessages || emitResult || emitEvents;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const log = (text: string) => {
@@ -377,6 +395,9 @@ export async function runPrint(
   const writeResult = (payload: PrintResult) => {
     stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   };
+  const writeEvent = (ev: PrintEvent) => {
+    stdout.write(`${JSON.stringify(ev)}\n`);
+  };
 
   let entry;
   try {
@@ -384,7 +405,7 @@ export async function runPrint(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     stderr.write(`[harness] error: ${errMsg}\n`);
-    if (emitResult) {
+    if (emitResult || emitEvents) {
       let existingMessages: readonly AnyMessage[] | undefined;
       if (emitMessages) {
         try {
@@ -393,14 +414,19 @@ export async function runPrint(
           existingMessages = [];
         }
       }
-      writeResult({
+      const outcome: PrintResult = {
         status: "error",
         text: "",
         ...(!ephemeral && { sessionFile }),
         stats: { ...EMPTY_SPENT, elapsedMs: 0 },
         error: errMsg,
         ...(emitMessages && { messages: existingMessages ?? [] }),
-      });
+      };
+      if (emitEvents) {
+        writeEvent({ type: "run_end", ...outcome });
+      } else {
+        writeResult(outcome);
+      }
     }
     return 1;
   }
@@ -453,6 +479,13 @@ export async function runPrint(
   process.on("SIGHUP", onSighup);
 
   log(`[harness] model: ${entry.id}\n`);
+  if (emitEvents) {
+    writeEvent({
+      type: "run_start",
+      model: entry.id,
+      ...(!ephemeral && { sessionFile }),
+    });
+  }
   let inReasoning = false;
   let wroteText = false;
   let currentTurnText = "";
@@ -470,6 +503,12 @@ export async function runPrint(
     for (;;) {
       let pending: ToolCall | undefined;
       for await (const ev of stream) {
+        if (emitEvents && ev.type !== "approval_needed") {
+          const serialized = serializeRunnerEvent(ev);
+          if (serialized && serialized.type !== "approval_needed") {
+            writeEvent(serialized);
+          }
+        }
         switch (ev.type) {
           case "turn_start":
             if (continueTextAfterPause) {
@@ -599,6 +638,22 @@ export async function runPrint(
     status: "done" | "aborted" | "error",
     error?: string,
   ): Promise<void> => {
+    if (emitEvents) {
+      const msgs = emitMessages
+        ? stripForStorage(await runner.messages())
+        : undefined;
+      writeEvent({
+        type: "run_end",
+        status,
+        text: finalText,
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+        stats: runner.snapshot().stats,
+        ...(error !== undefined && { error }),
+        ...(msgs !== undefined && { messages: msgs }),
+      });
+      return;
+    }
     if (emitResult) {
       const msgs = emitMessages
         ? stripForStorage(await runner.messages())
@@ -702,6 +757,7 @@ export async function main(
       args.messages ||
       args.emitMessages ||
       args.emitResult ||
+      args.emitEvents ||
       args.noSession ||
       args.continueLast ||
       args.resumeFile !== undefined ||
@@ -729,11 +785,18 @@ export async function main(
       args.messages ||
       args.emitMessages ||
       args.emitResult ||
+      args.emitEvents ||
       args.prompt.length > 0)
   ) {
     process.stderr.write(
       "Error: --mode rpc cannot be combined with -p/--print, structured I/O flags, or a positional prompt.\n\n" +
         USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.emitEvents && args.emitResult) {
+    process.stderr.write(
+      "Error: --emit-events and --emit-result cannot be combined.\n\n" + USAGE,
     );
     process.exit(1);
   }
@@ -940,6 +1003,7 @@ export async function main(
     args.messages ||
     args.emitMessages ||
     args.emitResult ||
+    args.emitEvents ||
     !process.stdin.isTTY;
 
   let printPrompt: string | readonly (TextPart | FilePart)[];
@@ -1061,6 +1125,7 @@ export async function main(
         ephemeral: ephemeral !== undefined,
         emitMessages: args.emitMessages,
         emitResult: args.emitResult,
+        emitEvents: args.emitEvents,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
         env: baseEnv,

@@ -33,7 +33,9 @@ import {
   parsePartsStdin,
   runPrint,
   signalExitCode,
+  type PrintEvent,
   type PrintResult,
+  type PrintRunEndEvent,
 } from "../cli.ts";
 import { createRpcServer } from "../rpc.ts";
 import {
@@ -636,6 +638,7 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
     const conflicts: readonly (readonly string[])[] = [
       ["--list-models", "--doctor"],
       ["--list-models", "-p", "hi"],
+      ["--list-models", "--emit-events"],
       ["--list-sessions", "hi"],
       ["--parts", "--messages"],
       ["--messages", "-c"],
@@ -644,6 +647,8 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
       ["--no-session", "--resume", sessionFile],
       ["--mode", "rpc", "--parts"],
       ["--mode", "rpc", "--emit-result"],
+      ["--mode", "rpc", "--emit-events"],
+      ["--emit-events", "--emit-result", "-p", "hi"],
     ];
     for (const argv of conflicts) {
       const r = await runCli(argv, { env, cwd: repoDir });
@@ -1106,6 +1111,290 @@ test("PR #372 review fixes: --no-session keeps RPC new_session inside ephemeral 
 
     eph.cleanup();
     assert.equal(existsSync(ephDir), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppressing approval_needed), and run_end with optional messages and error/abort handling", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-emit-events-"));
+  try {
+    assert.equal(parseCliArgs(["--emit-events", "hi"]).emitEvents, true);
+
+    let turn = 0;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        turn++;
+        if (turn === 1) {
+          yield { type: "reasoning", text: "checking tools" };
+          yield {
+            type: "tool_call",
+            id: "c_ok",
+            name: "bash",
+            input: { command: "pwd" },
+          } satisfies ToolCall;
+          yield {
+            type: "tool_call",
+            id: "c_deny",
+            name: "bash",
+            input: { command: "touch should-not-exist.txt" },
+          } satisfies ToolCall;
+          yield { type: "end", reason: "stop", usage: { input: 20, output: 10 } };
+          return;
+        }
+        if (turn === 2) {
+          yield textPart("part A ");
+          yield { type: "end", reason: "pause", usage: { input: 25, output: 5 } };
+          return;
+        }
+        yield textPart("part B");
+        yield { type: "end", reason: "stop", usage: { input: 30, output: 8 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    // 1. Live NDJSON stream + --emit-messages + suppressed approval_needed + pause continuation + ephemeral
+    const cap1 = capture();
+    const code1 = await runPrint(
+      dir,
+      catalog,
+      join(dir, "s1.json"),
+      [
+        { type: "file", mediaType: "image/png", data: "aGVsbG8=" },
+        textPart("inspect"),
+      ],
+      "test/m1",
+      false, // autoApprove = false so mutating tool is auto-denied without emitting approval_needed
+      {
+        ephemeral: true,
+        emitEvents: true,
+        emitMessages: true,
+        quiet: true,
+        stdout: cap1.stdout,
+        stderr: cap1.stderr,
+      },
+    );
+    assert.equal(code1, 0);
+    const events1 = cap1
+      .getOut()
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as PrintEvent);
+    assert.equal(events1[0]!.type, "run_start");
+    if (events1[0]!.type === "run_start") {
+      assert.equal(events1[0]!.model, "test/m1");
+      assert.equal("sessionFile" in events1[0]!, false);
+    }
+    assert.ok(events1.some((e) => e.type === "turn_start"));
+    assert.ok(events1.some((e) => e.type === "reasoning_delta"));
+    assert.ok(events1.some((e) => e.type === "tool_start"));
+    assert.ok(events1.some((e) => e.type === "tool_output"));
+    assert.ok(
+      events1.some((e) => e.type === "tool_done" && e.call.id === "c_ok" && e.ok),
+    );
+    assert.ok(
+      events1.some(
+        (e) => e.type === "tool_done" && e.call.id === "c_deny" && e.denied,
+      ),
+    );
+    assert.ok(
+      !events1.some((e) => (e as { type: string }).type === "approval_needed"),
+      "approval_needed must be suppressed in -p --emit-events",
+    );
+    const end1 = events1.at(-1)! as PrintRunEndEvent;
+    assert.equal(end1.type, "run_end");
+    assert.equal(end1.status, "done");
+    assert.equal(end1.text, "part A part B");
+    assert.equal(end1.model, "test/m1");
+    assert.equal("sessionFile" in end1, false);
+    assert.ok(Array.isArray(end1.messages));
+    assert.ok(end1.messages!.length >= 4);
+
+    // 2. Persisted run includes sessionFile on both run_start and run_end, omits messages without --emit-messages
+    turn = 2;
+    const file2 = join(dir, "s2.json");
+    const cap2 = capture();
+    const code2 = await runPrint(dir, catalog, file2, "hello", "test/m1", true, {
+      emitEvents: true,
+      quiet: true,
+      stdout: cap2.stdout,
+      stderr: cap2.stderr,
+    });
+    assert.equal(code2, 0);
+    const events2 = cap2
+      .getOut()
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as PrintEvent);
+    assert.equal(events2[0]!.type, "run_start");
+    if (events2[0]!.type === "run_start") {
+      assert.equal(events2[0]!.sessionFile, file2);
+    }
+    const end2 = events2.at(-1)! as PrintRunEndEvent;
+    assert.equal(end2.type, "run_end");
+    assert.equal(end2.sessionFile, file2);
+    assert.equal("messages" in end2, false);
+
+    // 3. Runtime error (--max-turns + fail-soft post_turn_error notice) emits notice + run_end(status=error) with partial messages
+    let loopCalls = 0;
+    const loopFactory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        loopCalls++;
+        yield {
+          type: "tool_call",
+          id: `c_loop_${loopCalls}`,
+          name: "bash",
+          input: { command: "pwd" },
+        } satisfies ToolCall;
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const loopCatalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: loopFactory },
+      {},
+    );
+    const capErr = capture();
+    const errCode = await runPrint(
+      dir,
+      loopCatalog,
+      join(dir, "err.json"),
+      "loop",
+      "test/m1",
+      true,
+      {
+        maxTurns: 1,
+        ephemeral: true,
+        emitEvents: true,
+        emitMessages: true,
+        stdout: capErr.stdout,
+        stderr: capErr.stderr,
+      },
+    );
+    assert.equal(errCode, 1);
+    const errEvents = capErr
+      .getOut()
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as PrintEvent);
+    assert.equal(errEvents[0]!.type, "run_start");
+    const errEnd = errEvents.at(-1)! as PrintRunEndEvent;
+    assert.equal(errEnd.type, "run_end");
+    assert.equal(errEnd.status, "error");
+    assert.match(errEnd.error ?? "", /maxTurns \(1\) reached/i);
+    assert.ok(Array.isArray(errEnd.messages));
+
+    // 4. Missing credentials / catalog.resolve failure emits only run_end(status=error), no run_start
+    const unauthCatalog = buildCatalog(
+      {
+        default: "anthropic/m1",
+        providers: {
+          anthropic: {
+            api: "anthropic",
+            client: { apiKey: "$MISSING_EVENTS_KEY" },
+            models: [{ id: "m1" }],
+          },
+        },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const capUnauth = capture();
+    const unauthCode = await runPrint(
+      dir,
+      unauthCatalog,
+      join(dir, "unauth.json"),
+      "hi",
+      undefined,
+      false,
+      {
+        ephemeral: true,
+        emitEvents: true,
+        emitMessages: true,
+        stdout: capUnauth.stdout,
+        stderr: capUnauth.stderr,
+      },
+    );
+    assert.equal(unauthCode, 1);
+    const unauthEvents = capUnauth
+      .getOut()
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as PrintEvent);
+    assert.equal(unauthEvents.length, 1);
+    const unauthEnd = unauthEvents[0]! as PrintRunEndEvent;
+    assert.equal(unauthEnd.type, "run_end");
+    assert.equal(unauthEnd.status, "error");
+    assert.match(unauthEnd.error ?? "", /MISSING_EVENTS_KEY/);
+    assert.deepEqual(unauthEnd.messages, []);
+
+    // 5. SIGTERM abort emits run_start + events + run_end(status=aborted, messages) and POSIX exit code
+    const cliUrl = new URL("../cli.ts", import.meta.url).href;
+    const abortRes = await new Promise<{
+      code: number | null;
+      stdout: string;
+      stderr: string;
+    }>((res) => {
+      const script = `
+import { buildCatalog } from "@ai-patterns/catalog";
+import { runPrint } from ${JSON.stringify(cliUrl)};
+const factory = () => ({
+  cleaned: (m) => m,
+  provider: async function* () {
+    yield { type: "tool_call", id: "c_sleep", name: "bash", input: { command: "echo READY && sleep 30" } };
+    yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+  },
+});
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  { anthropic: factory },
+  {},
+);
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "ab.json"))}, "sleep", "test/m1", true, { emitEvents: true, emitMessages: true, ephemeral: true });
+process.exit(code);
+`;
+      const child = spawn(
+        process.execPath,
+        ["-C", "@ai-patterns/source", "--input-type=module", "-e", script],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      let killed = false;
+      child.stdout?.on("data", (c: Buffer) => {
+        stdout += c.toString("utf8");
+      });
+      child.stderr?.on("data", (c: Buffer) => {
+        stderr += c.toString("utf8");
+        if (!killed && stderr.includes("READY")) {
+          killed = true;
+          child.kill("SIGTERM");
+        }
+      });
+      child.on("close", (code) => res({ code, stdout, stderr }));
+    });
+    assert.equal(abortRes.code, signalExitCode("SIGTERM"));
+    const abortEvents = abortRes.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as PrintEvent);
+    assert.equal(abortEvents[0]!.type, "run_start");
+    const abortEnd = abortEvents.at(-1)! as PrintRunEndEvent;
+    assert.equal(abortEnd.type, "run_end");
+    assert.equal(abortEnd.status, "aborted");
+    assert.ok(Array.isArray(abortEnd.messages));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -35,6 +35,10 @@ jq -n --arg data "$(base64 < shot.png | tr -d '\n')" '[{type:"file",mediaType:"i
 my-compactor < history.json \
   | aip --messages --emit-messages "keep going" \
   > history.tmp && mv history.tmp history.json
+
+# One-shot live NDJSON event stream (e.g. VM/SSE passthrough + updated transcript on run_end)
+cat history.json \
+  | aip --messages --auto-approve --emit-events --emit-messages "fix the failing test"
 ```
 
 Inspection flags (`--list-models`, `--list-sessions`, `--doctor`):
@@ -153,7 +157,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session/history paths, per-cwd session listing, ephemeral temp-session lifecycle, and persistent TUI prompt history.
-- `src/io.ts` — Shared `(TextPart | FilePart)[]` prompt validation, `--parts`/`--messages` stdin parsers, `PrintResult` contract, and `--list-models`/`--list-sessions`/`--doctor` formatters.
+- `src/io.ts` — Shared `(TextPart | FilePart)[]` prompt validation, `--parts`/`--messages` stdin parsers, shared `RunnerEvent`/`notice` serialization (`--mode rpc` & `--emit-events`), `PrintResult`/`PrintEvent` contracts, and `--list-models`/`--list-sessions`/`--doctor` formatters.
 - `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — `AIP_*` metadata env vars (`meterEnvVars`, `postTurnEnvVars`), `defaultLine` status formatter, and `runPostTurnHook()` (`--post-turn`) over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
