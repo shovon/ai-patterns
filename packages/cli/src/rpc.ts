@@ -23,7 +23,6 @@ import {
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
-import type { MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
   type Runner,
@@ -43,7 +42,8 @@ export type RpcNotice =
   | { readonly type: "retry_transient"; readonly attempt: number; readonly max: number; readonly error: string }
   | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
   | { readonly type: "transcript_edited"; readonly before: number; readonly after: number }
-  | { readonly type: "transcript_reverted"; readonly error: string };
+  | { readonly type: "transcript_reverted"; readonly error: string }
+  | { readonly type: "post_turn_error"; readonly message: string };
 
 export type RpcRunEndEvent =
   | { readonly type: "run_end"; readonly status: "done"; readonly stats: MeterStats }
@@ -114,7 +114,8 @@ export type RpcOptions = {
   readonly initialModel?: string;
   readonly system?: string;
   readonly appendSystem?: string;
-  readonly meterFooter?: MeterFooterConfig;
+  readonly postTurnCmd?: string;
+  readonly postTurnTimeoutMs?: number;
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
@@ -142,6 +143,7 @@ const serializeNotice = (notice: HarnessNotice): RpcNotice | undefined => {
       return { type: "retry_transient", attempt: notice.attempt, max: notice.max, error: errorMessage(notice.error) };
     case "retry_empty":
     case "transcript_edited":
+    case "post_turn_error":
       return notice;
     case "transcript_reverted":
       return { type: "transcript_reverted", error: errorMessage(notice.error) };
@@ -274,8 +276,11 @@ export function createRpcServer(
       ...(options.appendSystem !== undefined && {
         appendSystem: options.appendSystem,
       }),
-      ...(options.meterFooter !== undefined && {
-        meterFooter: options.meterFooter,
+      ...(options.postTurnCmd !== undefined && {
+        postTurnCmd: options.postTurnCmd,
+      }),
+      ...(options.postTurnTimeoutMs !== undefined && {
+        postTurnTimeoutMs: options.postTurnTimeoutMs,
       }),
       autoApprove,
       maxTurns,

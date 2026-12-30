@@ -29,6 +29,7 @@ import {
 import { createBashTool } from "../bash.ts";
 import { assessBashCall } from "../bash-assess.ts";
 import {
+  HookStopError,
   resilient,
   TurnLimitError,
   type HarnessNotice,
@@ -872,54 +873,49 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
       return file;
     };
 
-    // 1. Default mode: clean tool result (no `[harness]` footer), neutral system prompt, AIP_* env vars present in bash
+    // 1. Default mode: clean tool result (no `[harness]` footer), neutral system prompt, AIP_* env vars present in bash (without post-turn-only vars)
     const defaultFile = await runCase(
       "default",
       { appendSystem: "Custom out-of-band rule." },
-      'printf "%s|%s|%s|%s|%s" "$AIP_SESSION_FILE" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_CONTEXT_WINDOW" "$AIP_MODEL"',
+      'printf "%s|%s|%s|%s|%s|%s" "$AIP_SESSION_FILE" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_CONTEXT_WINDOW" "$AIP_MODEL" "${AIP_WILL_CONTINUE:-unset}"',
     );
     assert.equal(
       seenToolTexts.default![0],
-      `${defaultFile}|1|10|10000|test/m1`,
+      `${defaultFile}|1|10|10000|test/m1|unset`,
     );
     assert.ok(!seenToolTexts.default![0]!.includes("[harness]"));
     assert.ok(seenSystems.default![0]!.includes("Custom out-of-band rule."));
     assert.ok(!seenSystems.default![0]!.includes("transcript.json"));
 
-    // 2. --meter (built-in with denominators)
-    await runCase("meter", { meterFooter: { mode: "default" } }, "printf ok");
-    assert.match(
-      seenToolTexts.meter![0]!,
-      /^ok\n\[harness\] turn 1\/10 \| context 2000\/10000 \(20%\) \| in 2000 \(cached 50%\) out 100 \| \$0\.00\/\$5\.00 \|/,
-    );
-
-    // 3. --meter-format
+    // 2. --post-turn: injects stdout footer on tool turns and fires on final non-tool turns without injecting a footer
+    const logFile = join(dir, "turns.jsonl");
     await runCase(
-      "format",
+      "post_turn",
       {
-        meterFooter: {
-          mode: "format",
-          template: "[m] {turn}/{maxTurns} {contextPct}% {model}",
-        },
+        postTurnCmd: `node -e '
+          const fs = require("node:fs");
+          const raw = fs.readFileSync(0, "utf8").trim();
+          fs.appendFileSync(${JSON.stringify(logFile)}, raw + "\\n");
+          const d = JSON.parse(raw);
+          if (d.willContinue) console.log("[post] t=" + d.turn + "/" + d.maxTurns + " ctx=" + d.context + "/" + d.contextWindow + " tools=" + d.toolCount);
+        '`,
       },
       "printf ok",
     );
-    assert.equal(seenToolTexts.format![0], "ok\n[m] 1/10 20% test/m1");
+    assert.equal(seenToolTexts.post_turn![0], "ok\n[post] t=1/10 ctx=2000/10000 tools=1");
+    const logged = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(logged.length, 2, "must log both tool turn and final non-tool turn");
+    assert.equal(logged[0]!.willContinue, true);
+    assert.equal(logged[0]!.toolCount, 1);
+    assert.equal(logged[0]!.endReason, "stop");
+    assert.equal(logged[1]!.willContinue, false);
+    assert.equal(logged[1]!.toolCount, 0);
+    assert.equal(logged[1]!.endReason, "stop");
 
-    // 4. --meter-cmd
-    await runCase(
-      "cmd",
-      {
-        meterFooter: {
-          mode: "cmd",
-          command: 'printf "[cmd] %s/%s" "$AIP_CONTEXT_TOKENS" "$AIP_CONTEXT_WINDOW"',
-        },
-      },
-      "printf ok",
-    );
-    assert.equal(seenToolTexts.cmd![0], "ok\n[cmd] 2000/10000");
-
-    // 5. Multi-prompt session resets per-prompt turn counter against maxTurns (never reports 3/2)
+    // 3. Multi-prompt session resets per-prompt turn counter against maxTurns (never reports 3/2)
     const multiFile = join(dir, "multi.json");
     let multiCalls = 0;
     const multiToolTexts: string[] = [];
@@ -951,7 +947,7 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
       session: diskSession(multiFile),
       tools: bashTools(dir),
       model: makeModel(multiProvider, { id: "test/m1", contextWindow: 10_000 }),
-      meterFooter: { mode: "default" },
+      postTurnCmd: 'printf "[harness] turn %s/%s (s=%s)" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_SESSION_TURN"',
       autoApprove: true,
       maxTurns: 2,
       maxDollars: 5,
@@ -959,8 +955,304 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
     await drain(multiRunner.run("prompt 1"));
     await drain(multiRunner.run("prompt 2"));
     assert.equal(multiToolTexts.length, 2);
-    assert.match(multiToolTexts[0]!, /^1:1\n\[harness\] turn 1\/2 \|/);
-    assert.match(multiToolTexts[1]!, /^1:3\n\[harness\] turn 1\/2 \|/);
+    assert.equal(multiToolTexts[0], "1:1\n[harness] turn 1/2 (s=1)");
+    assert.equal(multiToolTexts[1], "1:3\n[harness] turn 1/2 (s=3)");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #367: --post-turn skips partial approval pauses, handles pause turns, edits/reverts/rollbacks transcript, stops on exit 2, and surfaces errors/aborts cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-post-turn-lifecycle-"));
+  try {
+    // 1. Partial approval pause: tool 1 auto-runs, tool 2 pauses -> hook must NOT fire until tool 2 resumes, then sees toolCount=2 & endReason="stop"
+    const pauseLog = join(dir, "partial-pause.jsonl");
+    const partialFile = join(dir, "partial.json");
+    let partialTurn = 0;
+    const partialProvider: Provider<AnyMessage, Part> = async function* () {
+      partialTurn++;
+      if (partialTurn === 1) {
+        yield bashCall("p_ro", "pwd");
+        yield bashCall("p_mut", "touch created-by-resume.txt");
+        yield { type: "end", reason: "stop", usage: { input: 500, output: 50 } };
+        return;
+      }
+      yield textPart("resumed ok");
+      yield stopEnd(600, 40);
+    };
+    const partialRunner = createRunner({
+      cwd: dir,
+      session: diskSession(partialFile),
+      tools: bashTools(dir),
+      model: makeModel(partialProvider),
+      autoApprove: false,
+      postTurnCmd: `cat >> ${JSON.stringify(pauseLog)}`,
+    });
+    const pauseEvs = await drain(partialRunner.run("run two tools"));
+    assert.ok(pauseEvs.some((e) => e.type === "approval_needed" && e.call.id === "p_mut"));
+    assert.equal(existsSync(pauseLog), false, "hook must not fire during partial approval pause");
+
+    await drain(partialRunner.resume("p_mut", { kind: "allow" }));
+    const partialRecords = readFileSync(pauseLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(partialRecords.length, 2);
+    assert.equal(partialRecords[0]!.willContinue, true);
+    assert.equal(partialRecords[0]!.toolCount, 2);
+    assert.equal(partialRecords[0]!.endReason, "stop");
+    assert.equal(partialRecords[1]!.willContinue, false);
+    assert.equal(partialRecords[1]!.toolCount, 0);
+
+    // 2. Server-side `endReason === "pause"` continuation fires hook with willContinue=true, toolCount=0, and injects no footer
+    const contLog = join(dir, "pause-cont.jsonl");
+    const contFile = join(dir, "pause-cont.json");
+    let contTurn = 0;
+    const contProvider: Provider<AnyMessage, Part> = async function* () {
+      contTurn++;
+      if (contTurn === 1) {
+        yield textPart("part 1 ");
+        yield { type: "end", reason: "pause", usage: { input: 200, output: 20 } };
+        return;
+      }
+      yield textPart("part 2");
+      yield stopEnd(250, 30);
+    };
+    const contRunner = createRunner({
+      cwd: dir,
+      session: diskSession(contFile),
+      tools: [],
+      model: makeModel(contProvider),
+      postTurnCmd: `tee -a ${JSON.stringify(contLog)} >/dev/null; echo "[should-not-inject]"`,
+    });
+    await drain(contRunner.run("long decode"));
+    const contRecords = readFileSync(contLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(contRecords.length, 2);
+    assert.equal(contRecords[0]!.willContinue, true);
+    assert.equal(contRecords[0]!.endReason, "pause");
+    assert.equal(contRecords[0]!.toolCount, 0);
+    assert.equal(contRecords[1]!.willContinue, false);
+    assert.equal(contRecords[1]!.endReason, "stop");
+    assert.ok(!readFileSync(contFile, "utf8").includes("[should-not-inject]"));
+
+    // 3. Flush-before-hook Level B compaction + invalid hook edit revert (no model-facing revert blame) + HTTP 400 rollback on BOTH tool turn and final turn
+    const compactFile = join(dir, "compact.json");
+    let compactCalls = 0;
+    let sawPrunedOnTurn2 = false;
+    let rejectedFinalEditOnce = false;
+    let sawRolledBackFinal = false;
+    const compactProvider: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      compactCalls++;
+      if (compactCalls === 1) {
+        yield bashCall("c_big", 'printf "BULKY_TOOL_OUTPUT_MARKER"');
+        yield stopEnd(1000, 50);
+        return;
+      }
+      if (compactCalls === 2) {
+        const last = messages.at(-1);
+        const textOut = last?.from === "tool"
+          ? last.content.flatMap((r) => r.content).filter(isText).map((p) => p.text).join("")
+          : "";
+        sawPrunedOnTurn2 = textOut.includes("[pruned-by-hook]") && !textOut.includes("BULKY_TOOL_OUTPUT_MARKER");
+        yield textPart("ORIGINAL_FINAL_ANSWER");
+        yield stopEnd(1200, 50);
+        return;
+      }
+      // Second prompt: simulate provider HTTP 400 rejecting the final-turn hook edit once
+      const joined = JSON.stringify(messages);
+      if (joined.includes("EDITED_FINAL_ANSWER") && !rejectedFinalEditOnce) {
+        rejectedFinalEditOnce = true;
+        const err = Object.assign(new Error("invalid_request_error: bad history"), { status: 400 });
+        throw err;
+      }
+      sawRolledBackFinal = joined.includes("ORIGINAL_FINAL_ANSWER") && !joined.includes("EDITED_FINAL_ANSWER");
+      yield textPart("prompt 2 ok");
+      yield stopEnd(1300, 50);
+    };
+
+    const compactRunner = createRunner({
+      cwd: dir,
+      session: diskSession(compactFile),
+      tools: bashTools(dir),
+      model: makeModel(compactProvider),
+      autoApprove: true,
+      postTurnCmd: `node -e '
+        const fs = require("node:fs");
+        const ctx = JSON.parse(fs.readFileSync(0, "utf8"));
+        const msgs = JSON.parse(fs.readFileSync(ctx.sessionFile, "utf8"));
+        if (ctx.willContinue) {
+          const last = msgs[msgs.length - 1];
+          last.content[0].content[0].text = "[pruned-by-hook]";
+          fs.writeFileSync(ctx.sessionFile, JSON.stringify(msgs, null, 2));
+        } else if (ctx.sessionTurn === 2) {
+          const last = msgs[msgs.length - 1];
+          last.content[0].text = "EDITED_FINAL_ANSWER";
+          fs.writeFileSync(ctx.sessionFile, JSON.stringify(msgs, null, 2));
+        }
+      '`,
+    });
+
+    const evs1 = await drain(compactRunner.run("compact me"));
+    assert.equal(sawPrunedOnTurn2, true, "hook must see freshly flushed tool output and compact before turn 2");
+    assert.ok(evs1.some((e) => e.type === "notice" && e.notice.type === "transcript_edited"));
+
+    const evs2 = await drain(compactRunner.run("follow up after final edit"));
+    assert.equal(rejectedFinalEditOnce, true);
+    assert.equal(sawRolledBackFinal, true, "final-turn hook edit must roll back on HTTP 400 on the next prompt");
+    assert.ok(evs2.some((e) => e.type === "notice" && e.notice.type === "transcript_reverted"));
+
+    // Invalid hook edit reverts disk and emits transcript_reverted WITHOUT injecting "your edit was reverted" into ToolResult
+    const corruptFile = join(dir, "corrupt.json");
+    let corruptTurn = 0;
+    let sawBlameText = false;
+    const corruptProvider: Provider<AnyMessage, Part> = async function* ({ messages }) {
+      corruptTurn++;
+      if (corruptTurn === 1) {
+        yield bashCall("c_ok", "printf clean");
+        yield stopEnd();
+        return;
+      }
+      sawBlameText = JSON.stringify(messages).includes("your edit to");
+      yield textPart("done");
+      yield stopEnd();
+    };
+    const corruptRunner = createRunner({
+      cwd: dir,
+      session: diskSession(corruptFile),
+      tools: bashTools(dir),
+      model: makeModel(corruptProvider),
+      autoApprove: true,
+      postTurnCmd: 'printf "{not json" > "$AIP_SESSION_FILE"',
+    });
+    const corruptEvs = await drain(corruptRunner.run("corrupt test"));
+    assert.ok(corruptEvs.some((e) => e.type === "notice" && e.notice.type === "transcript_reverted"));
+    assert.equal(sawBlameText, false, "hook revert must not blame LLM in ToolResult");
+
+    // 4. Exit 2 throws HookStopError on BOTH tool turns and final turns without rolling back the committed turn
+    const stopToolFile = join(dir, "stop-tool.json");
+    let stopToolCalls = 0;
+    const stopToolProvider: Provider<AnyMessage, Part> = async function* () {
+      stopToolCalls++;
+      yield bashCall("c_stop", "printf ran");
+      yield stopEnd();
+    };
+    const stopToolRunner = createRunner({
+      cwd: dir,
+      session: diskSession(stopToolFile),
+      tools: bashTools(dir),
+      model: makeModel(stopToolProvider),
+      autoApprove: true,
+      postTurnCmd: 'echo "stop after tool" >&2; exit 2',
+    });
+    await assert.rejects(
+      () => drain(stopToolRunner.run("stop mid-loop")),
+      (err: unknown) => err instanceof HookStopError && err.message === "stop after tool",
+    );
+    assert.equal(stopToolCalls, 1, "must not start turn 2 after exit 2");
+    const persistedToolStop = parseMessages(JSON.parse(readFileSync(stopToolFile, "utf8")));
+    assert.equal(persistedToolStop.length, 3, "committed user + model + tool turn must be preserved");
+    assert.equal(pendingToolCalls(persistedToolStop).length, 0);
+
+    const stopFinalFile = join(dir, "stop-final.json");
+    const stopFinalProvider: Provider<AnyMessage, Part> = async function* () {
+      yield textPart("final output");
+      yield stopEnd();
+    };
+    const stopFinalRunner = createRunner({
+      cwd: dir,
+      session: diskSession(stopFinalFile),
+      tools: [],
+      model: makeModel(stopFinalProvider),
+      postTurnCmd: 'echo "policy gate failed" >&2; exit 2',
+    });
+    await assert.rejects(
+      () => drain(stopFinalRunner.run("check gate")),
+      (err: unknown) => err instanceof HookStopError && err.message === "policy gate failed",
+    );
+    const persistedFinalStop = parseMessages(JSON.parse(readFileSync(stopFinalFile, "utf8")));
+    assert.equal(persistedFinalStop.length, 2, "final turn must remain committed on disk after exit 2");
+
+    // 5. Non-zero exit and timeout fail soft and emit post_turn_error with stderr
+    const failFile = join(dir, "fail-soft.json");
+    const failRunner = createRunner({
+      cwd: dir,
+      session: diskSession(failFile),
+      tools: [],
+      model: makeModel(stopFinalProvider),
+      postTurnCmd: 'echo "jq syntax oops" >&2; exit 1',
+    });
+    const failEvs = await drain(failRunner.run("fail soft"));
+    assert.ok(
+      failEvs.some(
+        (e) =>
+          e.type === "notice" &&
+          e.notice.type === "post_turn_error" &&
+          e.notice.message.includes("exited 1") &&
+          e.notice.message.includes("jq syntax oops"),
+      ),
+    );
+
+    const timeoutFile = join(dir, "timeout.json");
+    const timeoutRunner = createRunner({
+      cwd: dir,
+      session: diskSession(timeoutFile),
+      tools: [],
+      model: makeModel(stopFinalProvider),
+      postTurnCmd: "sleep 5",
+      postTurnTimeoutMs: 80,
+    });
+    const timeoutEvs = await drain(timeoutRunner.run("timeout hook"));
+    assert.ok(
+      timeoutEvs.some(
+        (e) =>
+          e.type === "notice" &&
+          e.notice.type === "post_turn_error" &&
+          e.notice.message.includes("timed out after 80ms"),
+      ),
+    );
+
+    // 6. AbortSignal tears down a running --post-turn hook's PGID and emits no spurious post_turn_error
+    const abortFile = join(dir, "abort-hook.json");
+    const pidFile = join(dir, "hook.pid");
+    const abortRunner = createRunner({
+      cwd: dir,
+      session: diskSession(abortFile),
+      tools: [],
+      model: makeModel(stopFinalProvider),
+      postTurnCmd: `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`,
+      postTurnTimeoutMs: 5000,
+    });
+    const ac = new AbortController();
+    const collectedAbortEvs: RunnerEvent[] = [];
+    const runAbort = (async () => {
+      try {
+        for await (const ev of abortRunner.run("abort me", ac.signal)) {
+          collectedAbortEvs.push(ev);
+          if (ev.type === "turn_end") {
+            // Wait briefly for the hook to spawn, then abort
+            setTimeout(() => ac.abort(new DOMException("Aborted", "AbortError")), 80);
+          }
+        }
+      } catch {
+        // expected abort
+      }
+    })();
+    await runAbort;
+    await new Promise((r) => setTimeout(r, 80));
+    if (existsSync(pidFile)) {
+      const childPid = Number(readFileSync(pidFile, "utf8").trim());
+      if (Number.isFinite(childPid) && childPid > 0) {
+        assert.equal(isPidAlive(childPid), false, "aborted hook PGID child must be terminated");
+      }
+    }
+    assert.equal(
+      collectedAbortEvs.some((e) => e.type === "notice" && e.notice.type === "post_turn_error"),
+      false,
+      "user-initiated abort must not emit spurious post_turn_error",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

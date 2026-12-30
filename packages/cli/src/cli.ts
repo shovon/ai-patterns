@@ -11,7 +11,7 @@ import type { ToolCall } from "@ai-patterns/conversation";
 import { buildCatalog, type ResolvedCatalog } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { cleanEnv, createBashTool } from "./bash.ts";
-import { defaultLine, type MeterFooterConfig } from "./meter.ts";
+import { defaultLine } from "./meter.ts";
 import {
   createRunner,
   type RunnerEvent,
@@ -56,9 +56,7 @@ export type CliArgs = {
   model?: string;
   system?: string;
   appendSystem?: string;
-  meter: boolean;
-  meterFormat?: string;
-  meterCmd?: string;
+  postTurn?: string;
   continueLast: boolean;
   resumeFile?: string;
   cwd?: string;
@@ -109,9 +107,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       model: { type: "string", short: "m" },
       system: { type: "string" },
       "append-system": { type: "string" },
-      meter: { type: "boolean", default: false },
-      "meter-format": { type: "string" },
-      "meter-cmd": { type: "string" },
+      "post-turn": { type: "string" },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
       cwd: { type: "string", short: "C" },
@@ -143,12 +139,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values["append-system"] !== undefined && {
       appendSystem: values["append-system"],
     }),
-    meter: values.meter,
-    ...(values["meter-format"] !== undefined && {
-      meterFormat: values["meter-format"],
-    }),
-    ...(values["meter-cmd"] !== undefined && {
-      meterCmd: values["meter-cmd"],
+    ...(values["post-turn"] !== undefined && {
+      postTurn: values["post-turn"],
     }),
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
@@ -192,31 +184,12 @@ export const resolvePromptArg = (raw: string, baseDir = process.cwd()): string =
   return raw;
 };
 
-export const resolveMeterFooterConfig = (
-  args: Pick<CliArgs, "meter" | "meterFormat" | "meterCmd">,
-): MeterFooterConfig => {
-  const count =
-    Number(args.meter) +
-    Number(args.meterFormat !== undefined) +
-    Number(args.meterCmd !== undefined);
-  if (count > 1) {
-    throw new Error(
-      "--meter, --meter-format, and --meter-cmd cannot be combined.",
-    );
+export const resolvePostTurnCmd = (raw?: string): string | undefined => {
+  if (raw === undefined) return undefined;
+  if (raw.trim().length === 0) {
+    throw new Error("--post-turn must be a non-empty shell command.");
   }
-  if (args.meterFormat !== undefined) {
-    if (args.meterFormat.trim().length === 0) {
-      throw new Error("--meter-format must be a non-empty template string.");
-    }
-    return { mode: "format", template: args.meterFormat };
-  }
-  if (args.meterCmd !== undefined) {
-    if (args.meterCmd.trim().length === 0) {
-      throw new Error("--meter-cmd must be a non-empty shell command.");
-    }
-    return { mode: "cmd", command: args.meterCmd };
-  }
-  return args.meter ? { mode: "default" } : { mode: "off" };
+  return raw;
 };
 
 const USAGE = `Usage: aip [options] [--] [prompt]
@@ -231,9 +204,7 @@ Options:
       --system <text|@file>  Replace the default system prompt (inline text or file path)
       --append-system <text|@file>
                              Append to the system prompt (inline text or file path)
-      --meter                Append built-in per-turn usage/budget meter to tool results
-      --meter-format <tpl>   Append custom formatted meter ({turn}, {maxTurns}, {context}, {contextWindow}, {contextPct}, {cachePct}, {dollars}, {maxDollars}, ...)
-      --meter-cmd <cmd>      Run external formatter command per tool turn (JSON on stdin + AIP_* env)
+      --post-turn <cmd>      Run hook after each completed turn (JSON on stdin + AIP_* env; stdout footer, exit 2 stops)
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
@@ -293,7 +264,8 @@ export type RunPrintOptions = {
   readonly tools?: readonly HarnessTool[];
   readonly system?: string;
   readonly appendSystem?: string;
-  readonly meterFooter?: MeterFooterConfig;
+  readonly postTurnCmd?: string;
+  readonly postTurnTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly quiet?: boolean;
@@ -328,13 +300,7 @@ export async function runPrint(
     return 1;
   }
   const session = diskSession(sessionFile);
-  const tools =
-    options.tools ?? [
-      createBashTool({
-        cwd,
-        ...(options.env !== undefined && { env: options.env }),
-      }),
-    ];
+  const tools = options.tools ?? [createBashTool({ cwd })];
   const runner = createRunner({
     cwd,
     session,
@@ -344,8 +310,11 @@ export async function runPrint(
     ...(options.appendSystem !== undefined && {
       appendSystem: options.appendSystem,
     }),
-    ...(options.meterFooter !== undefined && {
-      meterFooter: options.meterFooter,
+    ...(options.postTurnCmd !== undefined && {
+      postTurnCmd: options.postTurnCmd,
+    }),
+    ...(options.postTurnTimeoutMs !== undefined && {
+      postTurnTimeoutMs: options.postTurnTimeoutMs,
     }),
     autoApprove,
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
@@ -409,9 +378,12 @@ export async function runPrint(
                 );
                 break;
               case "transcript_reverted":
-                log(
+                stderr.write(
                   `[harness] transcript edit reverted: ${ev.notice.error instanceof Error ? ev.notice.error.message : String(ev.notice.error)}\n`,
                 );
+                break;
+              case "post_turn_error":
+                stderr.write(`[harness] ${ev.notice.message}\n`);
                 break;
             }
             break;
@@ -598,11 +570,11 @@ export async function main(
     }
   }
 
-  let meterFooter: MeterFooterConfig;
+  let postTurnCmd: string | undefined;
   let resolvedSystem: string | undefined;
   let resolvedAppendSystem: string | undefined;
   try {
-    meterFooter = resolveMeterFooterConfig(args);
+    postTurnCmd = resolvePostTurnCmd(args.postTurn);
     if (args.system !== undefined) {
       resolvedSystem = resolvePromptArg(args.system);
     }
@@ -676,11 +648,11 @@ export async function main(
       ...(resolvedAppendSystem !== undefined && {
         appendSystem: resolvedAppendSystem,
       }),
-      meterFooter,
+      ...(postTurnCmd !== undefined && { postTurnCmd }),
       autoApprove: args.autoApprove,
       ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
       ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-      env: shellEnv,
+      env: baseEnv,
     });
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
   }
@@ -708,10 +680,10 @@ export async function main(
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
         }),
-        meterFooter,
+        ...(postTurnCmd !== undefined && { postTurnCmd }),
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-        env: shellEnv,
+        env: baseEnv,
       },
     );
     process.exit(exitSignal ? signalExitCode(exitSignal) : 0);
@@ -743,11 +715,11 @@ export async function main(
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
         }),
-        meterFooter,
+        ...(postTurnCmd !== undefined && { postTurnCmd }),
         quiet: args.quiet,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-        env: shellEnv,
+        env: baseEnv,
       },
     ),
   );

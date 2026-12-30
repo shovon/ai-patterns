@@ -44,15 +44,16 @@ import {
 import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
+  HookStopError,
   resilient,
   TurnLimitError,
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
 import {
-  resolveMeterFooter,
+  runPostTurnHook,
+  toPostTurnContext,
   type MeterContext,
-  type MeterFooterConfig,
 } from "./meter.ts";
 import { composeSystemPrompt } from "./prompt.ts";
 import type { DiskSession } from "./session.ts";
@@ -125,7 +126,8 @@ export type RunnerOptions = {
   readonly model?: RunnerModel;
   readonly system?: string;
   readonly appendSystem?: string;
-  readonly meterFooter?: MeterFooterConfig;
+  readonly postTurnCmd?: string;
+  readonly postTurnTimeoutMs?: number;
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
@@ -242,8 +244,9 @@ export function createRunner(options: RunnerOptions): Runner {
   const triage = createTriage(options.autoApprove ?? false);
   const harnessTools = options.tools ?? [];
   const toolsByName = new Map(harnessTools.map((t) => [t.name, t]));
-  const meterFooter: MeterFooterConfig = options.meterFooter ?? { mode: "off" };
-  const baseMeterEnv = options.env ?? process.env;
+  const postTurnCmd = options.postTurnCmd;
+  const postTurnTimeoutMs = options.postTurnTimeoutMs;
+  const baseHookEnv = options.env ?? process.env;
   let currentPromptTurns = 0;
 
   const meterContext = (): MeterContext => ({
@@ -259,8 +262,9 @@ export function createRunner(options: RunnerOptions): Runner {
     cwd,
   });
 
-  // Per-stream event sink bound only while a single run/resume is in flight.
+  // Per-stream event sink & signal bound only while a single run/resume is in flight.
   let activeEmit: ((ev: RunnerEvent) => void) | undefined;
+  let activeSignal: AbortSignal | undefined;
 
   const emit = (ev: RunnerEvent) => {
     activeEmit?.(ev);
@@ -312,8 +316,79 @@ export function createRunner(options: RunnerOptions): Runner {
     }
   };
 
-  // One-way wrapper around `session`: feeds per-call check/footer and converts
-  // commit/rollback outcomes into RunnerEvents without Session calling back.
+  const deriveTurnOutcome = (
+    messages: readonly AnyMessage[],
+    fallbackEndReason?: string,
+  ): { readonly endReason?: string; readonly toolCount: number } => {
+    let endReason = fallbackEndReason;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i]!;
+      if (msg.from === "model") {
+        endReason = msg.end ?? endReason;
+        break;
+      }
+    }
+    const last = messages.at(-1);
+    const toolCount = last?.from === "tool" ? last.content.length : 0;
+    return {
+      ...(endReason !== undefined && { endReason }),
+      toolCount,
+    };
+  };
+
+  const invokePostTurn = async (
+    willContinue: boolean,
+    fallbackEndReason?: string,
+  ): Promise<void> => {
+    if (!postTurnCmd || activeSignal?.aborted) return;
+    const msgs = await session.messages();
+    const { endReason, toolCount } = deriveTurnOutcome(msgs, fallbackEndReason);
+    const hookCtx = toPostTurnContext(meterContext(), {
+      willContinue,
+      ...(endReason !== undefined && { endReason }),
+      toolCount,
+    });
+    const outcome = await runPostTurnHook(postTurnCmd, hookCtx, baseHookEnv, {
+      ...(postTurnTimeoutMs !== undefined && { timeoutMs: postTurnTimeoutMs }),
+      ...(activeSignal !== undefined && { signal: activeSignal }),
+    });
+    if (outcome.kind === "aborted" || activeSignal?.aborted) return;
+    if (outcome.kind === "error") {
+      emitNotice({ type: "post_turn_error", message: outcome.message });
+      return;
+    }
+
+    const check = activeModel?.makeCheck?.(system, toolSpecs);
+    const footer =
+      outcome.kind === "ok" && willContinue ? outcome.footer : undefined;
+    if (session.reconcile) {
+      const reconciled = session.reconcile({
+        ...(check !== undefined && { check }),
+        ...(footer !== undefined && { footer }),
+        source: "hook",
+      });
+      if (reconciled.kind === "edited") {
+        emitNotice({
+          type: "transcript_edited",
+          before: reconciled.before,
+          after: reconciled.after,
+        });
+      } else if (reconciled.kind === "reverted") {
+        emitNotice({
+          type: "transcript_reverted",
+          error: reconciled.error,
+        });
+      }
+    }
+
+    if (outcome.kind === "stop") {
+      throw new HookStopError(outcome.reason);
+    }
+  };
+
+  // One-way wrapper around `session`: feeds per-call check, flushes before
+  // `--post-turn`, reconciles disk edits/footers, and converts outcomes into
+  // RunnerEvents without Session calling back.
   const boundSession: DiskSession = {
     file: session.file,
     messages: () => session.messages(),
@@ -331,15 +406,9 @@ export function createRunner(options: RunnerOptions): Runner {
         await session.commitTurn(reply, results);
         return;
       }
-      const footer =
-        results.length > 0 && meterFooter.mode !== "off"
-          ? await resolveMeterFooter(meterFooter, meterContext(), baseMeterEnv)
-          : undefined;
+      const check = activeModel?.makeCheck?.(system, toolSpecs);
       const outcome = session.commit(reply, results, {
-        ...(activeModel?.makeCheck
-          ? { check: activeModel.makeCheck(system, toolSpecs) }
-          : {}),
-        ...(footer !== undefined && { footer }),
+        ...(check !== undefined && { check }),
       });
       if (outcome.kind === "edited") {
         emitNotice({
@@ -349,6 +418,13 @@ export function createRunner(options: RunnerOptions): Runner {
         });
       } else if (outcome.kind === "reverted") {
         emitNotice({ type: "transcript_reverted", error: outcome.error });
+      }
+      if (
+        postTurnCmd &&
+        !activeSignal?.aborted &&
+        pendingToolCalls(await session.messages()).length === 0
+      ) {
+        await invokePostTurn(true);
       }
     },
   };
@@ -486,6 +562,7 @@ export function createRunner(options: RunnerOptions): Runner {
         : localAc.signal;
       const ch = createChannel<RunnerEvent>();
       activeEmit = (ev) => ch.push(ev);
+      activeSignal = signal;
 
       const pump = (async () => {
         try {
@@ -516,8 +593,8 @@ export function createRunner(options: RunnerOptions): Runner {
               ch.push({ type: "turn_end", end: chunk });
               completedTurns++;
               currentPromptTurns = completedTurns;
-              const willContinue =
-                turnHadToolCalls || chunk.reason === "pause";
+              const hadTools = turnHadToolCalls;
+              const willContinue = hadTools || chunk.reason === "pause";
               turnHadToolCalls = false;
               if (willContinue) {
                 if (completedTurns >= maxTurns) {
@@ -526,6 +603,9 @@ export function createRunner(options: RunnerOptions): Runner {
                 if (meter.stats().dollars >= maxDollars) {
                   throw new Error(`maxDollars ($${maxDollars}) reached`);
                 }
+              }
+              if (!hadTools) {
+                await invokePostTurn(willContinue, chunk.reason);
               }
             }
           }
@@ -555,6 +635,7 @@ export function createRunner(options: RunnerOptions): Runner {
         }
         await pump.catch(() => {});
         activeEmit = undefined;
+        activeSignal = undefined;
       }
     },
   });

@@ -13,7 +13,7 @@ npx @ai-patterns/cli --mode rpc
 - Requires **Node 24+** on **macOS or Linux** (on Windows, run inside **WSL**).
 - Loads `.env` from `--cwd` (default `process.cwd()`) for provider credentials only (host env is snapshotted before `.env` so project `.env` files cannot poison XDG paths or `bash` subprocesses) and merges optional provider/model overrides from `~/.config/ai-patterns/models.json`.
 - Stores per-directory transcripts in `~/.local/share/ai-patterns/sessions/<cwd-slug>/`, re-reads external/model disk edits with validation and HTTP 400 rollback, and exposes `AIP_SESSION_FILE` and `AIP_*` usage metadata env vars to `bash`.
-- Customize prompts and per-turn model-facing metering out-of-band with `--system`, `--append-system`, `--meter`, `--meter-format`, and `--meter-cmd`. For Unix/stdio composition recipes (custom RPC approval policies, audit logs, external `transcript.json` filters, `PATH` tools, custom frontends, and composition boundaries), see https://shovon.github.io/ai-patterns/packages/cli.
+- Customize prompts and per-turn telemetry, compaction, or stop guards out-of-band with `--system`, `--append-system`, and `--post-turn <cmd>`. For Unix/stdio composition recipes (custom RPC approval policies, audit logs, external `transcript.json` filters, `PATH` tools, custom frontends, and composition boundaries), see https://shovon.github.io/ai-patterns/packages/cli.
 
 ## Building Your Own Harness
 

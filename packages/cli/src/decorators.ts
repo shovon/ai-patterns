@@ -32,7 +32,8 @@ export type HarnessNotice =
       readonly before: number;
       readonly after: number;
     }
-  | { readonly type: "transcript_reverted"; readonly error: unknown };
+  | { readonly type: "transcript_reverted"; readonly error: unknown }
+  | { readonly type: "post_turn_error"; readonly message: string };
 
 /** Single typed telemetry callback for non-tool harness events (mirrors `traced()`). */
 export type NoticeSink = (notice: HarnessNotice) => void;
@@ -47,6 +48,14 @@ export class TurnLimitError extends Error {
   constructor(limit: number) {
     super(`maxTurns (${limit}) reached`);
     this.name = "TurnLimitError";
+  }
+}
+
+export class HookStopError extends Error {
+  constructor(reason?: string) {
+    const trimmed = reason?.trim();
+    super(trimmed && trimmed.length > 0 ? trimmed : "stopped by --post-turn hook");
+    this.name = "HookStopError";
   }
 }
 

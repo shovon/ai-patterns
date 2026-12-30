@@ -15,7 +15,7 @@ Requirements:
 - **Node.js 24+** on **macOS or Linux** (on Windows, run inside **WSL**).
 - A provider API key—set via environment variable or `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or saved inside the TUI via `/model` or `/login` (`~/.config/ai-patterns/auth.json`, mode `0600`).
 
-`@ai-patterns/cli` intentionally omits an in-process TypeScript plugin SDK. Instead, `aip` exposes small, composable Unix seams—`stdin`/`stdout` pipes, LF-delimited JSONL RPC, `--meter-cmd`, read-only `AIP_*` environment variables, and plain `transcript.json` files—so custom approval policies, audit logs, context filters, tools, and frontends can be composed in any language without forking `packages/cli`.
+`@ai-patterns/cli` intentionally omits an in-process TypeScript plugin SDK. Instead, `aip` exposes small, composable Unix seams—`stdin`/`stdout` pipes, LF-delimited JSONL RPC, `--post-turn`, read-only `AIP_*` environment variables, and plain `transcript.json` files—so custom approval policies, audit logs, context filters, tools, and frontends can be composed in any language without forking `packages/cli`.
 
 ## Modes & CLI Reference
 
@@ -33,11 +33,11 @@ Requirements:
 | --- | --- |
 | `--mode rpc` | Start the bidirectional JSONL RPC server over `stdin`/`stdout` (cannot be combined with `-p` or a positional prompt). |
 | `-p`, `--print` | Run headless single-shot print mode (also auto-enabled when `stdin` is not a TTY; piped `stdin` and positional `[prompt]` join with `\n\n`). |
-| `-q`, `--quiet` | Suppress non-error progress, thinking, and tool output on `stderr` in `-p` mode so `stdout` is pure assistant text (failed/denied tool diagnostics and fatal errors still write to `stderr`). |
+| `-q`, `--quiet` | Suppress non-error progress, thinking, and tool output on `stderr` in `-p` mode so `stdout` is pure assistant text (failed/denied tool diagnostics, `--post-turn` hook errors, transcript revert notices, and fatal errors still write to `stderr`). |
 | `-m`, `--model <ref>` | Override model (`<provider>[/<model>[:variant]]`, e.g., `openai/gpt-6-astra:high`; falls back to `AI_PATTERNS_MODEL`, saved default, or catalog default). |
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
-| `--meter` / `--meter-format <tpl>` / `--meter-cmd <cmd>` | Mutually exclusive opt-in model-facing telemetry appended to the last tool result each turn. |
+| `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
 | `-C`, `--cwd <dir>` | Working directory for `bash`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
@@ -47,7 +47,7 @@ Requirements:
 ### Exit Codes
 
 - **`0`:** Completed normally (or `--help` / `--version`).
-- **`1`:** Invalid flags, missing model/credentials, missing `--resume` file, runtime error, or `--max-turns`/`--max-dollars` budget limit reached.
+- **`1`:** Invalid flags, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
 - **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), or `SIGHUP` (`129`), after tearing down any running `bash` child process group (`SIGTERM` → `SIGKILL`) and rolling back dangling turns via `withPromptGuard()`.
 
 ## Custom Approval Policies (`--mode rpc`)
@@ -135,21 +135,22 @@ Valid `resume.reply` values:
 
 Send `{"type":"cancel_pending"}` instead of `resume` to cancel the paused tool call without starting another model turn.
 
-## Per-Turn Telemetry, Dynamic Nudges & Out-of-Band Prompts (`--meter-cmd`, `--append-system`, `AIP_*`)
+## Per-Turn Hooks, Telemetry, Compaction & Out-of-Band Prompts (`--post-turn`, `--append-system`, `AIP_*`)
 
-`aip` starts with a neutral default system prompt (single `bash` tool + `cwd`) and leaves tool results clean unless metering is enabled. Combine `--system` / `--append-system` with `--meter`, `--meter-format`, or `--meter-cmd` to compose prompts and per-turn model-facing signals out-of-band.
+`aip` starts with a neutral default system prompt (single `bash` tool + `cwd`) and leaves tool results clean by default. Combine `--system` / `--append-system` with `--post-turn <cmd>` to compose per-turn telemetry, logging, out-of-band compaction, and stop guards in any language.
 
-### Dynamic Compaction Nudge via `--meter-cmd`
+### Dynamic Compaction Nudge via `--post-turn`
 
-`--meter-cmd <cmd>` runs `<cmd>` via `bash -c` after each tool turn, piping the turn's `MeterContext` JSON onto `stdin` and setting all `AIP_*` environment variables. Non-empty trimmed `stdout` is appended to the final `ToolResult` of that turn; empty `stdout` appends nothing.
+`--post-turn <cmd>` runs `<cmd>` via `bash -c` after every completed model turn—tool turns (once all tool calls in the batch complete), non-tool final turns, and server-side `pause` turns—after flushing `transcript.json` to disk. It pipes `PostTurnContext` JSON onto `stdin` and exports `AIP_*` environment variables. When `willContinue` is `true` and the trailing message is a `tool` message, non-empty trimmed `stdout` is appended to the final `ToolResult`; otherwise nothing is injected.
 
 ```sh
 aip \
   --append-system ~/.config/ai-patterns/freehand.md \
-  --meter-cmd 'node -e '\''
+  --post-turn 'node -e '\''
     const ctx = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    if (!ctx.willContinue) process.exit(0);
     const pct = ctx.contextWindow ? Math.round((ctx.context / ctx.contextWindow) * 100) : 0;
-    const base = `[meter] turn ${ctx.promptTurn}/${ctx.maxTurns} | ${pct}% ctx | $${ctx.dollars.toFixed(2)}`;
+    const base = `[meter] turn ${ctx.turn}/${ctx.maxTurns} | ${pct}% ctx | $${ctx.dollars.toFixed(2)}`;
     if (pct >= 75) {
       console.log(`${base} — context >= 75%; prune bulky old tool outputs in $AIP_SESSION_FILE.`);
     } else {
@@ -158,29 +159,61 @@ aip \
   '\'''
 ```
 
-### Silent External Metrics Logging via `--meter-cmd`
+### Silent External Metrics Logging via `--post-turn`
 
-Exit `0` with empty `stdout` to record per-turn JSONL metrics as a side effect without injecting extra tokens into model context:
+Exit `0` with empty `stdout` to record per-turn JSONL metrics (including final non-tool turns and their output tokens/spend) without injecting extra tokens into model context:
 
 ```sh
 aip -p -q --auto-approve \
-  --meter-cmd 'cat >> /tmp/aip-turns.jsonl' \
+  --post-turn 'cat >> /tmp/aip-turns.jsonl' \
   "Audit packages/cli/src for unused exports"
+```
+
+### Out-of-Band Compaction & Exit-`2` Stop Guards
+
+Because `aip` flushes `transcript.json` to disk *before* invoking `--post-turn` and reconciles disk edits afterward (`parseMessages`, provider `check`, `restoreNative()`, and HTTP `400` `fallback` rollback on both tool turns and final turns), a hook can inspect and rewrite `$AIP_SESSION_FILE` between turns without spending a model turn or hitting interactive approval prompts.
+
+Return exit code `2` from `--post-turn` to stop the run cleanly (`HookStopError`, preserving the already-committed turn; `-p` exits `1`, RPC emits `run_end` with `status: "error"`). Exit `2` applies on every turn—including final turns for CI/policy gates—so loop-only budget guards that want final answers to finish cleanly add a one-line `AIP_WILL_CONTINUE` check:
+
+```sh
+aip -p --auto-approve \
+  --post-turn '[ "$AIP_WILL_CONTINUE" = 0 ] && exit 0; [ "$AIP_CONTEXT_TOKENS" -gt 150000 ] && { echo "context cap exceeded" >&2; exit 2; }; exit 0' \
+  "Refactor packages/cli"
 ```
 
 ### Out-of-Band Freehand Self-Managed Memory
 
-Because `aip` persists `transcript.json` as a live disk file—re-reading valid edits, restoring provider `native` signatures via `restoreNative()`, and rolling back invalid or HTTP `400` edits automatically—[Freehand's self-managed memory pattern](/patterns/freehand/) works purely as a prompt file plus `--meter`:
+Because `aip` persists `transcript.json` as a live disk file—re-reading valid edits, restoring provider `native` signatures via `restoreNative()`, and rolling back invalid or HTTP `400` edits automatically—[Freehand's self-managed memory pattern](/patterns/freehand/) works purely as a prompt file plus a ~10-line `--post-turn` script:
 
-```sh
-aip --meter --append-system ~/.config/ai-patterns/freehand.md
+```js
+#!/usr/bin/env node
+// ~/.config/ai-patterns/freehand-meter.mjs (chmod +x)
+import { readFileSync } from "node:fs";
+
+const c = JSON.parse(readFileSync(0, "utf8"));
+if (!c.willContinue) process.exit(0);
+const cachePct = c.in > 0 ? Math.round((c.cached / c.in) * 100) : 0;
+const ctx = c.contextWindow
+  ? `${c.context}/${c.contextWindow} (${Math.min(100, Math.round((c.context / c.contextWindow) * 100))}%)`
+  : `${c.context} tokens`;
+console.log(
+  `[harness] turn ${c.turn}/${c.maxTurns} | context ${ctx} | ` +
+    `in ${c.in} (cached ${cachePct}%) out ${c.out} | ` +
+    `$${c.dollars.toFixed(2)}/$${c.maxDollars.toFixed(2)} | ${(c.elapsedMs / 60_000).toFixed(1)} min`,
+);
 ```
 
-*(Because `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `--cwd` and uses `$` shell expansion, `bash` commands touching it prompt for approval unless `--auto-approve` is enabled or approved over `--mode rpc`.)*
+```sh
+aip \
+  --append-system ~/.config/ai-patterns/freehand.md \
+  --post-turn ~/.config/ai-patterns/freehand-meter.mjs
+```
 
-### `--meter-cmd` Runtime Contract & `AIP_*` Environment Variables
+*(Because `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `--cwd` and uses `$` shell expansion, `bash` commands touching it prompt for approval unless `--auto-approve` is enabled or approved over `--mode rpc`. Alternatively, perform compaction directly inside `--post-turn`.)*
 
-Every `bash` tool call and `--meter-cmd` subprocess receives these read-only environment variables:
+### `--post-turn` Runtime Contract & `AIP_*` Environment Variables
+
+Every `bash` tool call and `--post-turn` subprocess receives these 13 shared read-only environment variables:
 
 | Variable | Value |
 | --- | --- |
@@ -191,11 +224,20 @@ Every `bash` tool call and `--meter-cmd` subprocess receives these read-only env
 | `AIP_DOLLARS` / `AIP_MAX_DOLLARS` | Cumulative session spend (`toFixed(4)`) and USD spend cap |
 | `AIP_ELAPSED_MS` / `AIP_MODEL` | Elapsed session time in ms and active model ref (omitted when unset) |
 
-`--meter-cmd` safety bounds:
+`--post-turn` hooks additionally receive three turn-outcome environment variables (omitted from `bash` tool calls) plus the full `PostTurnContext` JSON object on `stdin` (`turn`, `sessionTurn`, `maxTurns`, `willContinue`, `endReason`, `toolCount`, `context`, `contextWindow`, `in`, `cached`, `out`, `dollars`, `maxDollars`, `elapsedMs`, `modelId`, `sessionFile`, `cwd`):
 
-- **Fail-soft execution:** Non-zero exit codes, timeouts, stdout overflow, or empty `stdout` skip the footer cleanly without failing the agent turn.
-- **Resource caps:** `2000 ms` timeout (with detached process-group `SIGTERM` → `SIGKILL` teardown), `16 KiB` stdout buffer cap, and trimmed output truncated at `4096` characters.
-- **`--meter-format <tpl>` alternative:** For zero-subprocess formatting, pass a template using `{turn}`, `{sessionTurn}`, `{maxTurns}`, `{context}`, `{contextWindow}`, `{contextPct}`, `{in}`, `{cached}`, `{cachePct}`, `{out}`, `{dollars}`, `{maxDollars}`, `{elapsedMin}`, `{elapsedMs}`, `{model}`, `{sessionFile}`, or `{cwd}`.
+| Variable | Value |
+| --- | --- |
+| `AIP_WILL_CONTINUE` | `"1"` when the loop will run another model turn (completed tool turn or `pause` continuation); `"0"` on final turns |
+| `AIP_END_REASON` | Model turn end reason (`"stop"`, `"length"`, `"pause"`, etc.; omitted when unset) |
+| `AIP_TOOL_COUNT` | Number of tool results in the completed turn (`"0"` on non-tool turns) |
+
+`--post-turn` runtime rules:
+
+- **Trigger timing:** Fires once per completed model turn after flushing `transcript.json`. Skips partial approval pauses until the final pending tool call finishes, and skips cancelled pending approvals.
+- **Environment:** Inherits the host environment snapshotted *before* loading `./.env` from `--cwd` (no workspace `.env` secrets or overrides; `bash` tool calls remain on strict `cleanEnv`).
+- **Exit codes & visibility:** Exit `0` continues (reconciling disk edits and optional `stdout` footer); exit `2` reconciles disk edits and throws `HookStopError` regardless of `willContinue` (keeping the committed turn intact); any other non-zero exit, timeout, or stdout overflow fails soft and emits a `post_turn_error` notice (written to `stderr` even under `-q`, rendered yellow in TUI, and emitted as an `RpcNotice` in `--mode rpc`). Invalid hook edits to `$AIP_SESSION_FILE` revert silently on disk and emit `transcript_reverted` to the user without blaming the model in `ToolResult`.
+- **Resource caps & cancellation:** `5000 ms` timeout (with detached process-group `SIGTERM` → `SIGKILL` teardown), `16 KiB` stdout cap (trimmed output truncated at `4096` characters), `4 KiB` stderr cap, and immediate PGID teardown on `SIGINT`/`SIGTERM`/RPC `abort` (skipping reconciliation and suppressing `post_turn_error`).
 
 ## Lossless Audit Logs & External DB Mirrors (`--mode rpc`)
 
@@ -367,7 +409,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | Direction | Records |
 | --- | --- |
 | **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`), `resume` (`callId`, `reply`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
-| **Events (`stdout`)** | `run_start`, `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`), `turn_end`, `run_end` (`status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
+| **Events (`stdout`)** | `run_start`, `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
 
 ## XDG Storage & Environment Isolation
 
@@ -384,7 +426,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 
 `stdin`/`stdout` composition stops at three clear boundaries:
 
-1. **No mid-run message rewriting or auto-approved tool gating:** Inside a single `prompt`, `aip` loops internally until the run completes or pauses on `approval_needed`. While `--meter-cmd` runs after every tool turn (for telemetry, nudges, or side-effect logging) and the model itself can edit `$AIP_SESSION_FILE` via `bash`, external wrappers cannot transform `AnyMessage[]` or intercept auto-approved tool calls between consecutive tool turns.
+1. **No auto-approved tool gating or in-memory message middleware:** Inside a single `prompt`, `aip` loops internally until the run completes or pauses on `approval_needed`. While `--post-turn` runs after every completed turn and can edit `$AIP_SESSION_FILE` on disk (reconciled with `restoreNative()` and HTTP `400` rollback) or halt via exit `2`, external wrappers cannot intercept auto-approved tool calls mid-batch or apply in-memory `Provider -> Provider` middleware without disk round-trips.
 2. **No diskless RPC session injection:** `load_session` loads `<sessionsDirForCwd>/<sessionId>.json` from the XDG sessions directory, so RPC wrappers round-trip filtered transcripts through `sessionFile` on disk rather than sending raw `AnyMessage[]` arrays over `stdin`.
 3. **No drop-in widgets inside `aip`'s built-in TUI:** Custom TUI panes, modals, or chrome require building a frontend over `--mode rpc` or directly on `@ai-patterns/*`.
 

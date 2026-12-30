@@ -25,7 +25,7 @@ import {
   newSessionFile,
   resolveXdgPaths,
 } from "../store.ts";
-import { startTui } from "../tui.ts";
+import { extractToolResultOutput, startTui } from "../tui.ts";
 import {
   SearchablePicker,
   SecretInput,
@@ -205,7 +205,6 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     {
       print: true,
       model: "openai/gpt-6-astra:low",
-      meter: false,
       continueLast: true,
       quiet: false,
       autoApprove: true,
@@ -222,7 +221,6 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     mode: "rpc",
     print: false,
     model: "openai",
-    meter: false,
     continueLast: false,
     quiet: false,
     autoApprove: true,
@@ -240,7 +238,7 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       "--model=gemini/gemini-4-carbon",
       "--system=Base prompt",
       "--append-system=@freehand.md",
-      "--meter",
+      "--post-turn=cat >> turns.jsonl",
       "--cwd=/tmp/repo",
       "--max-turns=12",
       "--max-dollars=2.5",
@@ -253,7 +251,7 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       model: "gemini/gemini-4-carbon",
       system: "Base prompt",
       appendSystem: "@freehand.md",
-      meter: true,
+      postTurn: "cat >> turns.jsonl",
       continueLast: false,
       cwd: "/tmp/repo",
       maxTurns: 12,
@@ -265,8 +263,12 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       prompt: "--not-a-flag hello",
     },
   );
-  assert.equal(parseCliArgs(["--meter-format", "t={turn}"]).meterFormat, "t={turn}");
-  assert.equal(parseCliArgs(["--meter-cmd=echo ok"]).meterCmd, "echo ok");
+  assert.equal(parseCliArgs(["--post-turn", "echo ok"]).postTurn, "echo ok");
+
+  // Removed legacy meter flags are rejected strictly
+  assert.throws(() => parseCliArgs(["--meter"]), /Unknown option/i);
+  assert.throws(() => parseCliArgs(["--meter-format", "t={turn}"]), /Unknown option/i);
+  assert.throws(() => parseCliArgs(["--meter-cmd", "echo ok"]), /Unknown option/i);
 
   // Strict unknown flags, missing values, and invalid numeric flags throw
   assert.throws(() => parseCliArgs(["--modle", "openai"]), /Unknown option/i);
@@ -1402,9 +1404,13 @@ test("issue #355: CLI handles --version, unknown flags, --resume missing file, -
     assert.equal(badCwd.code, 1);
     assert.match(badCwd.stderr, /not an existing directory/i);
 
-    const meterConflict = await runCli(["--meter", "--meter-format", "t={turn}", "-p", "hi"]);
-    assert.equal(meterConflict.code, 1);
-    assert.match(meterConflict.stderr, /cannot be combined/i);
+    const emptyPostTurn = await runCli(["--post-turn", "   ", "-p", "hi"]);
+    assert.equal(emptyPostTurn.code, 1);
+    assert.match(emptyPostTurn.stderr, /non-empty/i);
+
+    const legacyMeter = await runCli(["--meter", "-p", "hi"]);
+    assert.equal(legacyMeter.code, 1);
+    assert.match(legacyMeter.stderr, /Unknown option/i);
 
     const missingPromptFile = await runCli([
       "--append-system",
@@ -1678,6 +1684,142 @@ test("issue #355: startTui renderSavedTranscript restores tool outputs, error st
     assert.ok(rendered.includes("user denied command: keep files"), "denied reason restored");
     assert.ok(!rendered.includes("(0.0s)"), "resumed cards omit fake 0.0s duration");
     assert.ok(!rendered.includes("[harness] turn 1 |"), "meter footer stripped from card body");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #367: structural extractToolResultOutput strips arbitrary hook footers and runPrint surfaces post_turn_error/revert/exit 2 under --quiet", async () => {
+  // 1. Structural trailing `\n`-prefixed footer stripping works for any hook output
+  assert.equal(
+    extractToolResultOutput({
+      type: "tool_result",
+      id: "t1",
+      content: [
+        { type: "text", text: "(no output)" },
+        { type: "text", text: "\nCUSTOM_HOOK_FOOTER 42% ctx" },
+      ],
+    }),
+    "(no output)",
+  );
+  assert.equal(
+    extractToolResultOutput({
+      type: "tool_result",
+      id: "t2",
+      error: true,
+      content: [
+        { type: "text", text: "user denied command: keep files" },
+        { type: "text", text: "\n[custom] nudge" },
+        { type: "text", text: "\n[harness] second footer" },
+      ],
+    }),
+    "user denied command: keep files",
+  );
+  assert.equal(
+    extractToolResultOutput({
+      type: "tool_result",
+      id: "t3",
+      content: [
+        { type: "text", text: "part one" },
+        { type: "text", text: "part two" },
+        { type: "text", text: "\n[custom] footer" },
+      ],
+    }),
+    "part one\npart two",
+  );
+
+  // 2. runPrint(..., { quiet: true }) still writes post_turn_error and transcript_reverted to stderr while keeping stdout pure
+  const dir = mkdtempSync(join(tmpdir(), "aip-print-post-turn-"));
+  try {
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* () {
+        yield textPart("clean answer");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    const capture = () => {
+      let out = "";
+      let err = "";
+      return {
+        stdout: { write: (s: string) => ((out += s), true) },
+        stderr: { write: (s: string) => ((err += s), true) },
+        getOut: () => out,
+        getErr: () => err,
+      };
+    };
+
+    // Failing hook under -q: exits 0 (fail-soft), pure stdout, diagnostic on stderr
+    const failCap = capture();
+    const failCode = await runPrint(
+      dir,
+      catalog,
+      join(dir, "fail.json"),
+      "hello",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        postTurnCmd: 'echo "hook broken" >&2; exit 1',
+        stdout: failCap.stdout,
+        stderr: failCap.stderr,
+      },
+    );
+    assert.equal(failCode, 0);
+    assert.equal(failCap.getOut().trim(), "clean answer");
+    assert.match(failCap.getErr(), /\[harness\] post-turn hook exited 1: hook broken/);
+
+    // Invalid transcript edit by hook under -q: exits 0, pure stdout, revert notice on stderr
+    const revertCap = capture();
+    const revertCode = await runPrint(
+      dir,
+      catalog,
+      join(dir, "revert.json"),
+      "hello",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        postTurnCmd: 'printf "corrupt" > "$AIP_SESSION_FILE"',
+        stdout: revertCap.stdout,
+        stderr: revertCap.stderr,
+      },
+    );
+    assert.equal(revertCode, 0);
+    assert.equal(revertCap.getOut().trim(), "clean answer");
+    assert.match(revertCap.getErr(), /\[harness\] transcript edit reverted:/);
+
+    // Exit 2 on final turn under -q: exits 1, surfaces stop reason on stderr, preserves committed turn
+    const stopFile = join(dir, "stop.json");
+    const stopCap = capture();
+    const stopCode = await runPrint(
+      dir,
+      catalog,
+      stopFile,
+      "hello",
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        postTurnCmd: 'echo "ci gate failed" >&2; exit 2',
+        stdout: stopCap.stdout,
+        stderr: stopCap.stderr,
+      },
+    );
+    assert.equal(stopCode, 1);
+    assert.equal(stopCap.getOut().trim(), "clean answer");
+    assert.match(stopCap.getErr(), /\[harness\] error: ci gate failed/);
+    const saved = parseMessages(JSON.parse(readFileSync(stopFile, "utf8")));
+    assert.equal(saved.length, 2, "committed final turn must be preserved after exit 2");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

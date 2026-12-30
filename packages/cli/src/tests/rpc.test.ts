@@ -1088,3 +1088,60 @@ test("RPC honors stdout backpressure during streaming and still unblocks immedia
     env.cleanup();
   }
 });
+
+test("issue #367: RPC emits post_turn_error notice on fail-soft error and run_end error on exit 2", async () => {
+  const env = makeTempEnv("aip-rpc-post-turn-");
+  try {
+    const { catalog } = makeFakeCatalog(async function* () {
+      yield textPart("rpc reply");
+      yield { type: "end", reason: "stop", usage: { input: 20, output: 10 } };
+    });
+
+    // 1. Non-zero hook exit emits RpcNotice post_turn_error and completes with status: "done"
+    const hErr = createTestHarness(catalog, env.xdgPaths, {
+      cwd: env.cwd,
+      sessionFile: env.sessionFile,
+      postTurnCmd: 'echo "rpc hook err" >&2; exit 1',
+    });
+    try {
+      const ack = await hErr.send({ id: "pt-err", type: "prompt", input: "hi" });
+      assert.equal(ack.ok, true);
+      const { end, events } = await hErr.waitForRunEnd();
+      assert.equal(end.status, "done");
+      assert.ok(
+        events.some(
+          (e) =>
+            e.type === "notice" &&
+            e.notice.type === "post_turn_error" &&
+            e.notice.message.includes("rpc hook err"),
+        ),
+      );
+    } finally {
+      await hErr.close();
+    }
+
+    // 2. Exit 2 emits run_end { status: "error", error } and preserves committed turn in get_messages
+    const hStop = createTestHarness(catalog, env.xdgPaths, {
+      cwd: env.cwd,
+      sessionFile: join(env.cwd, "rpc-stop.json"),
+      postTurnCmd: 'echo "rpc stop reason" >&2; exit 2',
+    });
+    try {
+      const ack = await hStop.send({ id: "pt-stop", type: "prompt", input: "hi" });
+      assert.equal(ack.ok, true);
+      const { end } = await hStop.waitForRunEnd();
+      assert.equal(end.status, "error");
+      if (end.status === "error") {
+        assert.equal(end.error, "rpc stop reason");
+      }
+      const msgs = await hStop.send({ id: "pt-msgs", type: "get_messages" });
+      assert.equal(msgs.ok, true);
+      const data = msgs.data as { messages: readonly unknown[] };
+      assert.equal(data.messages.length, 2);
+    } finally {
+      await hStop.close();
+    }
+  } finally {
+    env.cleanup();
+  }
+});

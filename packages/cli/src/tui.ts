@@ -36,7 +36,6 @@ import {
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
-import type { MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
   type Runner,
@@ -101,21 +100,20 @@ export type StartTuiOptions = {
   readonly tools?: readonly HarnessTool[];
   readonly system?: string;
   readonly appendSystem?: string;
-  readonly meterFooter?: MeterFooterConfig;
+  readonly postTurnCmd?: string;
+  readonly postTurnTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly env?: NodeJS.ProcessEnv;
 };
 
-const METER_FOOTER_PART = /^\n?\[harness\] turn \d+(?:\/\d+)? \| /;
-
-const extractToolResultOutput = (result: ToolResult): string => {
+export const extractToolResultOutput = (result: ToolResult): string => {
   const parts = result.content.filter(isText);
-  const filtered =
-    parts.length > 0 && METER_FOOTER_PART.test(parts.at(-1)!.text)
-      ? parts.slice(0, -1)
-      : parts;
-  return filtered.map((p) => p.text).join("\n").trim();
+  let end = parts.length;
+  while (end > 1 && parts[end - 1]!.text.startsWith("\n")) {
+    end--;
+  }
+  return parts.slice(0, end).map((p) => p.text).join("\n").trim();
 };
 
 export async function startTui(
@@ -212,8 +210,11 @@ export async function startTui(
       ...(options.appendSystem !== undefined && {
         appendSystem: options.appendSystem,
       }),
-      ...(options.meterFooter !== undefined && {
-        meterFooter: options.meterFooter,
+      ...(options.postTurnCmd !== undefined && {
+        postTurnCmd: options.postTurnCmd,
+      }),
+      ...(options.postTurnTimeoutMs !== undefined && {
+        postTurnTimeoutMs: options.postTurnTimeoutMs,
       }),
       autoApprove,
       ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
@@ -543,6 +544,9 @@ export async function startTui(
             );
             break;
           }
+          case "post_turn_error":
+            appendNotice(chalk.yellow(`[harness] ${ev.notice.message}`));
+            break;
         }
         break;
       case "reasoning_delta":

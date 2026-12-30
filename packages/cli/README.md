@@ -28,21 +28,19 @@ npx @ai-patterns/cli -p -q --model openai "summarize git status"
 git diff | npx @ai-patterns/cli -p -q --model gemini "review this diff"
 ```
 
-## Custom System Prompts & Opt-In Metering
+## Custom System Prompts & `--post-turn` Hook
 
-`aip` ships with a minimal, neutral default prompt (single `bash` tool + `cwd`) and keeps tool outputs clean by default. Bring custom prompts or per-turn model-facing telemetry out-of-band:
+`aip` ships with a minimal, neutral default prompt (single `bash` tool + `cwd`) and keeps tool outputs clean by default. Bring custom prompts, metering, compaction, or stop guards out-of-band:
 
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.
-- `--meter` — append the built-in 1-line usage/budget readout with denominators (`turn/max`, `context/window (%)`, `cache %`, `$/max`, elapsed) to tool results.
-- `--meter-format <tpl>` — zero-subprocess template string (`{turn}`, `{sessionTurn}`, `{maxTurns}`, `{context}`, `{contextWindow}`, `{contextPct}`, `{in}`, `{cached}`, `{cachePct}`, `{out}`, `{dollars}`, `{maxDollars}`, `{elapsedMin}`, `{elapsedMs}`, `{model}`, `{sessionFile}`, `{cwd}`).
-- `--meter-cmd <cmd>` — run an external formatter command per tool turn (turn metrics JSON on `stdin` + `AIP_*` env vars; trimmed `stdout` is appended to the last tool result; empty `stdout` or non-zero exit skips cleanly).
+- `--post-turn <cmd>` — run an external hook after every completed model turn (tool turns, final non-tool turns, and `pause` turns; skipped on partial approval pauses). `aip` flushes `transcript.json` first, passes turn context JSON on `stdin` plus `AIP_*` env vars (including `AIP_WILL_CONTINUE`, `AIP_END_REASON`, `AIP_TOOL_COUNT`), and reconciles disk edits after exit `0` or `2`. Trimmed `stdout` is appended to the trailing `ToolResult` when `willContinue` is `true`, exit `2` stops the run cleanly (`HookStopError`), and other failures fail soft with a visible `stderr`/TUI/RPC notice.
 
-Every `bash` invocation also receives read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
+Every `bash` invocation also receives the 13 shared read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
 
 ### Recreating Freehand Out-of-Band
 
-Because `aip` persists `transcript.json` as a live disk file (re-reading valid edits, restoring provider `native` signatures, and rolling back invalid or HTTP 400 edits automatically), you can recreate [Freehand’s self-managed memory](https://shovon.github.io/ai-patterns/patterns/freehand/) purely as a system prompt file—no special CLI mode required:
+Because `aip` persists `transcript.json` as a live disk file (re-reading valid edits, restoring provider `native` signatures, and rolling back invalid or HTTP 400 edits automatically), you can recreate [Freehand’s self-managed memory](https://shovon.github.io/ai-patterns/patterns/freehand/) out-of-band with `--append-system` and `--post-turn`—no built-in meter flags required:
 
 ```markdown
 <!-- ~/.config/ai-patterns/freehand.md -->
@@ -56,13 +54,34 @@ Rules for editing `$AIP_SESSION_FILE`:
 After each turn, a line beginning `[harness]` reports the turn, context size, cumulative tokens (and cached share), cost, and elapsed time.
 ```
 
+Pair it with a small `--post-turn` meter script (or a 4-line shell script reading `$AIP_*`):
+
+```js
+#!/usr/bin/env node
+// ~/.config/ai-patterns/freehand-meter.mjs (chmod +x)
+import { readFileSync } from "node:fs";
+const c = JSON.parse(readFileSync(0, "utf8"));
+if (!c.willContinue) process.exit(0);
+const cachePct = c.in > 0 ? Math.round((c.cached / c.in) * 100) : 0;
+const ctx = c.contextWindow
+  ? `${c.context}/${c.contextWindow} (${Math.min(100, Math.round((c.context / c.contextWindow) * 100))}%)`
+  : `${c.context} tokens`;
+console.log(
+  `[harness] turn ${c.turn}/${c.maxTurns} | context ${ctx} | ` +
+    `in ${c.in} (cached ${cachePct}%) out ${c.out} | ` +
+    `$${c.dollars.toFixed(2)}/$${c.maxDollars.toFixed(2)} | ${(c.elapsedMs / 60_000).toFixed(1)} min`,
+);
+```
+
 Then run:
 
 ```sh
-aip --meter --append-system ~/.config/ai-patterns/freehand.md
+aip \
+  --append-system ~/.config/ai-patterns/freehand.md \
+  --post-turn ~/.config/ai-patterns/freehand-meter.mjs
 ```
 
-*(Note: `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `cwd` and uses `$` shell expansion, so reading or editing it via `bash` prompts for approval unless `--auto-approve` is enabled.)*
+*(Note: `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `cwd` and uses `$` shell expansion, so reading or editing it via `bash` prompts for approval unless `--auto-approve` is enabled. With `--post-turn`, you can also compact `$AIP_SESSION_FILE` out-of-band directly in the hook script without spending a model turn or hitting approval prompts.)*
 
 ## JSONL RPC Mode (`aip --mode rpc`)
 
@@ -115,7 +134,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session paths and per-cwd session listing.
 - `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
-- `src/meter.ts` — `AIP_*` metadata env vars, `--meter`, `--meter-format`, and `--meter-cmd` formatters over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
+- `src/meter.ts` — `AIP_*` metadata env vars (`meterEnvVars`, `postTurnEnvVars`), `defaultLine` status formatter, and `runPostTurnHook()` (`--post-turn`) over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
 - `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components (`ToolCard`, `ThinkingBlock`, `StatusBar`, concern-aware approval modals) and interactive frontend consuming `RunnerEvent`s with a local prompt queue.

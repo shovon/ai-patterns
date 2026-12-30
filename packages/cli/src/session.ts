@@ -44,6 +44,18 @@ const withFooter = (
   ];
 };
 
+const appendFooterToMessages = (
+  messages: readonly AnyMessage[],
+  line: string,
+): readonly AnyMessage[] => {
+  const last = messages.at(-1);
+  if (last?.from !== "tool" || last.content.length === 0) return messages;
+  return [
+    ...messages.slice(0, -1),
+    { ...last, content: withFooter(last.content, line) },
+  ];
+};
+
 const appendRevertNotice = (
   messages: readonly AnyMessage[],
   file: string,
@@ -83,6 +95,12 @@ export type CommitOptions = {
   readonly footer?: string;
 };
 
+export type ReconcileOptions = {
+  readonly check?: HistoryCheck;
+  readonly footer?: string;
+  readonly source?: "external" | "hook";
+};
+
 export type DiskSession = Session & {
   readonly file: string;
   commit?: (
@@ -90,6 +108,7 @@ export type DiskSession = Session & {
     results: readonly ToolResult[],
     opts?: CommitOptions,
   ) => CommitOutcome;
+  reconcile?: (opts?: ReconcileOptions) => CommitOutcome;
   accept: () => void;
   rollback: (err: unknown) => readonly AnyMessage[] | undefined;
 };
@@ -118,6 +137,7 @@ export function diskSession(
   let live: readonly AnyMessage[] = readTranscript(file);
   let disk: readonly AnyMessage[] = stripForStorage(live);
   let fallback: readonly AnyMessage[] | undefined;
+  let fallbackFromHook = false;
 
   const project = (next: readonly AnyMessage[]) => {
     live = next;
@@ -147,12 +167,14 @@ export function diskSession(
         emitEdit(beforeDisk.length, edited.length);
       }
       fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
+      fallbackFromHook = false;
       project(next);
       return changed
         ? { kind: "edited", before: beforeDisk.length, after: edited.length }
         : { kind: "ok" };
     } catch (err) {
       fallback = undefined;
+      fallbackFromHook = false;
       emitRevert(err);
       project(
         appendRevertNotice(
@@ -165,16 +187,78 @@ export function diskSession(
     }
   };
 
+  const reconcile = (opts?: ReconcileOptions): CommitOutcome => {
+    const check = opts?.check ?? getCheck?.();
+    const beforeDisk = disk;
+    const beforeLive = live;
+    const footerLine = opts?.footer;
+    const fromHook = opts?.source === "hook";
+
+    try {
+      const edited = readTranscript(file, check, true);
+      const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
+      const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
+      const next = footerLine ? appendFooterToMessages(base, footerLine) : base;
+      if (changed) {
+        parseMessages(next);
+        check?.(next);
+        emitEdit(beforeDisk.length, edited.length);
+        const hadFallback = fallback !== undefined;
+        const fallbackBase = fallback ?? beforeLive;
+        fallback = footerLine
+          ? appendFooterToMessages(fallbackBase, footerLine)
+          : fallbackBase;
+        if (!hadFallback) {
+          fallbackFromHook = fromHook;
+        }
+        project(next);
+        return {
+          kind: "edited",
+          before: beforeDisk.length,
+          after: edited.length,
+        };
+      }
+      if (footerLine && next !== base) {
+        if (fallback) {
+          fallback = appendFooterToMessages(fallback, footerLine);
+        }
+        project(next);
+      }
+      return { kind: "ok" };
+    } catch (err) {
+      emitRevert(err);
+      const revertedBase = footerLine
+        ? appendFooterToMessages(beforeLive, footerLine)
+        : beforeLive;
+      const restored = fromHook
+        ? revertedBase
+        : appendRevertNotice(revertedBase, file, err);
+      project(restored);
+      return { kind: "reverted", error: err };
+    }
+  };
+
   return {
     file,
     messages: () => live,
 
     set(next) {
-      fallback = undefined;
+      const isAppend =
+        fallback !== undefined &&
+        next.length >= live.length &&
+        live.every((msg, i) => next[i] === msg);
+      if (isAppend) {
+        fallback = [...fallback!, ...next.slice(live.length)];
+      } else {
+        fallback = undefined;
+        fallbackFromHook = false;
+      }
       project(next);
     },
 
     commit,
+
+    reconcile,
 
     commitTurn(reply, results) {
       commit(reply, results);
@@ -182,13 +266,17 @@ export function diskSession(
 
     accept() {
       fallback = undefined;
+      fallbackFromHook = false;
     },
 
     rollback(err) {
       if (!fallback) return undefined;
       emitRevert(err);
-      const restored = appendRevertNotice(fallback, file, err);
+      const restored = fallbackFromHook
+        ? [...fallback]
+        : appendRevertNotice(fallback, file, err);
       fallback = undefined;
+      fallbackFromHook = false;
       project(restored);
       return live;
     },
