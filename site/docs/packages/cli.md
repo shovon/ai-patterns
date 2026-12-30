@@ -389,19 +389,25 @@ aip -q --no-session --emit-messages -m anthropic "Draft an architecture" \
   | aip -q --messages -m gemini "Synthesize the final decision"
 ```
 
-- `--messages` is **ephemeral by default** (backed by a `0700` temp file removed on exit, so `$AIP_SESSION_FILE` and `--post-turn` still work mid-run without cluttering `~/.local/share/ai-patterns/sessions/`).
+- `--messages` is **ephemeral by default** (backed by a temp file inside a private `0700` temp directory removed on exit, so `$AIP_SESSION_FILE` and `--post-turn` still work mid-run without cluttering `~/.local/share/ai-patterns/sessions/`).
 - `--emit-messages` alone writes **nothing** to `stdout` on runtime error or abort, keeping downstream stages and atomic file updates fail-safe.
 - When the piped history ends with a `from: "model"` turn, pass a positional prompt for the next turn; when it already ends with a `from: "user"` turn, no positional prompt is required (if provided, it appends as a trailing `TextPart`).
 
-You can also drive an iterative bash-loop TUI with custom compaction over a single `history.json` file (write to a temp file and `mv` rather than redirecting straight into `history.json`, which truncates before reading):
+You can also drive an iterative bash-loop TUI with custom compaction over a single `history.json` file (write to a temp file and `mv` rather than redirecting straight into `history.json`, which truncates before reading, and pass `--` before `"$prompt"` so prompts starting with `-` are never parsed as flags):
 
 ```sh
+set -o pipefail
 printf '[]\n' > history.json
 while IFS= read -r -p "> " prompt; do
-  my-naive-compactor < history.json \
-    | aip --messages --emit-messages "$prompt" \
-    > history.tmp && mv history.tmp history.json
-  jq -r 'last.content[] | select(.type == "text") | .text' history.json
+  [ -n "$prompt" ] || continue
+  if my-naive-compactor < history.json \
+    | aip --messages --emit-messages -- "$prompt" \
+    > history.tmp; then
+    mv history.tmp history.json
+    jq -r 'last.content[] | select(.type == "text") | .text' history.json
+  else
+    rm -f history.tmp
+  fi
 done
 ```
 
@@ -448,11 +454,11 @@ Because `--post-turn` hooks and model edits can compact or rewrite earlier messa
      | aip --messages -m openai "Step 2"
    ```
 
-3. **Full `AnyMessage[]` snapshot after every intermediate turn + final handoff** — attach `--post-turn` to Stage 1 while piping `--emit-messages` to Stage 2:
+3. **Full `AnyMessage[]` snapshot after every intermediate turn + final handoff** — attach `--post-turn` to Stage 1 while piping `--emit-messages` to Stage 2 (redirect the observer's `stdout` to `stderr` or `/dev/null`, since non-empty `--post-turn` `stdout` is injected into the trailing `ToolResult` on continuing turns and >16 KiB triggers `post_turn_error`):
 
    ```sh
    aip -q --no-session \
-     --post-turn 'my-turn-observer < "$AIP_SESSION_FILE"' \
+     --post-turn 'my-turn-observer < "$AIP_SESSION_FILE" >&2' \
      --emit-messages -m anthropic "Step 1" \
      | aip --messages -m openai "Step 2"
    ```
@@ -464,9 +470,8 @@ Because `--post-turn` hooks and model edits can compact or rewrite earlier messa
 ```js
 // One-shot SSE handler forwarding `aip --messages --auto-approve --emit-events --emit-messages`
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 
-export async function handleChatRequest(req, res, historyMessages, userPrompt, saveHistory) {
+export async function handleChatRequest(_req, res, historyMessages, userPrompt, saveHistory) {
   res.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-cache",
@@ -475,26 +480,41 @@ export async function handleChatRequest(req, res, historyMessages, userPrompt, s
 
   const child = spawn(
     "aip",
-    ["-q", "--messages", "--auto-approve", "--emit-events", "--emit-messages", userPrompt],
-    { stdio: ["pipe", "pipe", "pipe"] },
+    ["-q", "--messages", "--auto-approve", "--emit-events", "--emit-messages", "--", userPrompt],
+    { stdio: ["pipe", "pipe", "inherit"] },
   );
 
-  // Tear down the model call and detached bash PGID if the HTTP client disconnects
-  req.on("close", () => {
-    if (!child.killed) child.kill("SIGTERM");
+  // Tear down the model call and detached bash PGID if the HTTP client disconnects mid-stream
+  res.on("close", () => {
+    if (!res.writableEnded && !child.killed) child.kill("SIGTERM");
   });
 
+  child.stdin.on("error", () => {}); // Ignore EPIPE if `aip` exits before reading stdin
   child.stdin.end(JSON.stringify(historyMessages));
 
-  const rl = createInterface({ input: child.stdout });
-  for await (const line of rl) {
-    if (!line.trim()) continue;
+  // Split strictly on `\n` (not `node:readline`, which splits on U+2028/U+2029 inside JSON strings)
+  child.stdout.setEncoding("utf8");
+  let buf = "";
+  const handleLine = async (raw) => {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!line.trim()) return;
     res.write(`data: ${line}\n\n`);
     const ev = JSON.parse(line);
     if (ev.type === "run_end" && ev.status === "done" && Array.isArray(ev.messages)) {
       await saveHistory(ev.messages);
     }
+  };
+
+  for await (const chunk of child.stdout) {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      await handleLine(line);
+    }
   }
+  if (buf.length > 0) await handleLine(buf);
   res.end();
 }
 ```
@@ -512,12 +532,12 @@ If the downstream pipe closes early (e.g. `| head` or a dropped consumer), `aip`
 For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, model?, sessionFile?, stats, error?, messages? }`):
 
 ```sh
-result=$(aip -q --no-session --max-turns 10 --max-dollars 1.50 --emit-result "Triage this failure")
-rc=$?
+rc=0
+result=$(aip -q --no-session --max-turns 10 --max-dollars 1.50 --emit-result -- "Triage this failure") || rc=$?
 echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.dollars)"'
 ```
 
-- Runtime failures (`catalog.resolve` errors, API errors, `--max-turns`, `--max-dollars`, `HookStopError`, `SIGINT`/`SIGTERM`) **still emit** the summary JSON on `stdout` (`status: "error"` or `"aborted"`, plus `error`) while preserving POSIX non-zero exit codes (`1`, `128 + sig`).
+- Runtime failures (`catalog.resolve` errors, API errors, `--max-turns`, `--max-dollars`, `HookStopError`, `SIGINT`/`SIGTERM`) **still emit** the summary JSON on `stdout` (`status: "error"` with `error`, or `status: "aborted"`) while preserving POSIX non-zero exit codes (`1`, `128 + sig`).
 - Pre-run usage errors (invalid flags, bad `--parts`/`--messages` JSON, flag conflicts) write to `stderr` only with empty `stdout` and exit `1`.
 - Add `--emit-messages` alongside `--emit-result` to embed the full `messages: AnyMessage[]` array in the same JSON document, or omit it to keep CI logs compact (`sessionFile` is included when persisted and omitted under `--no-session` / `--messages`).
 
