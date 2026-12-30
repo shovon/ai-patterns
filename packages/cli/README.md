@@ -25,7 +25,24 @@ Headless print mode (`-p` or piped stdin):
 
 ```sh
 npx @ai-patterns/cli -p -q --model openai "summarize git status"
-git diff | npx @ai-patterns/cli -p -q --model gemini "review this diff"
+git diff | npx @ai-patterns/cli -p -q --no-session --model gemini "review this diff"
+
+# Structured multimodal prompt parts on stdin (+ optional plain-text positional prompt)
+jq -n --arg data "$(base64 < shot.png | tr -d '\n')" '[{type:"file",mediaType:"image/png",data:$data}]' \
+  | aip --parts --emit-result "what is broken here?"
+
+# Stateless AnyMessage[] Unix filter (ephemeral by default)
+my-compactor < history.json \
+  | aip --messages --emit-messages "keep going" \
+  > history.tmp && mv history.tmp history.json
+```
+
+Inspection flags (`--list-models`, `--list-sessions`, `--doctor`):
+
+```sh
+aip --list-models
+aip --list-sessions
+aip --doctor
 ```
 
 ## Custom System Prompts & `--post-turn` Hook
@@ -106,7 +123,9 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 | `Esc` | Cancel active run (kills `bash` process group cleanly without bricking `transcript.json`) or close dialog |
 | `Ctrl+L` | Open the searchable `/model` picker |
 | `Shift+Tab` | Cycle active model's effort variant (`low` → `medium` → `high`) |
-| `Ctrl+O` | Expand/collapse the most recent `bash` output card or thinking block |
+| `Ctrl+O` | Expand/collapse all tool output cards in the session |
+| `Ctrl+T` | Expand/collapse all thinking blocks in the session |
+| `↑` / `↓` | Recall prompt input history (persisted across runs in `~/.local/share/ai-patterns/history.json`) |
 | `Ctrl+C` (twice when idle) / `Ctrl+D` | Exit cleanly |
 | `/model [ref]` | Switch model (persisted as default), set up a missing API key inline, or open the searchable picker |
 | `/login [provider]` | Save a provider API key to `~/.config/ai-patterns/auth.json` (`0600`) |
@@ -120,7 +139,8 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Credentials:** `~/.config/ai-patterns/auth.json` (mode `0600`; env vars and `./.env` take precedence over saved keys).
 - **Preferences:** `~/.config/ai-patterns/settings.json` (persists `defaultModel` selected in `/model`; `-m` and `AI_PATTERNS_MODEL` remain one-off overrides).
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
-- **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean).
+- **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean; pass `--no-session` for ephemeral runs).
+- **Prompt history:** `~/.local/share/ai-patterns/history.json` (mode `0600`, Up-arrow TUI input history across runs).
 - **Environment:** Reads `./.env` from `--cwd` for provider credentials only (host env is snapshotted first so workspace `.env` cannot alter XDG paths or `bash` subprocesses).
 
 ## Build Your Own Harness
@@ -132,7 +152,8 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/bash.ts` & `src/bash-assess.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, `bashWith`/`bashIn`, `createBashTool()`, and `assessBashCall()` (tool-owned `cwd`-scoped read-only checks, sensitive-path/symlink `danger` escalation, and opaque `scope` keys).
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
-- `src/store.ts` — XDG config/session paths and per-cwd session listing.
+- `src/store.ts` — XDG config/session/history paths, per-cwd session listing, ephemeral temp-session lifecycle, and persistent TUI prompt history.
+- `src/io.ts` — Shared `(TextPart | FilePart)[]` prompt validation, `--parts`/`--messages` stdin parsers, `PrintResult` contract, and `--list-models`/`--list-sessions`/`--doctor` formatters.
 - `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — `AIP_*` metadata env vars (`meterEnvVars`, `postTurnEnvVars`), `defaultLine` status formatter, and `runPostTurnHook()` (`--post-turn`) over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.

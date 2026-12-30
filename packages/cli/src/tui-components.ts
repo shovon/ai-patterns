@@ -146,6 +146,14 @@ export class ToolCard implements Component {
     this.elapsedMs = 0;
   }
 
+  isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  setExpanded(expanded: boolean): void {
+    this.expanded = expanded;
+  }
+
   toggleExpanded(): boolean {
     this.expanded = !this.expanded;
     return this.expanded;
@@ -234,6 +242,14 @@ export class ThinkingBlock implements Component {
 
   append(delta: string): void {
     this.text += delta;
+  }
+
+  isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  setExpanded(expanded: boolean): void {
+    this.expanded = expanded;
   }
 
   toggleExpanded(): boolean {
@@ -344,8 +360,8 @@ export class StatusBar implements Component {
     const hint = !modelId
       ? "Run /model (or Ctrl+L) to pick a model and set up an API key · /login · /help"
       : busy
-        ? "Esc cancel · Enter queues next prompt · Ctrl+O toggle details"
-        : "Enter send · Shift+Enter newline · Ctrl+L /model · Shift+Tab effort · Ctrl+O details · /login /resume /new /auto-approve";
+        ? "Esc cancel · Enter queues next prompt · Ctrl+O tools · Ctrl+T thinking"
+        : "Enter send · Shift+Enter newline · Ctrl+L /model · Shift+Tab effort · Ctrl+O tools · Ctrl+T thinking · /help";
     return [line1, truncateToWidth(chalk.dim(hint), w)];
   }
 }

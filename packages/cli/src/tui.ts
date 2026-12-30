@@ -44,7 +44,9 @@ import {
 } from "./runner.ts";
 import { diskSession, isInjectedFooterPart } from "./session.ts";
 import {
+  appendPromptHistory,
   listSessions,
+  loadPromptHistory,
   newSessionFile,
   removeAuthEntry,
   saveSettings,
@@ -99,6 +101,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
 
 export type StartTuiOptions = {
   readonly tools?: readonly HarnessTool[];
+  readonly createSessionFile?: () => string;
   readonly system?: string;
   readonly appendSystem?: string;
   readonly postTurnCmd?: string;
@@ -139,6 +142,9 @@ export async function startTui(
   editor.setAutocompleteProvider(
     new CombinedAutocompleteProvider(SLASH_COMMANDS, cwd),
   );
+  for (const entry of loadPromptHistory(xdgPaths.historyFile)) {
+    editor.addToHistory(entry);
+  }
   inputSlot.addChild(editor);
 
   let activeModal: { cancel: () => void } | undefined;
@@ -238,7 +244,20 @@ export async function startTui(
   let currentMarkdown: Markdown | undefined;
   let currentText = "";
   let currentCard: ToolCard | undefined;
-  let lastExpandable: ToolCard | ThinkingBlock | undefined;
+  let toolsExpanded = false;
+  let thinkingExpanded = false;
+  const toolCards: ToolCard[] = [];
+  const thinkingBlocks: ThinkingBlock[] = [];
+  const registerToolCard = (card: ToolCard): ToolCard => {
+    card.setExpanded(toolsExpanded);
+    toolCards.push(card);
+    return card;
+  };
+  const registerThinkingBlock = (tb: ThinkingBlock): ThinkingBlock => {
+    tb.setExpanded(thinkingExpanded);
+    thinkingBlocks.push(tb);
+    return tb;
+  };
 
   let loader: Loader | undefined;
   let loaderStartedAt = 0;
@@ -352,6 +371,8 @@ export async function startTui(
   const renderSavedTranscript = (messages: readonly AnyMessage[]) => {
     historyContainer.clear();
     liveTurnContainer.clear();
+    toolCards.length = 0;
+    thinkingBlocks.length = 0;
     currentThinking = undefined;
     currentMarkdown = undefined;
     currentText = "";
@@ -411,10 +432,9 @@ export async function startTui(
           .map((p) => p.text)
           .join("");
         if (thought) {
-          const tb = new ThinkingBlock();
+          const tb = registerThinkingBlock(new ThinkingBlock());
           tb.append(thought);
           historyContainer.addChild(tb);
-          lastExpandable = tb;
         }
         const txt = msg.content
           .filter(isText)
@@ -446,8 +466,7 @@ export async function startTui(
             }
             card.finish(!result.error);
           }
-          historyContainer.addChild(card);
-          lastExpandable = card;
+          historyContainer.addChild(registerToolCard(card));
         }
       }
     }
@@ -551,9 +570,8 @@ export async function startTui(
       case "reasoning_delta":
         showLoader("Thinking…");
         if (!currentThinking) {
-          currentThinking = new ThinkingBlock();
+          currentThinking = registerThinkingBlock(new ThinkingBlock());
           liveTurnContainer.addChild(currentThinking);
-          lastExpandable = currentThinking;
         }
         currentThinking.append(ev.text);
         scheduleRender();
@@ -573,13 +591,14 @@ export async function startTui(
       case "tool_start": {
         const assessment = ev.assessment ?? runner.describeCall(ev.call);
         const fmt = resolvePresentation(ev.call, assessment);
-        currentCard = new ToolCard(
-          ev.call.id,
-          fmt.detail,
-          fmt.prefix,
-          assessment.concern,
+        currentCard = registerToolCard(
+          new ToolCard(
+            ev.call.id,
+            fmt.detail,
+            fmt.prefix,
+            assessment.concern,
+          ),
         );
-        lastExpandable = currentCard;
         liveTurnContainer.addChild(currentCard);
         showLoader(`Running: ${fmt.label.split("\n")[0]?.slice(0, 48) ?? ""}`);
         break;
@@ -595,13 +614,14 @@ export async function startTui(
           if (!currentCard) {
             const assessment = runner.describeCall(ev.call);
             const fmt = resolvePresentation(ev.call, assessment);
-            currentCard = new ToolCard(
-              ev.call.id,
-              fmt.detail,
-              fmt.prefix,
-              assessment.concern,
+            currentCard = registerToolCard(
+              new ToolCard(
+                ev.call.id,
+                fmt.detail,
+                fmt.prefix,
+                assessment.concern,
+              ),
             );
-            lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
           }
           currentCard.deny(ev.output);
@@ -611,14 +631,15 @@ export async function startTui(
           if (!currentCard) {
             const assessment = runner.describeCall(ev.call);
             const fmt = resolvePresentation(ev.call, assessment);
-            currentCard = new ToolCard(
-              ev.call.id,
-              fmt.detail,
-              fmt.prefix,
-              assessment.concern,
+            currentCard = registerToolCard(
+              new ToolCard(
+                ev.call.id,
+                fmt.detail,
+                fmt.prefix,
+                assessment.concern,
+              ),
             );
             if (ev.output) currentCard.append(ev.output);
-            lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
           }
           currentCard.finish(ev.ok, ev.elapsedMs);
@@ -1182,8 +1203,11 @@ export async function startTui(
       case "resume":
         openResumePicker();
         return true;
-      case "new":
-        void switchSession(newSessionFile(cwd, xdgPaths)).catch((err) =>
+      case "new": {
+        const nextFile = options.createSessionFile
+          ? options.createSessionFile()
+          : newSessionFile(cwd, xdgPaths);
+        void switchSession(nextFile).catch((err) =>
           appendNotice(
             chalk.red(
               `[session] ${err instanceof Error ? err.message : String(err)}`,
@@ -1191,6 +1215,7 @@ export async function startTui(
           ),
         );
         return true;
+      }
       case "auto-approve":
       case "yolo": {
         const next = !runner.snapshot().autoApprove;
@@ -1221,7 +1246,8 @@ export async function startTui(
             "  Esc                                Cancel active run or close dialog",
             "  Ctrl+L                             Open searchable /model picker",
             "  Shift+Tab                          Cycle model effort variant",
-            "  Ctrl+O                             Expand/collapse last tool or thinking block",
+            "  Ctrl+O                             Expand/collapse all tool outputs",
+            "  Ctrl+T                             Expand/collapse all thinking blocks",
             "  Ctrl+C (twice when idle)           Exit",
             chalk.dim(
               "Built on @ai-patterns/* · https://shovon.github.io/ai-patterns/",
@@ -1245,6 +1271,11 @@ export async function startTui(
     const trimmed = text.trim();
     if (!trimmed) return;
     editor.addToHistory(trimmed);
+    try {
+      appendPromptHistory(xdgPaths.historyFile, trimmed);
+    } catch {
+      // Non-fatal if history file is not writable.
+    }
     editor.setText("");
     if (handleSlashCommand(trimmed)) return;
     if (!activeEntry) {
@@ -1305,10 +1336,20 @@ export async function startTui(
     }
 
     if (matchesKey(data, "ctrl+o")) {
-      if (lastExpandable) {
-        lastExpandable.toggleExpanded();
-        scheduleRender(true);
+      toolsExpanded = !toolsExpanded;
+      for (const card of toolCards) {
+        card.setExpanded(toolsExpanded);
       }
+      scheduleRender(true);
+      return { consume: true };
+    }
+
+    if (matchesKey(data, "ctrl+t")) {
+      thinkingExpanded = !thinkingExpanded;
+      for (const tb of thinkingBlocks) {
+        tb.setExpanded(thinkingExpanded);
+      }
+      scheduleRender(true);
       return { consume: true };
     }
 

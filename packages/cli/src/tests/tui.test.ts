@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
+  isText,
   parseMessages,
   pendingToolCalls,
   textPart,
@@ -21,10 +22,12 @@ import { createBashTool } from "../bash.ts";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import { diskSession, INJECTED_FOOTER_DETAILS } from "../session.ts";
 import {
+  createEphemeralSessionFile,
   loadAuthStore,
   loadSettings,
   newSessionFile,
   resolveXdgPaths,
+  sessionsDirForCwd,
 } from "../store.ts";
 import { extractToolResultOutput, startTui } from "../tui.ts";
 import {
@@ -207,9 +210,17 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       print: true,
       model: "openai/gpt-6-astra:low",
       continueLast: true,
+      noSession: false,
       quiet: false,
       autoApprove: true,
       modelsFile: "/tmp/m.json",
+      listModels: false,
+      listSessions: false,
+      doctor: false,
+      parts: false,
+      messages: false,
+      emitMessages: false,
+      emitResult: false,
       version: false,
       help: false,
       prompt: "check status",
@@ -223,8 +234,16 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
     print: false,
     model: "openai",
     continueLast: false,
+    noSession: false,
     quiet: false,
     autoApprove: true,
+    listModels: false,
+    listSessions: false,
+    doctor: false,
+    parts: false,
+    messages: false,
+    emitMessages: false,
+    emitResult: false,
     version: false,
     help: false,
     prompt: "",
@@ -254,11 +273,19 @@ test("parseCliArgs handles --mode, -p, -m, -C/--cwd, -c, --resume, --max-turns, 
       appendSystem: "@freehand.md",
       postTurn: "cat >> turns.jsonl",
       continueLast: false,
+      noSession: false,
       cwd: "/tmp/repo",
       maxTurns: 12,
       maxDollars: 2.5,
       quiet: true,
       autoApprove: false,
+      listModels: false,
+      listSessions: false,
+      doctor: false,
+      parts: false,
+      messages: false,
+      emitMessages: false,
+      emitResult: false,
       version: false,
       help: false,
       prompt: "--not-a-flag hello",
@@ -1911,6 +1938,236 @@ test("issue #367: extractToolResultOutput strips only tagged injected footers an
     assert.equal(envCode, 0);
     assert.ok(seenBashEnv.includes("from-caller-env"));
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #355 Tier 2: startTui persists Up-arrow prompt history across runs and supports Pi-style Ctrl+O (tools) and Ctrl+T (thinking) toggles", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-tui-tier2-"));
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const seenPrompts: string[] = [];
+    let turn = 0;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* ({ messages }) {
+        turn++;
+        const lastUser = [...messages].reverse().find((m) => m.from === "user");
+        const promptText = lastUser
+          ? lastUser.content
+              .filter(isText)
+              .map((p) => p.text)
+              .join("")
+          : "";
+        if (turn === 1 || turn === 3) {
+          seenPrompts.push(promptText);
+        }
+        if (turn === 1) {
+          yield {
+            type: "reasoning",
+            text: "ALPHA_REASONING_LINE_1\nALPHA_REASONING_LINE_2\nALPHA_REASONING_LINE_3\nALPHA_REASONING_TAIL",
+          };
+          yield {
+            type: "tool_call",
+            id: "c_1",
+            name: "bash",
+            input: { command: "for i in $(seq 1 15); do echo CARD1_ROW_$i; done" },
+          } satisfies ToolCall;
+          yield {
+            type: "tool_call",
+            id: "c_2",
+            name: "bash",
+            input: { command: "for i in $(seq 1 15); do echo CARD2_ROW_$i; done" },
+          } satisfies ToolCall;
+          yield { type: "end", reason: "stop", usage: { input: 20, output: 10 } };
+          return;
+        }
+        if (turn === 2) {
+          yield {
+            type: "reasoning",
+            text: "BETA_REASONING_LINE_1\nBETA_REASONING_LINE_2\nBETA_REASONING_LINE_3\nBETA_REASONING_TAIL",
+          };
+          yield textPart("first run complete");
+          yield { type: "end", reason: "stop", usage: { input: 20, output: 10 } };
+          return;
+        }
+        yield textPart(`echoed: ${promptText}`);
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+
+    // Run 1: submit prompt, wait for completion, verify Ctrl+O expands ALL tool cards (not just last)
+    // without expanding thinking blocks, and Ctrl+T expands ALL thinking blocks independently.
+    const fake1 = createFakeTerminal();
+    const session1 = newSessionFile(dir, xdgPaths);
+    const tui1 = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      session1,
+      "test/m1",
+      true,
+      undefined,
+      [],
+      fake1.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    fake1.sendInput("remembered prompt");
+    fake1.sendInput("\r");
+
+    const waitForOutput = async (
+      getOut: () => string,
+      needle: string | RegExp,
+      timeoutMs = 3000,
+    ) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const clean = stripTerminalSequences(getOut());
+        if (
+          typeof needle === "string"
+            ? clean.includes(needle)
+            : needle.test(clean)
+        ) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Timed out waiting for ${String(needle)}`);
+    };
+
+    await waitForOutput(fake1.getOutput, "first run complete");
+    const beforeExpand = stripTerminalSequences(fake1.getOutput());
+    assert.ok(!/\bCARD1_ROW_1\b/.test(beforeExpand), "first card starts collapsed");
+    assert.ok(!beforeExpand.includes("ALPHA_REASONING_TAIL"), "first thinking starts collapsed");
+
+    // Ctrl+O expands BOTH earlier and later tool cards, leaving thinking collapsed
+    fake1.sendInput("\x0f");
+    await waitForOutput(fake1.getOutput, /\bCARD1_ROW_1\b/);
+    const afterCtrlO = stripTerminalSequences(fake1.getOutput());
+    assert.match(afterCtrlO, /\bCARD1_ROW_1\b/, "earlier tool card expanded by Ctrl+O");
+    assert.match(afterCtrlO, /\bCARD2_ROW_1\b/, "second tool card expanded by Ctrl+O");
+    assert.ok(!afterCtrlO.includes("ALPHA_REASONING_TAIL"), "Ctrl+O does not expand thinking blocks");
+
+    // Ctrl+T expands BOTH thinking blocks
+    fake1.sendInput("\x14");
+    await waitForOutput(fake1.getOutput, "ALPHA_REASONING_TAIL");
+    const afterCtrlT = stripTerminalSequences(fake1.getOutput());
+    assert.ok(afterCtrlT.includes("ALPHA_REASONING_TAIL"), "earlier thinking block expanded by Ctrl+T");
+    assert.ok(afterCtrlT.includes("BETA_REASONING_TAIL"), "later thinking block expanded by Ctrl+T");
+
+    fake1.sendInput("\x04");
+    await tui1;
+
+    // Run 2: brand-new TUI instance recalls "remembered prompt" via Up-arrow + Enter
+    const fake2 = createFakeTerminal();
+    const session2 = newSessionFile(dir, xdgPaths);
+    const tui2 = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      session2,
+      "test/m1",
+      true,
+      undefined,
+      [],
+      fake2.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    fake2.sendInput("\x1b[A"); // Up arrow
+    fake2.sendInput("\r"); // Enter
+
+    await waitForOutput(fake2.getOutput, "echoed: remembered prompt");
+    assert.deepEqual(seenPrompts, ["remembered prompt", "remembered prompt"]);
+
+    fake2.sendInput("\x04");
+    await tui2;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #372 review fixes: /new in TUI stays ephemeral under createSessionFile (--no-session)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-tui-ephemeral-"));
+  const eph = createEphemeralSessionFile();
+  try {
+    const xdgPaths = resolveXdgPaths(
+      {
+        XDG_CONFIG_HOME: join(dir, "config"),
+        XDG_DATA_HOME: join(dir, "data"),
+      },
+      dir,
+    );
+    const dummyFactory: ProtocolFactory = () => ({
+      cleaned: (m) => m,
+      provider: async function* () {
+        yield textPart("ephemeral reply");
+        yield { type: "end", reason: "stop", usage: { input: 5, output: 2 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: dummyFactory },
+      {},
+    );
+    const fake = createFakeTerminal();
+    const tui = startTui(
+      dir,
+      catalog,
+      xdgPaths,
+      eph.file,
+      "test/m1",
+      true,
+      undefined,
+      [],
+      fake.terminal,
+      {
+        tools: [createBashTool({ cwd: dir })],
+        createSessionFile: eph.nextFile,
+      },
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    fake.sendInput("/new");
+    fake.sendInput("\r");
+    await new Promise((r) => setTimeout(r, 40));
+    fake.sendInput("hello ephemeral");
+    fake.sendInput("\r");
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (stripTerminalSequences(fake.getOutput()).includes("ephemeral reply")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(stripTerminalSequences(fake.getOutput()).includes("ephemeral reply"));
+
+    fake.sendInput("\x04");
+    await tui;
+
+    // XDG sessions dir was never created; session-2.json lived in ephemeral dir
+    assert.equal(existsSync(sessionsDirForCwd(dir, xdgPaths)), false);
+  } finally {
+    eph.cleanup();
     rmSync(dir, { recursive: true, force: true });
   }
 });

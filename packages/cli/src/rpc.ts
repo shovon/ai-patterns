@@ -23,6 +23,7 @@ import {
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
+import { parsePromptInput } from "./io.ts";
 import {
   createRunner,
   type Runner,
@@ -110,6 +111,7 @@ export type RpcModelData = {
 export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
+  readonly createSessionFile?: () => string;
   readonly tools?: readonly HarnessTool[];
   readonly initialModel?: string;
   readonly system?: string;
@@ -148,21 +150,6 @@ const serializeNotice = (notice: HarnessNotice): RpcNotice | undefined => {
     case "transcript_reverted":
       return { type: "transcript_reverted", error: errorMessage(notice.error) };
   }
-};
-
-const isPromptPart = (v: unknown): v is TextPart | FilePart =>
-  isPlainObject(v) &&
-  ((v.type === "text" && typeof v.text === "string") ||
-    (v.type === "file" &&
-      typeof v.mediaType === "string" &&
-      (typeof v.data === "string" || typeof v.url === "string")));
-
-const parsePromptInput = (v: unknown): string | readonly (TextPart | FilePart)[] | undefined => {
-  if (typeof v === "string") return v.trim().length > 0 ? v : undefined;
-  if (Array.isArray(v) && v.length > 0 && v.every(isPromptPart)) {
-    return v.some((p) => p.type === "file" || p.text.trim().length > 0) ? v : undefined;
-  }
-  return undefined;
 };
 
 const parseApprovalReply = (v: unknown): ApprovalReply | undefined => {
@@ -532,7 +519,9 @@ export function createRpcServer(
 
       case "new_session": {
         if (activeRun) return fail("cannot switch session while a run is active");
-        sessionFile = newSessionFile(cwd, xdgPaths);
+        sessionFile = options.createSessionFile
+          ? options.createSessionFile()
+          : newSessionFile(cwd, xdgPaths);
         sessionId = basename(sessionFile, ".json");
         runner = makeRunner(sessionFile);
         return sendOk("new_session", id, { sessionId, sessionFile });

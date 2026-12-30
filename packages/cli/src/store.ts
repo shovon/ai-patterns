@@ -6,13 +6,15 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isText, parseMessages, type AnyMessage } from "@ai-patterns/conversation";
 import type { AuthEntry, AuthStore } from "@ai-patterns/catalog";
@@ -24,6 +26,7 @@ export type XdgPaths = {
   readonly authFile: string;
   readonly settingsFile: string;
   readonly sessionsRoot: string;
+  readonly historyFile: string;
 };
 
 export function resolveXdgPaths(
@@ -41,6 +44,7 @@ export function resolveXdgPaths(
     authFile: join(configDir, "auth.json"),
     settingsFile: join(configDir, "settings.json"),
     sessionsRoot: join(dataDir, "sessions"),
+    historyFile: join(dataDir, "history.json"),
   };
 }
 
@@ -263,4 +267,85 @@ export function latestSession(
   paths: XdgPaths,
 ): SessionSummary | undefined {
   return listSessions(cwd, paths)[0];
+}
+
+// ── Ephemeral session file (for `--no-session` and `--messages`) ────────────
+
+export type EphemeralSession = {
+  readonly file: string;
+  readonly nextFile: () => string;
+  readonly cleanup: () => void;
+};
+
+export function createEphemeralSessionFile(
+  prefix = "aip-session-",
+): EphemeralSession {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  chmodSync(dir, 0o700);
+  let seq = 0;
+  const nextFile = (): string => join(dir, `session-${++seq}.json`);
+  const file = nextFile();
+  let cleaned = false;
+  return {
+    file,
+    nextFile,
+    cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    },
+  };
+}
+
+// ── Persistent TUI prompt history (`history.json`, dir 0700 / file 0600) ────
+
+export const MAX_PROMPT_HISTORY = 500;
+
+/** Loads saved TUI prompt history in chronological order (oldest → newest). */
+export function loadPromptHistory(
+  historyFile: string,
+  limit = MAX_PROMPT_HISTORY,
+): string[] {
+  if (!existsSync(historyFile)) return [];
+  try {
+    const raw: unknown = JSON.parse(readFileSync(historyFile, "utf8"));
+    if (!Array.isArray(raw)) return [];
+    const entries: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed.length > 0) entries.push(trimmed);
+    }
+    return limit > 0 ? entries.slice(-limit) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Appends a prompt entry (moving duplicates to the end) and persists atomically. */
+export function appendPromptHistory(
+  historyFile: string,
+  entry: string,
+  limit = MAX_PROMPT_HISTORY,
+): string[] {
+  const trimmed = entry.trim();
+  const existing = loadPromptHistory(historyFile, limit);
+  if (!trimmed) return existing;
+  const deduped = existing.filter((item) => item !== trimmed);
+  deduped.push(trimmed);
+  const next = limit > 0 ? deduped.slice(-limit) : [];
+  const dir = dirname(historyFile);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${historyFile}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, historyFile);
+  return next;
 }
