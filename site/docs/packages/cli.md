@@ -454,11 +454,11 @@ Because `--post-turn` hooks and model edits can compact or rewrite earlier messa
      | aip --messages -m openai "Step 2"
    ```
 
-3. **Full `AnyMessage[]` snapshot after every intermediate turn + final handoff** — attach `--post-turn` to Stage 1 while piping `--emit-messages` to Stage 2 (redirect the observer's `stdout` to `stderr` or `/dev/null`, since non-empty `--post-turn` `stdout` is injected into the trailing `ToolResult` on continuing turns and >16 KiB triggers `post_turn_error`):
+3. **Full `AnyMessage[]` snapshot after every intermediate turn + final handoff** — attach `--post-turn` to Stage 1 while piping `--emit-messages` to Stage 2. Because `--post-turn` injects non-empty `stdout` into the trailing `ToolResult` on continuing turns (>16 KiB triggers `post_turn_error`) and captures/discards `stderr` on exit `0`, write observer snapshots out-of-band (e.g., to a file, FIFO, socket, or `/dev/tty`) and silence `stdout` with `>/dev/null`:
 
    ```sh
    aip -q --no-session \
-     --post-turn 'my-turn-observer < "$AIP_SESSION_FILE" >&2' \
+     --post-turn 'my-turn-observer < "$AIP_SESSION_FILE" >/dev/null' \
      --emit-messages -m anthropic "Step 1" \
      | aip --messages -m openai "Step 2"
    ```
