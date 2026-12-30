@@ -36,11 +36,9 @@ import {
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
-import type { ShellExecutor } from "./bash.ts";
 import type { MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
-  formatToolCall,
   type Runner,
   type RunnerEvent,
 } from "./runner.ts";
@@ -54,10 +52,15 @@ import {
   type XdgPaths,
 } from "./store.ts";
 import {
-  BashCard,
+  resolvePresentation,
+  type HarnessTool,
+  type ToolAssessment,
+} from "./tools.ts";
+import {
   SearchablePicker,
   StatusBar,
   ThinkingBlock,
+  ToolCard,
   createApiKeyWidget,
   createApprovalWidget,
   createPickerWidget,
@@ -95,13 +98,13 @@ const SLASH_COMMANDS: SlashCommand[] = [
 ];
 
 export type StartTuiOptions = {
+  readonly tools?: readonly HarnessTool[];
   readonly system?: string;
   readonly appendSystem?: string;
   readonly meterFooter?: MeterFooterConfig;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly env?: NodeJS.ProcessEnv;
-  readonly exec?: ShellExecutor;
 };
 
 const METER_FOOTER_PART = /^\n?\[harness\] turn \d+(?:\/\d+)? \| /;
@@ -203,6 +206,7 @@ export async function startTui(
     createRunner({
       cwd,
       session: diskSession(file),
+      ...(options.tools !== undefined && { tools: options.tools }),
       ...(activeEntry !== undefined && { model: activeEntry }),
       ...(options.system !== undefined && { system: options.system }),
       ...(options.appendSystem !== undefined && {
@@ -217,7 +221,6 @@ export async function startTui(
         maxDollars: options.maxDollars,
       }),
       ...(options.env !== undefined && { env: options.env }),
-      ...(options.exec !== undefined && { exec: options.exec }),
     });
 
   let runner: Runner = openRunner(activeFile, initialAutoApprove);
@@ -234,8 +237,8 @@ export async function startTui(
   let currentThinking: ThinkingBlock | undefined;
   let currentMarkdown: Markdown | undefined;
   let currentText = "";
-  let currentCard: BashCard | undefined;
-  let lastExpandable: BashCard | ThinkingBlock | undefined;
+  let currentCard: ToolCard | undefined;
+  let lastExpandable: ToolCard | ThinkingBlock | undefined;
 
   let loader: Loader | undefined;
   let loaderStartedAt = 0;
@@ -423,8 +426,14 @@ export async function startTui(
         for (const c of msg.content.filter(isToolCall)) {
           const result = toolResultsById.get(c.id);
           if (!result) continue;
-          const fmt = formatToolCall(c);
-          const card = new BashCard(c.id, fmt.detail, fmt.prefix);
+          const assessment = runner.describeCall(c);
+          const fmt = resolvePresentation(c, assessment);
+          const card = new ToolCard(
+            c.id,
+            fmt.detail,
+            fmt.prefix,
+            assessment.concern,
+          );
           const output = extractToolResultOutput(result);
           if (
             result.error &&
@@ -448,7 +457,7 @@ export async function startTui(
   renderSavedTranscript(await runner.messages());
 
   // ── Single-stream RunnerEvent consumer & stop-and-resume approval modal ──
-  const openApprovalModal = (call: ToolCall) => {
+  const openApprovalModal = (call: ToolCall, assessment?: ToolAssessment) => {
     hideLoader();
     pendingApproval = call;
     refreshStatus();
@@ -463,7 +472,9 @@ export async function startTui(
       startStream((signal) => runner.resume(call.id, reply, signal));
     };
 
-    const fmt = formatToolCall(call);
+    const resolvedAssessment = assessment ?? runner.describeCall(call);
+    const fmt = resolvePresentation(call, resolvedAssessment);
+    const isDanger = resolvedAssessment.concern?.level === "danger";
     const { root, initialFocus } = createApprovalWidget(
       fmt.label,
       decide,
@@ -471,7 +482,12 @@ export async function startTui(
         tui.setFocus(target);
         scheduleRender(true);
       },
-      call.name === "bash" ? "Allow bash command?" : `Allow ${call.name}?`,
+      {
+        heading: isDanger
+          ? `High-risk ${call.name} call — allow?`
+          : `Allow ${call.name}?`,
+        assessment: resolvedAssessment,
+      },
     );
     activeModal = { cancel: () => decide({ kind: "deny" }) };
     inputSlot.clear();
@@ -552,8 +568,14 @@ export async function startTui(
         scheduleRender();
         break;
       case "tool_start": {
-        const fmt = formatToolCall(ev.call);
-        currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
+        const assessment = ev.assessment ?? runner.describeCall(ev.call);
+        const fmt = resolvePresentation(ev.call, assessment);
+        currentCard = new ToolCard(
+          ev.call.id,
+          fmt.detail,
+          fmt.prefix,
+          assessment.concern,
+        );
         lastExpandable = currentCard;
         liveTurnContainer.addChild(currentCard);
         showLoader(`Running: ${fmt.label.split("\n")[0]?.slice(0, 48) ?? ""}`);
@@ -568,8 +590,14 @@ export async function startTui(
       case "tool_done":
         if (ev.denied) {
           if (!currentCard) {
-            const fmt = formatToolCall(ev.call);
-            currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
+            const assessment = runner.describeCall(ev.call);
+            const fmt = resolvePresentation(ev.call, assessment);
+            currentCard = new ToolCard(
+              ev.call.id,
+              fmt.detail,
+              fmt.prefix,
+              assessment.concern,
+            );
             lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
           }
@@ -578,8 +606,14 @@ export async function startTui(
           scheduleRender(true);
         } else {
           if (!currentCard) {
-            const fmt = formatToolCall(ev.call);
-            currentCard = new BashCard(ev.call.id, fmt.detail, fmt.prefix);
+            const assessment = runner.describeCall(ev.call);
+            const fmt = resolvePresentation(ev.call, assessment);
+            currentCard = new ToolCard(
+              ev.call.id,
+              fmt.detail,
+              fmt.prefix,
+              assessment.concern,
+            );
             if (ev.output) currentCard.append(ev.output);
             lastExpandable = currentCard;
             liveTurnContainer.addChild(currentCard);
@@ -614,12 +648,14 @@ export async function startTui(
 
     const p = (async () => {
       let pausedCall: ToolCall | undefined;
+      let pausedAssessment: ToolAssessment | undefined;
       try {
         for await (const ev of open(ac.signal)) {
           if (shuttingDown) break;
           applyEvent(ev);
           if (ev.type === "approval_needed") {
             pausedCall = ev.call;
+            pausedAssessment = ev.assessment;
           }
         }
         activeAc = undefined;
@@ -627,7 +663,7 @@ export async function startTui(
         flushLiveTurnToHistory();
 
         if (pausedCall && !shuttingDown) {
-          openApprovalModal(pausedCall);
+          openApprovalModal(pausedCall, pausedAssessment);
           return;
         }
         activePromptText = undefined;

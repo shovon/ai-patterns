@@ -29,6 +29,7 @@ import {
   type ProtocolFactory,
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
+import { createBashTool } from "../bash.ts";
 import {
   createRpcServer,
   isValidSessionId,
@@ -163,7 +164,11 @@ function createTestHarness(
   const server = createRpcServer(
     catalog,
     xdgPaths,
-    { log: () => {}, ...options },
+    {
+      log: () => {},
+      tools: options.tools ?? [createBashTool({ cwd: options.cwd })],
+      ...options,
+    },
     stdin,
     stdout,
   );
@@ -483,6 +488,13 @@ test("RPC stop-and-resume approval flow: safe auto-allow, pause on mutation, den
       const r1 = await h.waitForRunEnd(m1);
       assert.equal(r1.end.status, "approval_needed");
       assert.equal(r1.end.call.id, "c_deny");
+      assert.equal(r1.end.assessment?.concern?.level, "confirm");
+      assert.ok(r1.end.assessment?.concern?.reason);
+      assert.equal(r1.end.assessment?.presentation?.label, "$ touch denied.txt");
+      assert.equal(r1.end.assessment?.scope?.key, "bash:touch denied.txt");
+      const approvalEv = r1.events.find((e) => e.type === "approval_needed");
+      assert.ok(approvalEv && approvalEv.type === "approval_needed");
+      assert.equal(approvalEv.assessment?.concern?.level, "confirm");
       // Safe read-only tool ran and streamed output before pausing.
       assert.ok(r1.events.some((e) => e.type === "tool_start" && e.call.id === "c_ro"));
       assert.ok(r1.events.some((e) => e.type === "tool_output" && e.callId === "c_ro"));

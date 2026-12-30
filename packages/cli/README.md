@@ -108,17 +108,18 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 
 Each file under `src/` isolates one small, readable seam over `@ai-patterns/conversation`, `@ai-patterns/agent-loop`, `@ai-patterns/resilience`, and `@ai-patterns/catalog`—treat this package as a reference shell you can study or replace with your own harness:
 
-- `src/runner.ts` — Internal `Runner` seam (`run`, `resume`, `cancelPending`, `setAutoApprove`, `RunnerEvent` with flat `tool_output`, `formatToolCall`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `catalog`/`store`/UI imports; not a public extension SDK).
-- `src/bash.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, and `bashWith`/`bashIn` tools with optional `onOutput` chunk callback.
+- `src/tools.ts` — Internal `HarnessTool` / `ToolAssessment` seam (`presentation`, `concern` levels `none` / `confirm` / `danger` + `reason`, opaque session `scope`, `HarnessToolRuntime` streaming/meter hooks, and generic `defaultPresentation`).
+- `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
+- `src/bash.ts` & `src/bash-assess.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, `bashWith`/`bashIn`, `createBashTool()`, and `assessBashCall()` (tool-owned `cwd`-scoped read-only checks, sensitive-path/symlink `danger` escalation, and opaque `scope` keys).
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session paths and per-cwd session listing.
-- `src/approval.ts` — Pure `createBashPolicy` command policy (`allow` / `ask` / `deny`) with strict `cwd`-scoped read-only allowlists and `strictSequential` unknown-tool guard.
+- `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — `AIP_*` metadata env vars, `--meter`, `--meter-format`, and `--meter-cmd` formatters over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
-- `src/prompt.ts` — Neutral default system prompt and `--system`/`--append-system` composition.
+- `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
 - `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
-- `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components and interactive frontend consuming `RunnerEvent`s with a local prompt queue and stop-and-resume approval modals.
-- `src/cli.ts` & `src/bin.ts` — Argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.
+- `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components (`ToolCard`, `ThinkingBlock`, `StatusBar`, concern-aware approval modals) and interactive frontend consuming `RunnerEvent`s with a local prompt queue.
+- `src/cli.ts` & `src/bin.ts` — Single composition root wiring `createBashTool()`, argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.
 
 ## For Coding Agents
 

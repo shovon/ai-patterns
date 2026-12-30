@@ -10,11 +10,10 @@ import { parseArgs } from "node:util";
 import type { ToolCall } from "@ai-patterns/conversation";
 import { buildCatalog, type ResolvedCatalog } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
-import { cleanEnv, type ShellExecutor } from "./bash.ts";
+import { cleanEnv, createBashTool } from "./bash.ts";
 import { defaultLine, type MeterFooterConfig } from "./meter.ts";
 import {
   createRunner,
-  formatToolCall,
   type RunnerEvent,
 } from "./runner.ts";
 import { diskSession } from "./session.ts";
@@ -25,6 +24,7 @@ import {
   newSessionFile,
   resolveXdgPaths,
 } from "./store.ts";
+import { resolvePresentation, type HarnessTool } from "./tools.ts";
 
 export type {
   RpcCommand,
@@ -290,6 +290,7 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
 };
 
 export type RunPrintOptions = {
+  readonly tools?: readonly HarnessTool[];
   readonly system?: string;
   readonly appendSystem?: string;
   readonly meterFooter?: MeterFooterConfig;
@@ -297,7 +298,6 @@ export type RunPrintOptions = {
   readonly maxDollars?: number;
   readonly quiet?: boolean;
   readonly env?: NodeJS.ProcessEnv;
-  readonly exec?: ShellExecutor;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
@@ -328,9 +328,17 @@ export async function runPrint(
     return 1;
   }
   const session = diskSession(sessionFile);
+  const tools =
+    options.tools ?? [
+      createBashTool({
+        cwd,
+        ...(options.env !== undefined && { env: options.env }),
+      }),
+    ];
   const runner = createRunner({
     cwd,
     session,
+    tools,
     model: entry,
     ...(options.system !== undefined && { system: options.system }),
     ...(options.appendSystem !== undefined && {
@@ -343,7 +351,6 @@ export async function runPrint(
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
     ...(options.env !== undefined && { env: options.env }),
-    ...(options.exec !== undefined && { exec: options.exec }),
   });
 
   const ac = new AbortController();
@@ -423,21 +430,34 @@ export async function runPrint(
             wroteText = true;
             stdout.write(ev.text);
             break;
-          case "tool_start":
-            log(`\n${formatToolCall(ev.call).label}\n`);
+          case "tool_start": {
+            const label = resolvePresentation(
+              ev.call,
+              ev.assessment ?? runner.describeCall(ev.call),
+            ).label;
+            log(`\n${label}\n`);
             break;
+          }
           case "tool_output":
             log(ev.text);
             break;
           case "tool_done":
             if (ev.denied) {
+              const label = resolvePresentation(
+                ev.call,
+                runner.describeCall(ev.call),
+              ).label;
               stderr.write(
-                `\n${formatToolCall(ev.call).label}\n[${ev.call.name} denied] ${ev.output}\n`,
+                `\n${label}\n[${ev.call.name} denied] ${ev.output}\n`,
               );
             } else if (!ev.ok) {
               if (quiet) {
+                const label = resolvePresentation(
+                  ev.call,
+                  runner.describeCall(ev.call),
+                ).label;
                 stderr.write(
-                  `${formatToolCall(ev.call).label}\n${ev.output ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                  `${label}\n${ev.output ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
                 );
               } else {
                 stderr.write(
@@ -637,6 +657,10 @@ export async function main(
       ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
       : newSessionFile(cwd, xdgPaths);
 
+  const defaultTools: readonly HarnessTool[] = [
+    createBashTool({ cwd, env: shellEnv }),
+  ];
+
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
   if (args.mode === "rpc") {
     for (const w of configWarnings) {
@@ -646,6 +670,7 @@ export async function main(
     const exitSignal = await startRpc(catalog, xdgPaths, {
       cwd,
       sessionFile,
+      tools: defaultTools,
       ...(initialModel !== undefined && { initialModel }),
       ...(resolvedSystem !== undefined && { system: resolvedSystem }),
       ...(resolvedAppendSystem !== undefined && {
@@ -678,6 +703,7 @@ export async function main(
       notices,
       undefined,
       {
+        tools: defaultTools,
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
@@ -712,6 +738,7 @@ export async function main(
       initialModel,
       args.autoApprove,
       {
+        tools: defaultTools,
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,

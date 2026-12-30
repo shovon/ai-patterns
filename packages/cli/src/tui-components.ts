@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { MeterStats } from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
+import type { ToolAssessment, ToolConcern } from "./tools.ts";
 
 // ── Themes ──────────────────────────────────────────────────────────────────
 
@@ -74,16 +75,17 @@ export function sanitizeBashText(raw: string): string {
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
 }
 
-// ── BashCard: live streaming tail + collapsed/expanded summary ──────────────
+// ── ToolCard: live streaming tail + collapsed/expanded summary ──────────────
 
 const MAX_STORED_LINES = 500;
 const RUNNING_TAIL_LINES = 10;
 const COLLAPSED_TAIL_LINES = 4;
 
-export class BashCard implements Component {
+export class ToolCard implements Component {
   readonly callId: string;
-  readonly command: string;
+  readonly detail: string;
   readonly prefix: string;
+  readonly concern?: ToolConcern;
   private lines: string[] = [];
   private partial = "";
   private totalLines = 0;
@@ -92,10 +94,16 @@ export class BashCard implements Component {
   private startedAt = Date.now();
   private expanded = false;
 
-  constructor(callId: string, command: string, prefix = "$") {
+  constructor(
+    callId: string,
+    detail: string,
+    prefix = "$",
+    concern?: ToolConcern,
+  ) {
     this.callId = callId;
-    this.command = command;
+    this.detail = detail;
     this.prefix = prefix;
+    this.concern = concern;
   }
 
   append(chunk: string): void {
@@ -150,8 +158,8 @@ export class BashCard implements Component {
   render(width: number): readonly string[] {
     const w = Math.max(20, width);
     const out: string[] = [];
-    const firstCmd = this.command.split("\n")[0] ?? "";
-    const multiLineNote = this.command.includes("\n") ? " …" : "";
+    const firstCmd = this.detail.split("\n")[0] ?? "";
+    const multiLineNote = this.detail.includes("\n") ? " …" : "";
     const badge =
       this.status === "running"
         ? chalk.yellow("●")
@@ -160,6 +168,8 @@ export class BashCard implements Component {
           : this.status === "denied"
             ? chalk.yellow("⊘")
             : chalk.red("✗");
+    const dangerBadge =
+      this.concern?.level === "danger" ? ` ${chalk.red.bold("⚠")}` : "";
     const suffix =
       this.status === "denied"
         ? ` ${chalk.yellow("(denied)")}`
@@ -170,7 +180,10 @@ export class BashCard implements Component {
             : "";
     const detail = firstCmd ? ` ${chalk.white(firstCmd + multiLineNote)}` : "";
     out.push(
-      truncateToWidth(`${badge} ${chalk.bold(this.prefix)}${detail}${suffix}`, w),
+      truncateToWidth(
+        `${badge}${dangerBadge} ${chalk.bold(this.prefix)}${detail}${suffix}`,
+        w,
+      ),
     );
 
     const allVisible = this.partial ? [...this.lines, this.partial] : this.lines;
@@ -339,24 +352,52 @@ export class StatusBar implements Component {
 
 // ── Inline Approval & Picker Widgets ────────────────────────────────────────
 
+export type ApprovalWidgetOptions = {
+  readonly heading?: string;
+  readonly assessment?: ToolAssessment;
+};
+
 export function createApprovalWidget(
   label: string,
   onDecide: (reply: ApprovalReply) => void,
   onFocusChange: (target: Component) => void,
-  heading = "Allow tool call?",
+  headingOrOptions: string | ApprovalWidgetOptions = "Allow tool call?",
 ): { root: Container; initialFocus: Component } {
+  const opts: ApprovalWidgetOptions =
+    typeof headingOrOptions === "string"
+      ? { heading: headingOrOptions }
+      : headingOrOptions;
+  const assessment = opts.assessment;
+  const isDanger = assessment?.concern?.level === "danger";
+  const heading = opts.heading ?? "Allow tool call?";
+  const styledHeading = isDanger
+    ? chalk.red.bold(`⚠ ${heading}`)
+    : chalk.yellow.bold(heading);
+
   const root = new Container();
   const display = label.length > 240 ? `${label.slice(0, 239)}…` : label;
-  root.addChild(
-    new Text(`${chalk.yellow.bold(heading)}\n  ${chalk.white(display)}`, 1, 0),
-  );
+  const lines = [`${styledHeading}`, `  ${chalk.white(display)}`];
+  if (assessment?.concern?.reason) {
+    lines.push(
+      isDanger
+        ? chalk.red(`  Reason: ${assessment.concern.reason}`)
+        : chalk.dim(`  Reason: ${assessment.concern.reason}`),
+    );
+  }
+  if (assessment?.presentation?.preview) {
+    const previewLines = assessment.presentation.preview.split("\n").slice(0, 6);
+    for (const pl of previewLines) {
+      lines.push(chalk.dim(`  │ ${pl}`));
+    }
+  }
+  root.addChild(new Text(lines.join("\n"), 1, 0));
 
   const items: SelectItem[] = [
     { value: "allow", label: "Allow once", description: "Run this tool call" },
     {
       value: "allow_session",
       label: "Always allow (this session)",
-      description: "Remember for this session",
+      description: assessment?.scope?.label ?? "Remember for this session",
     },
     { value: "deny", label: "Deny", description: "Tell model it was declined (Esc)" },
     {

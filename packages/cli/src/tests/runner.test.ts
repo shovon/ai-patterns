@@ -18,6 +18,7 @@ import {
   type Provider,
   type ToolCall,
 } from "@ai-patterns/conversation";
+import { tool } from "@ai-patterns/agent-loop";
 import {
   buildCatalog,
   createMeter,
@@ -25,6 +26,8 @@ import {
   type Price,
   type ProtocolFactory,
 } from "@ai-patterns/catalog";
+import { createBashTool } from "../bash.ts";
+import { assessBashCall } from "../bash-assess.ts";
 import {
   resilient,
   TurnLimitError,
@@ -32,12 +35,12 @@ import {
 } from "../decorators.ts";
 import {
   createRunner,
-  formatToolCall,
   turnsSinceLastUser,
   type RunnerEvent,
   type RunnerModel,
 } from "../runner.ts";
 import { diskSession } from "../session.ts";
+import { defaultPresentation, type HarnessTool } from "../tools.ts";
 
 const stopEnd = (input = 100, output = 25): End => ({
   type: "end",
@@ -51,6 +54,10 @@ const bashCall = (id: string, command: string): ToolCall => ({
   name: "bash",
   input: { command },
 });
+
+const bashTools = (cwd: string): readonly HarnessTool[] => [
+  createBashTool({ cwd }),
+];
 
 const makeModel = (
   provider: Provider<AnyMessage, Part>,
@@ -90,14 +97,14 @@ const waitForPidGone = async (pid: number, timeoutMs = 500): Promise<boolean> =>
   return !isPidAlive(pid);
 };
 
-test("formatToolCall and turnsSinceLastUser handle generic tools and cross-pause counts", () => {
-  assert.deepEqual(formatToolCall(bashCall("1", "git status")), {
+test("defaultPresentation, assessBashCall, and turnsSinceLastUser handle generic tools and cross-pause counts", () => {
+  assert.deepEqual(assessBashCall(bashCall("1", "git status")).presentation, {
     prefix: "$",
     detail: "git status",
     label: "$ git status",
   });
   assert.deepEqual(
-    formatToolCall({
+    defaultPresentation({
       type: "tool_call",
       id: "2",
       name: "read",
@@ -106,7 +113,7 @@ test("formatToolCall and turnsSinceLastUser handle generic tools and cross-pause
     { prefix: "read", detail: "src/runner.ts", label: "read src/runner.ts" },
   );
   assert.deepEqual(
-    formatToolCall({
+    defaultPresentation({
       type: "tool_call",
       id: "3",
       name: "search",
@@ -119,7 +126,7 @@ test("formatToolCall and turnsSinceLastUser handle generic tools and cross-pause
     },
   );
   assert.deepEqual(
-    formatToolCall({ type: "tool_call", id: "4", name: "ping", input: {} }),
+    defaultPresentation({ type: "tool_call", id: "4", name: "ping", input: {} }),
     { prefix: "ping", detail: "", label: "ping" },
   );
 
@@ -173,6 +180,7 @@ test("Runner stop-and-resume approval flow: safe auto-allow, deny with feedback,
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: false,
     });
@@ -263,6 +271,7 @@ test("FreehandRunner pauses sequentially across multi-tool turns without skippin
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: false,
     });
@@ -320,6 +329,7 @@ test("FreehandRunner cancelPending rolls back turn-1 pause cleanly and preserves
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: false,
     });
@@ -362,6 +372,7 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: false,
       maxTurns: 2,
@@ -376,6 +387,7 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
     const restarted = createRunner({
       cwd: dir,
       session: diskSession(file),
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: false,
       maxTurns: 2,
@@ -393,6 +405,7 @@ test("FreehandRunner preserves maxTurns across run() + resume() pauses and enfor
     const expensive = createRunner({
       cwd: dir,
       session: expensiveSession,
+      tools: bashTools(dir),
       model: makeModel(model, {
         price: { input: 5000, cached: 0, caching: 0, output: 5000 },
       }),
@@ -448,6 +461,7 @@ test("FreehandRunner handles empty retries, HTTP 400 disk-edit rollback, unknown
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: true,
     });
@@ -564,6 +578,7 @@ test("issue #238: aborting mid-tool after turn-1 text + tool_call rolls back dan
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: true,
     });
@@ -612,6 +627,7 @@ test("issue #221: aborting a SIGTERM-trapping bash command awaits SIGKILL escala
     const runner = createRunner({
       cwd: dir,
       session,
+      tools: bashTools(dir),
       model: makeModel(model),
       autoApprove: true,
     });
@@ -761,12 +777,14 @@ test("concurrent FreehandRunners stay isolated: aborting Runner A mid-bash does 
     const runnerA = createRunner({
       cwd: dir,
       session: diskSession(fileA),
+      tools: bashTools(dir),
       model: makeModel(modelA),
       autoApprove: true,
     });
     const runnerB = createRunner({
       cwd: dir,
       session: diskSession(fileB),
+      tools: bashTools(dir),
       model: makeModel(modelB),
       autoApprove: true,
     });
@@ -840,6 +858,7 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
       const runner = createRunner({
         cwd: dir,
         session: diskSession(file),
+        tools: bashTools(dir),
         model: makeModel(provider, { id: "test/m1", contextWindow: 10_000 }),
         autoApprove: true,
         maxTurns: 10,
@@ -930,6 +949,7 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
     const multiRunner = createRunner({
       cwd: dir,
       session: diskSession(multiFile),
+      tools: bashTools(dir),
       model: makeModel(multiProvider, { id: "test/m1", contextWindow: 10_000 }),
       meterFooter: { mode: "default" },
       autoApprove: true,
@@ -941,6 +961,166 @@ test("issue #358: runner defaults to clean tool results, exposes AIP_* env vars 
     assert.equal(multiToolTexts.length, 2);
     assert.match(multiToolTexts[0]!, /^1:1\n\[harness\] turn 1\/2 \|/);
     assert.match(multiToolTexts[1]!, /^1:3\n\[harness\] turn 1\/2 \|/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #369: Runner is tool-agnostic across assessed, unassessed, and auto-approved danger tools", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-runner-agnostic-"));
+  try {
+    const executed: string[] = [];
+    const seenSystems: string[] = [];
+
+    // 1. Assessed non-bash tool (SQL) with none / confirm / danger + custom scope & streaming output
+    const sqlTool: HarnessTool = {
+      name: "sql",
+      assess(call) {
+        const query = String((call.input as { query?: string } | null)?.query ?? "").trim();
+        const upper = query.toUpperCase();
+        const presentation = {
+          prefix: "sql>",
+          detail: query,
+          label: `sql> ${query}`,
+        };
+        if (upper.startsWith("SELECT")) {
+          return { presentation, concern: { level: "none" } };
+        }
+        if (upper.startsWith("DROP")) {
+          return {
+            presentation,
+            concern: { level: "danger", reason: "drops database table" },
+            scope: { key: "sql:drop", label: "Allow DROP statements (this session)" },
+          };
+        }
+        return {
+          presentation,
+          concern: { level: "confirm", reason: "modifies rows" },
+          scope: { key: `sql:write:${upper.split(/\s+/)[0]}`, label: "Allow SQL writes" },
+        };
+      },
+      build(runtime) {
+        return tool(
+          {
+            name: "sql",
+            description: "Run SQL query",
+            schema: {
+              type: "object",
+              properties: { query: { type: "string" } },
+              required: ["query"],
+            },
+          },
+          async ({ query }, ctx) => {
+            executed.push(`sql:${query}`);
+            if (ctx?.call) {
+              runtime.emitOutput(ctx.call.id, { stream: "stdout", text: `ran ${query}\n` });
+            }
+            return [textPart(`ok:${query}`)];
+          },
+        );
+      },
+    };
+
+    // 2. Unassessed tool (no assess() hook -> must fail safe to "confirm" and use defaultPresentation)
+    const pingTool: HarnessTool = {
+      name: "ping",
+      build() {
+        return tool(
+          {
+            name: "ping",
+            description: "Ping host",
+            schema: {
+              type: "object",
+              properties: { host: { type: "string" } },
+              required: ["host"],
+            },
+          },
+          async ({ host }) => {
+            executed.push(`ping:${host}`);
+            return [textPart(`pong:${host}`)];
+          },
+        );
+      },
+    };
+
+    let step = 0;
+    const provider: Provider<AnyMessage, Part> = async function* ({ messages, system }) {
+      seenSystems.push(system?.map((s) => s.text).join("\n") ?? "");
+      if (messages.at(-1)?.from === "tool") {
+        yield textPart(`finished-${step}`);
+        yield stopEnd();
+        return;
+      }
+      step++;
+      if (step === 1) {
+        yield { type: "tool_call", id: "s1", name: "sql", input: { query: "SELECT 1" } };
+      } else if (step === 2) {
+        yield { type: "tool_call", id: "s2", name: "sql", input: { query: "INSERT INTO t VALUES (1)" } };
+      } else if (step === 3) {
+        yield { type: "tool_call", id: "s3", name: "sql", input: { query: "INSERT INTO t VALUES (2)" } };
+      } else if (step === 4) {
+        yield { type: "tool_call", id: "p1", name: "ping", input: { host: "example.com" } };
+      } else {
+        yield { type: "tool_call", id: "s4", name: "sql", input: { query: "DROP TABLE t" } };
+      }
+      yield stopEnd();
+    };
+
+    const runner = createRunner({
+      cwd: dir,
+      session: diskSession(join(dir, "transcript.json")),
+      tools: [sqlTool, pingTool],
+      model: makeModel(provider),
+      autoApprove: false,
+    });
+
+    // Step 1: concern.level === "none" auto-runs and streams output
+    const ev1 = await drain(runner.run("select"));
+    assert.ok(!ev1.some((e) => e.type === "approval_needed"));
+    assert.ok(ev1.some((e) => e.type === "tool_output" && e.callId === "s1" && e.text.includes("SELECT 1")));
+    assert.match(seenSystems[0]!, /these tools: sql, ping/);
+    assert.doesNotMatch(seenSystems[0]!, /bash/i);
+
+    // Step 2: concern.level === "confirm" pauses with custom presentation, reason, and opaque scope
+    const ev2a = await drain(runner.run("insert 1"));
+    const pause2 = ev2a.find((e) => e.type === "approval_needed");
+    assert.ok(pause2 && pause2.type === "approval_needed");
+    assert.equal(pause2.assessment?.presentation?.label, "sql> INSERT INTO t VALUES (1)");
+    assert.equal(pause2.assessment?.concern?.level, "confirm");
+    assert.equal(pause2.assessment?.concern?.reason, "modifies rows");
+    assert.equal(pause2.assessment?.scope?.key, "sql:write:INSERT");
+
+    // allow_session remembers opaque scope key ("sql:write:INSERT")
+    await drain(runner.resume("s2", { kind: "allow_session" }));
+
+    // Step 3: different INSERT query sharing the same opaque scope key auto-runs without pausing
+    const ev3 = await drain(runner.run("insert 2"));
+    assert.ok(!ev3.some((e) => e.type === "approval_needed"));
+
+    // Step 4: unassessed tool fails safe to pause with fallback presentation
+    const ev4a = await drain(runner.run("ping"));
+    const pause4 = ev4a.find((e) => e.type === "approval_needed");
+    assert.ok(pause4 && pause4.type === "approval_needed" && pause4.call.id === "p1");
+    assert.equal(pause4.assessment?.concern, undefined);
+    assert.equal(pause4.assessment?.presentation?.prefix, "ping");
+    await drain(runner.resume("p1", { kind: "allow" }));
+
+    // Step 5: autoApprove ignores "danger" while still preserving danger assessment on events
+    runner.setAutoApprove(true);
+    const ev5 = await drain(runner.run("drop"));
+    assert.ok(!ev5.some((e) => e.type === "approval_needed"));
+    const start5 = ev5.find((e) => e.type === "tool_start");
+    assert.ok(start5 && start5.type === "tool_start");
+    assert.equal(start5.assessment?.concern?.level, "danger");
+    assert.equal(start5.assessment?.concern?.reason, "drops database table");
+
+    assert.deepEqual(executed, [
+      "sql:SELECT 1",
+      "sql:INSERT INTO t VALUES (1)",
+      "sql:INSERT INTO t VALUES (2)",
+      "ping:example.com",
+      "sql:DROP TABLE t",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

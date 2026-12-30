@@ -17,7 +17,6 @@ import type {
   ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import type { ApprovalReply } from "./approval.ts";
-import type { ShellExecutor } from "./bash.ts";
 import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
@@ -33,6 +32,7 @@ import {
 } from "./runner.ts";
 import { diskSession, readTranscript } from "./session.ts";
 import { listSessions, newSessionFile, sessionsDirForCwd, type XdgPaths } from "./store.ts";
+import type { HarnessTool, ToolAssessment } from "./tools.ts";
 
 const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
 
@@ -47,7 +47,13 @@ export type RpcNotice =
 
 export type RpcRunEndEvent =
   | { readonly type: "run_end"; readonly status: "done"; readonly stats: MeterStats }
-  | { readonly type: "run_end"; readonly status: "approval_needed"; readonly call: ToolCall; readonly stats: MeterStats }
+  | {
+      readonly type: "run_end";
+      readonly status: "approval_needed";
+      readonly call: ToolCall;
+      readonly assessment?: ToolAssessment;
+      readonly stats: MeterStats;
+    }
   | { readonly type: "run_end"; readonly status: "aborted"; readonly stats: MeterStats }
   | { readonly type: "run_end"; readonly status: "error"; readonly error: string; readonly stats: MeterStats };
 
@@ -104,6 +110,7 @@ export type RpcModelData = {
 export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
+  readonly tools?: readonly HarnessTool[];
   readonly initialModel?: string;
   readonly system?: string;
   readonly appendSystem?: string;
@@ -113,7 +120,6 @@ export type RpcOptions = {
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
-  readonly exec?: ShellExecutor;
   readonly log?: (line: string) => void;
 };
 
@@ -262,6 +268,7 @@ export function createRpcServer(
     createRunner({
       cwd,
       session: diskSession(file),
+      ...(options.tools !== undefined && { tools: options.tools }),
       ...(activeEntry !== undefined && { model: activeEntry }),
       ...(options.system !== undefined && { system: options.system }),
       ...(options.appendSystem !== undefined && {
@@ -275,7 +282,6 @@ export function createRpcServer(
       maxDollars,
       ...(options.resilient !== undefined && { resilient: options.resilient }),
       ...(options.env !== undefined && { env: options.env }),
-      ...(options.exec !== undefined && { exec: options.exec }),
     });
 
   let runner = makeRunner(sessionFile);
@@ -359,6 +365,7 @@ export function createRpcServer(
 
     void (async () => {
       let approvalCall: ToolCall | undefined;
+      let approvalAssessment: ToolAssessment | undefined;
       let runError: unknown;
       let failed = false;
       await ack;
@@ -369,7 +376,10 @@ export function createRpcServer(
             const serialized = serializeNotice(ev.notice);
             if (serialized) await writeRecord({ type: "notice", notice: serialized }, ac.signal);
           } else {
-            if (ev.type === "approval_needed") approvalCall = ev.call;
+            if (ev.type === "approval_needed") {
+              approvalCall = ev.call;
+              approvalAssessment = ev.assessment;
+            }
             await writeRecord(ev, ac.signal);
           }
         }
@@ -385,7 +395,18 @@ export function createRpcServer(
         } else if (failed) {
           await writeRecord({ type: "run_end", status: "error", error: errorMessage(runError), stats }, ac.signal);
         } else if (approvalCall) {
-          await writeRecord({ type: "run_end", status: "approval_needed", call: approvalCall, stats }, ac.signal);
+          await writeRecord(
+            {
+              type: "run_end",
+              status: "approval_needed",
+              call: approvalCall,
+              ...(approvalAssessment !== undefined && {
+                assessment: approvalAssessment,
+              }),
+              stats,
+            },
+            ac.signal,
+          );
         } else {
           await writeRecord({ type: "run_end", status: "done", stats }, ac.signal);
         }

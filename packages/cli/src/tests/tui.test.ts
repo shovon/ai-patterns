@@ -17,6 +17,7 @@ import {
   type Terminal,
 } from "@earendil-works/pi-tui";
 import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "@ai-patterns/catalog";
+import { createBashTool } from "../bash.ts";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import {
   loadAuthStore,
@@ -26,12 +27,13 @@ import {
 } from "../store.ts";
 import { startTui } from "../tui.ts";
 import {
-  BashCard,
   SearchablePicker,
   SecretInput,
   StatusBar,
   ThinkingBlock,
+  ToolCard,
   createApiKeyWidget,
+  createApprovalWidget,
   sanitizeBashText,
   type StatusSnapshot,
 } from "../tui-components.ts";
@@ -41,8 +43,8 @@ test("sanitizeBashText strips ANSI escapes and collapses carriage-return progres
   assert.equal(sanitizeBashText(raw), "100% done\nnextline");
 });
 
-test("BashCard streams bounded tail, collapses on finish, and expands on toggle", () => {
-  const card = new BashCard("c1", "npm test");
+test("ToolCard streams bounded tail, collapses on finish, expands on toggle, and badges danger concerns", () => {
+  const card = new ToolCard("c1", "npm test");
   for (let i = 1; i <= 15; i++) {
     card.append(`test line ${i}\n`);
   }
@@ -69,16 +71,26 @@ test("BashCard streams bounded tail, collapses on finish, and expands on toggle"
   assert.ok(expanded.some((l) => l.includes("test line 15")));
 
   // Resumed finish without elapsedMs omits duration suffix
-  const resumedCard = new BashCard("c2", "git status");
+  const resumedCard = new ToolCard("c2", "git status");
   resumedCard.append("On branch main\n");
   resumedCard.finish(true);
   const resumedLines = resumedCard.render(80).map(stripTerminalSequences);
   assert.equal(resumedLines[0], "✓ $ git status");
   assert.ok(resumedLines.some((l) => l.includes("On branch main")));
+
+  // Danger concern shows warning badge even when executed (e.g. under auto-approve)
+  const dangerCard = new ToolCard("c3", "cat .env", "$", {
+    level: "danger",
+    reason: "references sensitive path",
+  });
+  dangerCard.finish(true, 100);
+  const dangerLines = dangerCard.render(80).map(stripTerminalSequences);
+  assert.ok(dangerLines[0]!.includes("⚠"));
+  assert.ok(dangerLines[0]!.includes("$ cat .env"));
 });
 
-test("issue #238: BashCard.deny renders visible denied badge, command, and reason", () => {
-  const card = new BashCard("c_deny", "rm -rf /tmp/demo");
+test("issue #238: ToolCard.deny renders visible denied badge, command, and reason", () => {
+  const card = new ToolCard("c_deny", "rm -rf /tmp/demo");
   card.deny("user denied command: no file deletes");
   const lines = card.render(80).map(stripTerminalSequences);
   assert.ok(lines[0]!.includes("⊘"));
@@ -90,6 +102,38 @@ test("issue #238: BashCard.deny renders visible denied badge, command, and reaso
   for (const rawLine of card.render(40)) {
     assert.ok(visibleWidth(rawLine) <= 40);
   }
+});
+
+test("issue #369: createApprovalWidget renders danger heading, reason, preview, and scope label", () => {
+  const { root } = createApprovalWidget(
+    "$ cat .env",
+    () => {},
+    () => {},
+    {
+      heading: "High-risk bash call — allow?",
+      assessment: {
+        presentation: {
+          prefix: "$",
+          detail: "cat .env",
+          label: "$ cat .env",
+          preview: "reads secret values",
+        },
+        concern: {
+          level: "danger",
+          reason: "references sensitive path",
+        },
+        scope: {
+          key: "bash:cat .env",
+          label: "Allow `cat .env` (this session)",
+        },
+      },
+    },
+  );
+  const rendered = root.render(100).map(stripTerminalSequences).join("\n");
+  assert.match(rendered, /⚠ High-risk bash call — allow\?/);
+  assert.match(rendered, /Reason: references sensitive path/);
+  assert.match(rendered, /reads secret values/);
+  assert.match(rendered, /Allow `cat \.env` \(this session\)/);
 });
 
 test("ThinkingBlock renders collapsed preview and expands cleanly", () => {
@@ -377,6 +421,7 @@ test("issue #221: startTui awaits thread disposal on /quit and Ctrl+D with SIGTE
         "run stubborn command",
         [],
         fake.terminal,
+        { tools: [createBashTool({ cwd: dir })] },
       );
 
       ({ bashPid, sleepPid } = await waitForPidsFile(pidsFile));
@@ -476,6 +521,7 @@ test("issue #221: startTui exits cleanly on double Ctrl+C and ignores extra shut
       undefined,
       [],
       fake.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
     );
 
     // Let startTui finish initial async setup (`await thread.messages()` -> `tui.start()`)
@@ -540,6 +586,7 @@ test("issue #222: signalExitCode maps SIGHUP/SIGINT/SIGTERM and startTui cleans 
       undefined,
       [],
       fake.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 20));
@@ -574,6 +621,7 @@ const runSignalSubprocessTest = async (
     const cmd = `trap '' TERM; sleep 60 & printf '%s %s\\n' "$$" "$!" > ${JSON.stringify(pidsFile)}.tmp && mv ${JSON.stringify(pidsFile)}.tmp ${JSON.stringify(pidsFile)}; wait`;
 
     const catalogUrl = import.meta.resolve("@ai-patterns/catalog");
+    const bashUrl = pathToFileURL(join(SRC_DIR, "bash.ts")).href;
     const cliUrl = pathToFileURL(join(SRC_DIR, "cli.ts")).href;
     const storeUrl = pathToFileURL(join(SRC_DIR, "store.ts")).href;
     const tuiUrl = pathToFileURL(join(SRC_DIR, "tui.ts")).href;
@@ -582,6 +630,7 @@ const runSignalSubprocessTest = async (
       mode === "tui"
         ? `
 import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { createBashTool } from ${JSON.stringify(bashUrl)};
 import { signalExitCode } from ${JSON.stringify(cliUrl)};
 import { resolveXdgPaths } from ${JSON.stringify(storeUrl)};
 import { startTui } from ${JSON.stringify(tuiUrl)};
@@ -625,7 +674,7 @@ const terminal = {
 
 const beforeTerm = process.listenerCount("SIGTERM");
 const beforeHup = process.listenerCount("SIGHUP");
-const exitSig = await startTui(dir, catalog, xdgPaths, sessionFile, "test/m1", true, "run stubborn", [], terminal);
+const exitSig = await startTui(dir, catalog, xdgPaths, sessionFile, "test/m1", true, "run stubborn", [], terminal, { tools: [createBashTool({ cwd: dir })] });
 process.stdout.write(JSON.stringify({
   exitSig,
   stopCount,
@@ -1119,6 +1168,7 @@ test("startTui handles stop-and-resume approval modal and queued prompts cleanly
       "create marker",
       [],
       fake.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
     );
 
     // Wait for turn 1 to pause on approval modal
@@ -1278,6 +1328,7 @@ test("startTui queues initialPrompt behind a recovered persisted approval and ru
       "queued initial prompt",
       [],
       fake.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 30));
@@ -1612,6 +1663,7 @@ test("issue #355: startTui renderSavedTranscript restores tool outputs, error st
       undefined,
       [],
       fake.terminal,
+      { tools: [createBashTool({ cwd: dir })] },
     );
     await new Promise((r) => setTimeout(r, 30));
     fake.sendInput("\x04");
