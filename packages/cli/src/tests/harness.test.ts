@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  isText,
   text,
   textPart,
   user,
@@ -31,14 +32,14 @@ import { assessBashCall } from "../bash-assess.ts";
 import {
   assertSupportedPlatform,
   loadDotEnvIfPresent,
-  resolveMeterFooterConfig,
+  resolvePostTurnCmd,
   resolvePromptArg,
 } from "../cli.ts";
 import {
-  formatDefaultMeter,
-  formatMeterTemplate,
   meterEnvVars,
-  runMeterCommand,
+  postTurnEnvVars,
+  runPostTurnHook,
+  toPostTurnContext,
   type MeterContext,
 } from "../meter.ts";
 import { composeSystemPrompt, defaultSystem } from "../prompt.ts";
@@ -751,10 +752,10 @@ test("issue #358: defaultSystem is neutral and tool-driven, and composeSystemPro
   }
 });
 
-test("issue #358: meter formatters (--meter, --meter-format, --meter-cmd) and AIP_* env vars", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "aip-meter-"));
+test("issue #367: --post-turn hook runner, AIP_* env vars, resolvePostTurnCmd, and session reconcile/fallback", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-post-turn-"));
   try {
-    const ctx: MeterContext = {
+    const meterCtx: MeterContext = {
       turn: 12,
       promptTurn: 3,
       maxTurns: 40,
@@ -767,79 +768,181 @@ test("issue #358: meter formatters (--meter, --meter-format, --meter-cmd) and AI
       maxDollars: 20,
       elapsedMs: 24_000,
       modelId: "openai/gpt-6-astra",
-      sessionFile: join(dir, "{turn}-transcript.json"),
+      sessionFile: join(dir, "transcript.json"),
       cwd: dir,
     };
 
-    const line = formatDefaultMeter(ctx);
-    assert.match(line, /^\[harness\] turn 3\/40 \| context 42000\/200000 \(21%\) \| in 100000 \(cached 68%\) out 2500 \| \$0\.12\/\$20\.00 \| 0\.4 min$/);
+    // Shared 13 AIP_* vars stay clean (no turn-outcome leakage onto bash)
+    const sharedEnv = meterEnvVars(meterCtx);
+    assert.equal(sharedEnv.AIP_SESSION_FILE, meterCtx.sessionFile);
+    assert.equal(sharedEnv.AIP_TURN, "3");
+    assert.equal(sharedEnv.AIP_SESSION_TURN, "12");
+    assert.equal(sharedEnv.AIP_MAX_TURNS, "40");
+    assert.equal(sharedEnv.AIP_CONTEXT_TOKENS, "42000");
+    assert.equal(sharedEnv.AIP_CONTEXT_WINDOW, "200000");
+    assert.equal(sharedEnv.AIP_MODEL, "openai/gpt-6-astra");
+    assert.equal("AIP_WILL_CONTINUE" in sharedEnv, false);
+    assert.equal("AIP_END_REASON" in sharedEnv, false);
+    assert.equal("AIP_TOOL_COUNT" in sharedEnv, false);
 
-    // Single-pass template expansion does not double-expand `{turn}` inside `{sessionFile}`
-    const tpl = formatMeterTemplate(
-      "t={turn}/{maxTurns} st={sessionTurn} ctx={contextPct}% cache={cachePct}% ${dollars}/{maxDollars} file={sessionFile} {unknown}",
-      ctx,
-    );
-    assert.equal(
-      tpl,
-      `t=3/40 st=12 ctx=21% cache=68% $0.12/20.00 file=${ctx.sessionFile} {unknown}`,
-    );
+    // PostTurnContext + postTurnEnvVars include turn-outcome fields
+    const hookCtx = toPostTurnContext(meterCtx, {
+      willContinue: true,
+      endReason: "stop",
+      toolCount: 2,
+    });
+    assert.equal(hookCtx.turn, 3);
+    assert.equal(hookCtx.sessionTurn, 12);
+    assert.equal(hookCtx.willContinue, true);
+    assert.equal(hookCtx.endReason, "stop");
+    assert.equal(hookCtx.toolCount, 2);
 
-    const env = meterEnvVars(ctx);
-    assert.equal(env.AIP_SESSION_FILE, ctx.sessionFile);
-    assert.equal(env.AIP_TURN, "3");
-    assert.equal(env.AIP_SESSION_TURN, "12");
-    assert.equal(env.AIP_MAX_TURNS, "40");
-    assert.equal(env.AIP_CONTEXT_TOKENS, "42000");
-    assert.equal(env.AIP_CONTEXT_WINDOW, "200000");
-    assert.equal(env.AIP_MODEL, "openai/gpt-6-astra");
+    const hookEnv = postTurnEnvVars(hookCtx);
+    assert.equal(hookEnv.AIP_WILL_CONTINUE, "1");
+    assert.equal(hookEnv.AIP_END_REASON, "stop");
+    assert.equal(hookEnv.AIP_TOOL_COUNT, "2");
 
-    // --meter-cmd reads stdin JSON + AIP_* env vars and fails soft on error/empty/timeout
-    const baseEnv = cleanEnv();
-    const fromEnv = await runMeterCommand(
-      'printf "[custom] %s/%s %s" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_MODEL"',
-      ctx,
+    // Pre-.env baseEnv custom variables are visible to --post-turn hooks
+    const baseEnv = { ...cleanEnv(), CUSTOM_THRESHOLD: "75" };
+    const fromEnv = await runPostTurnHook(
+      'printf "[custom] %s/%s %s cont=%s end=%s tools=%s thr=%s" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_MODEL" "$AIP_WILL_CONTINUE" "$AIP_END_REASON" "$AIP_TOOL_COUNT" "$CUSTOM_THRESHOLD"',
+      hookCtx,
       baseEnv,
     );
-    assert.equal(fromEnv, "[custom] 3/40 openai/gpt-6-astra");
+    assert.deepEqual(fromEnv, {
+      kind: "ok",
+      footer: "[custom] 3/40 openai/gpt-6-astra cont=1 end=stop tools=2 thr=75",
+    });
 
-    const fromStdin = await runMeterCommand(
-      `node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); console.log("stdin:" + d.context + "/" + d.contextWindow);'`,
-      ctx,
+    const fromStdin = await runPostTurnHook(
+      `node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); console.log([d.turn,d.sessionTurn,d.willContinue,d.endReason,d.toolCount,d.context,d.contextWindow].join(":"));'`,
+      hookCtx,
       baseEnv,
     );
-    assert.equal(fromStdin, "stdin:42000/200000");
+    assert.deepEqual(fromStdin, {
+      kind: "ok",
+      footer: "3:12:true:stop:2:42000:200000",
+    });
 
-    assert.equal(await runMeterCommand("true", ctx, baseEnv), undefined);
-    assert.equal(await runMeterCommand("echo nope; exit 1", ctx, baseEnv), undefined);
-    assert.equal(await runMeterCommand("sleep 5", ctx, baseEnv, 80), undefined);
+    assert.deepEqual(await runPostTurnHook("true", hookCtx, baseEnv), {
+      kind: "ok",
+    });
 
-    // Flag mutual-exclusivity and empty-value validation
-    assert.deepEqual(resolveMeterFooterConfig({ meter: false }), { mode: "off" });
-    assert.deepEqual(resolveMeterFooterConfig({ meter: true }), { mode: "default" });
+    // Exit 2 stops with stderr reason (or default when stderr is empty)
     assert.deepEqual(
-      resolveMeterFooterConfig({ meter: false, meterFormat: "t={turn}" }),
-      { mode: "format", template: "t={turn}" },
+      await runPostTurnHook('echo "budget guard tripped" >&2; exit 2', hookCtx, baseEnv),
+      { kind: "stop", reason: "budget guard tripped" },
     );
     assert.deepEqual(
-      resolveMeterFooterConfig({ meter: false, meterCmd: "echo hi" }),
-      { mode: "cmd", command: "echo hi" },
+      await runPostTurnHook("exit 2", hookCtx, baseEnv),
+      { kind: "stop", reason: "stopped by --post-turn hook" },
     );
-    assert.throws(
-      () => resolveMeterFooterConfig({ meter: true, meterFormat: "t={turn}" }),
-      /cannot be combined/i,
+
+    // Non-zero exit, timeout, and stdout overflow return structured error with diagnostics
+    const exitErr = await runPostTurnHook('echo "bad filter" >&2; exit 1', hookCtx, baseEnv);
+    assert.equal(exitErr.kind, "error");
+    assert.match(exitErr.message, /exited 1: bad filter/);
+
+    const timeoutErr = await runPostTurnHook("sleep 5", hookCtx, baseEnv, { timeoutMs: 80 });
+    assert.equal(timeoutErr.kind, "error");
+    assert.match(timeoutErr.message, /timed out after 80ms/);
+
+    const overflowErr = await runPostTurnHook(
+      `node -e 'process.stdout.write("x".repeat(20000))'`,
+      hookCtx,
+      baseEnv,
     );
-    assert.throws(
-      () => resolveMeterFooterConfig({ meter: false, meterFormat: "t={turn}", meterCmd: "echo hi" }),
-      /cannot be combined/i,
+    assert.equal(overflowErr.kind, "error");
+    assert.match(overflowErr.message, /stdout exceeded 16 KiB/);
+
+    // AbortSignal tears down immediately and returns { kind: "aborted" }
+    const preAborted = new AbortController();
+    preAborted.abort();
+    assert.deepEqual(
+      await runPostTurnHook("sleep 5", hookCtx, baseEnv, { signal: preAborted.signal }),
+      { kind: "aborted" },
     );
-    assert.throws(
-      () => resolveMeterFooterConfig({ meter: false, meterFormat: "   " }),
-      /non-empty/i,
+
+    const midAbort = new AbortController();
+    const t0 = Date.now();
+    const midPromise = runPostTurnHook("sleep 5", hookCtx, baseEnv, {
+      timeoutMs: 5000,
+      signal: midAbort.signal,
+    });
+    setTimeout(() => midAbort.abort(), 50);
+    assert.deepEqual(await midPromise, { kind: "aborted" });
+    assert.ok(Date.now() - t0 < 1500, "abort should tear down hook well before timeout");
+
+    // resolvePostTurnCmd validation
+    assert.equal(resolvePostTurnCmd(undefined), undefined);
+    assert.equal(resolvePostTurnCmd("cat >> turns.jsonl"), "cat >> turns.jsonl");
+    assert.throws(() => resolvePostTurnCmd(""), /non-empty/i);
+    assert.throws(() => resolvePostTurnCmd("   "), /non-empty/i);
+
+    // diskSession.reconcile() + append-only set() preserves fallback across next prompt
+    const sessFile = join(dir, "reconcile-session.json");
+    const sess = diskSession(sessFile);
+    const u1 = user(textPart("first"));
+    const m1 = { from: "model" as const, content: [textPart("answer 1")], end: "stop" as const };
+    sess.set([u1, m1]);
+
+    // Valid hook edit on final turn
+    const edited = [u1, { from: "model" as const, content: [textPart("compacted 1")], end: "stop" as const }];
+    writeFileSync(sessFile, JSON.stringify(edited, null, 2));
+    const rec = sess.reconcile!({ source: "hook" });
+    assert.deepEqual(rec, { kind: "edited", before: 2, after: 2 });
+    const afterEdit = await sess.messages();
+    const editPart = afterEdit[1]!.content[0]!;
+    assert.equal(isText(editPart) ? editPart.text : undefined, "compacted 1");
+
+    // Appending next user prompt via set() extends fallback rather than clearing it
+    const u2 = user(textPart("second"));
+    sess.set([...afterEdit, u2]);
+    const rolled = sess.rollback(new Error("HTTP 400"));
+    assert.ok(rolled, "final-turn hook edit should roll back on HTTP 400 after next user prompt");
+    assert.equal(rolled!.length, 3);
+    const r1 = rolled![1]!.content[0]!;
+    const r2 = rolled![2]!.content[0]!;
+    assert.equal(isText(r1) ? r1.text : undefined, "answer 1");
+    assert.equal(isText(r2) ? r2.text : undefined, "second");
+
+    // Hook-only tool-turn edit rolls back on HTTP 400 without blaming the LLM in ToolResult
+    const toolSessFile = join(dir, "reconcile-tool.json");
+    const toolSess = diskSession(toolSessFile);
+    const tu1 = user(textPart("run"));
+    toolSess.set([tu1]);
+    const tm1 = { from: "model" as const, content: [bashCall("c1", "pwd")], end: "stop" as const };
+    const tr1 = { type: "tool_result" as const, id: "c1", content: [textPart("/repo")] };
+    toolSess.commit!([tm1], [tr1]);
+    const hookEditedTool = [
+      tu1,
+      tm1,
+      { from: "tool" as const, content: [{ ...tr1, content: [textPart("hook-compacted")] }] },
+    ];
+    writeFileSync(toolSessFile, JSON.stringify(hookEditedTool, null, 2));
+    assert.equal(toolSess.reconcile!({ source: "hook", footer: "[m] 1" }).kind, "edited");
+    const rolledTool = toolSess.rollback(new Error("HTTP 400 bad tool"));
+    assert.ok(rolledTool);
+    assert.equal(JSON.stringify(rolledTool).includes("your edit to"), false);
+    assert.equal(JSON.stringify(rolledTool).includes("/repo"), true);
+
+    // Combined bash edit + hook edit in same turn preserves pre-bash fallback
+    const comboFile = join(dir, "reconcile-combo.json");
+    const comboSess = diskSession(comboFile);
+    const cu0 = user(textPart("original-pre-bash"));
+    comboSess.set([cu0]);
+    writeFileSync(comboFile, JSON.stringify([user(textPart("bash-edited"))], null, 2));
+    assert.equal(comboSess.commit!([tm1], [tr1]).kind, "edited");
+    const afterCombo = await comboSess.messages();
+    writeFileSync(
+      comboFile,
+      JSON.stringify([user(textPart("hook-re-edited")), ...afterCombo.slice(1)], null, 2),
     );
-    assert.throws(
-      () => resolveMeterFooterConfig({ meter: false, meterCmd: "" }),
-      /non-empty/i,
-    );
+    assert.equal(comboSess.reconcile!({ source: "hook" }).kind, "edited");
+    const comboRolled = comboSess.rollback(new Error("HTTP 400 combo"));
+    assert.ok(comboRolled);
+    assert.equal(JSON.stringify(comboRolled).includes("original-pre-bash"), true);
+    assert.equal(JSON.stringify(comboRolled).includes("your edit to"), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

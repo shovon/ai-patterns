@@ -1,6 +1,5 @@
-// CLI-facing meter formatters, `AIP_*` metadata env vars, and opt-in
-// model-facing meter hooks (`--meter`, `--meter-format`, `--meter-cmd`).
-// Pure pricing & usage tracking live in `@ai-patterns/catalog`.
+// CLI-facing meter status line, `AIP_*` metadata env vars, and the `--post-turn`
+// Unix hook runner. Pure pricing & usage tracking live in `@ai-patterns/catalog`.
 
 import { spawn } from "node:child_process";
 import type { MeterStats } from "@ai-patterns/catalog";
@@ -33,39 +32,57 @@ export type MeterContext = MeterStats & {
   readonly cwd: string;
 };
 
-export type MeterFooterConfig =
-  | { readonly mode: "off" }
-  | { readonly mode: "default" }
-  | { readonly mode: "format"; readonly template: string }
-  | { readonly mode: "cmd"; readonly command: string };
-
-const computeCachePct = (ctx: Pick<MeterStats, "in" | "cached">): number =>
-  ctx.in > 0 ? Math.round((ctx.cached / ctx.in) * 100) : 0;
-
-const computeContextPct = (
-  ctx: Pick<MeterContext, "context" | "contextWindow">,
-): number | undefined =>
-  ctx.contextWindow && ctx.contextWindow > 0
-    ? Math.min(100, Math.round((ctx.context / ctx.contextWindow) * 100))
-    : undefined;
-
-/** Built-in opt-in `--meter` line with denominators (`turn/max`, `context/window`, `$/max`). */
-export const formatDefaultMeter = (ctx: MeterContext): string => {
-  const cachePct = computeCachePct(ctx);
-  const ctxPct = computeContextPct(ctx);
-  const ctxPart =
-    ctx.contextWindow && ctx.contextWindow > 0 && ctxPct !== undefined
-      ? `${ctx.context}/${ctx.contextWindow} (${ctxPct}%)`
-      : `${ctx.context} tokens`;
-  return (
-    `[harness] turn ${ctx.promptTurn}/${ctx.maxTurns} | context ${ctxPart} | ` +
-    `in ${ctx.in} (cached ${cachePct}%) out ${ctx.out} | ` +
-    `$${ctx.dollars.toFixed(2)}/$${ctx.maxDollars.toFixed(2)} | ` +
-    `${(ctx.elapsedMs / 60_000).toFixed(1)} min`
-  );
+/** JSON payload piped to `--post-turn <cmd>` on `stdin`. */
+export type PostTurnContext = {
+  /** 1-indexed turn count within the current user prompt (bounded by `maxTurns`). */
+  readonly turn: number;
+  /** Cumulative 1-indexed model turn count across the session. */
+  readonly sessionTurn: number;
+  readonly maxTurns: number;
+  readonly willContinue: boolean;
+  readonly endReason?: string;
+  readonly toolCount: number;
+  readonly context: number;
+  readonly contextWindow?: number;
+  readonly in: number;
+  readonly cached: number;
+  readonly out: number;
+  readonly dollars: number;
+  readonly maxDollars: number;
+  readonly elapsedMs: number;
+  readonly modelId?: string;
+  readonly sessionFile: string;
+  readonly cwd: string;
 };
 
-/** Read-only `AIP_*` metadata env vars exposed to `bash` and `--meter-cmd` subprocesses. */
+export const toPostTurnContext = (
+  ctx: MeterContext,
+  outcome: {
+    readonly willContinue: boolean;
+    readonly endReason?: string;
+    readonly toolCount: number;
+  },
+): PostTurnContext => ({
+  turn: ctx.promptTurn,
+  sessionTurn: ctx.turn,
+  maxTurns: ctx.maxTurns,
+  willContinue: outcome.willContinue,
+  ...(outcome.endReason !== undefined && { endReason: outcome.endReason }),
+  toolCount: outcome.toolCount,
+  context: ctx.context,
+  ...(ctx.contextWindow !== undefined && { contextWindow: ctx.contextWindow }),
+  in: ctx.in,
+  cached: ctx.cached,
+  out: ctx.out,
+  dollars: ctx.dollars,
+  maxDollars: ctx.maxDollars,
+  elapsedMs: ctx.elapsedMs,
+  ...(ctx.modelId !== undefined && { modelId: ctx.modelId }),
+  sessionFile: ctx.sessionFile,
+  cwd: ctx.cwd,
+});
+
+/** Read-only `AIP_*` metadata env vars shared with `bash` and `--post-turn` subprocesses. */
 export const meterEnvVars = (ctx: MeterContext): Record<string, string> => ({
   AIP_SESSION_FILE: ctx.sessionFile,
   AIP_TURN: String(ctx.promptTurn),
@@ -84,65 +101,95 @@ export const meterEnvVars = (ctx: MeterContext): Record<string, string> => ({
   ...(ctx.modelId !== undefined && { AIP_MODEL: ctx.modelId }),
 });
 
-/** Single-pass placeholder expansion for `--meter-format <tpl>`. */
-export const formatMeterTemplate = (
-  template: string,
-  ctx: MeterContext,
-): string => {
-  const cachePct = computeCachePct(ctx);
-  const ctxPct = computeContextPct(ctx);
-  const values: Record<string, string> = {
-    turn: String(ctx.promptTurn),
-    sessionTurn: String(ctx.turn),
-    maxTurns: String(ctx.maxTurns),
-    context: String(ctx.context),
-    contextWindow:
-      ctx.contextWindow !== undefined ? String(ctx.contextWindow) : "",
-    contextPct: ctxPct !== undefined ? String(ctxPct) : "",
-    in: String(ctx.in),
-    cached: String(ctx.cached),
-    cachePct: String(cachePct),
-    out: String(ctx.out),
-    dollars: ctx.dollars.toFixed(2),
-    maxDollars: ctx.maxDollars.toFixed(2),
-    elapsedMin: (ctx.elapsedMs / 60_000).toFixed(1),
-    elapsedMs: String(ctx.elapsedMs),
-    model: ctx.modelId ?? "",
+/** `AIP_*` metadata env vars for `--post-turn` hooks, including turn-outcome fields. */
+export const postTurnEnvVars = (
+  ctx: PostTurnContext,
+): Record<string, string> => ({
+  ...meterEnvVars({
+    turn: ctx.sessionTurn,
+    promptTurn: ctx.turn,
+    maxTurns: ctx.maxTurns,
+    context: ctx.context,
+    ...(ctx.contextWindow !== undefined && {
+      contextWindow: ctx.contextWindow,
+    }),
+    in: ctx.in,
+    cached: ctx.cached,
+    out: ctx.out,
+    dollars: ctx.dollars,
+    maxDollars: ctx.maxDollars,
+    elapsedMs: ctx.elapsedMs,
+    ...(ctx.modelId !== undefined && { modelId: ctx.modelId }),
     sessionFile: ctx.sessionFile,
     cwd: ctx.cwd,
-  };
-  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) =>
-    Object.prototype.hasOwnProperty.call(values, key) ? values[key]! : match,
-  );
+  }),
+  AIP_WILL_CONTINUE: ctx.willContinue ? "1" : "0",
+  ...(ctx.endReason !== undefined && { AIP_END_REASON: ctx.endReason }),
+  AIP_TOOL_COUNT: String(ctx.toolCount),
+});
+
+export const MAX_POST_TURN_STDOUT_BYTES = 16 * 1024;
+export const MAX_POST_TURN_STDERR_BYTES = 4 * 1024;
+export const MAX_POST_TURN_FOOTER_CHARS = 4_096;
+const MAX_POST_TURN_ERROR_STDERR_CHARS = 400;
+export const DEFAULT_POST_TURN_TIMEOUT_MS = 5_000;
+
+export type PostTurnHookOutcome =
+  | { readonly kind: "ok"; readonly footer?: string }
+  | { readonly kind: "stop"; readonly reason: string }
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "aborted" };
+
+export type RunPostTurnHookOptions = {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 };
 
-const MAX_METER_CMD_BYTES = 16 * 1024;
-const MAX_METER_CMD_CHARS = 4_096;
-const DEFAULT_METER_CMD_TIMEOUT_MS = 2_000;
+const clipStderr = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return trimmed.length > MAX_POST_TURN_ERROR_STDERR_CHARS
+    ? `${trimmed.slice(0, MAX_POST_TURN_ERROR_STDERR_CHARS)}…`
+    : trimmed;
+};
 
 /**
- * Runs an external `--meter-cmd` formatter with turn stats JSON on `stdin` and
- * `AIP_*` env vars. Fails soft (returns `undefined`) on non-zero exit, timeout,
- * overflow, or empty stdout so a flaky meter script never breaks a run.
+ * Runs an external `--post-turn <cmd>` hook with `PostTurnContext` JSON on `stdin`
+ * and `postTurnEnvVars(ctx)` in env.
+ *
+ * - Exit `0`: `{ kind: "ok", footer? }` (trimmed `stdout`, capped at 4096 chars).
+ * - Exit `2`: `{ kind: "stop", reason }` (trimmed `stderr` or default message).
+ * - Abort via `signal`: immediately tears down the detached PGID and returns `{ kind: "aborted" }`.
+ * - Any other non-zero exit, timeout, stdout overflow, or spawn error: `{ kind: "error", message }`.
  */
-export const runMeterCommand = (
+export const runPostTurnHook = (
   command: string,
-  ctx: MeterContext,
+  ctx: PostTurnContext,
   baseEnv: NodeJS.ProcessEnv,
-  timeoutMs = DEFAULT_METER_CMD_TIMEOUT_MS,
-): Promise<string | undefined> =>
-  new Promise((resolveMeter) => {
+  options: RunPostTurnHookOptions = {},
+): Promise<PostTurnHookOutcome> => {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_POST_TURN_TIMEOUT_MS;
+  const signal = options.signal;
+
+  if (signal?.aborted) {
+    return Promise.resolve({ kind: "aborted" });
+  }
+
+  return new Promise((resolveHook) => {
     const child = spawn("bash", ["-c", command], {
       cwd: ctx.cwd,
-      env: { ...baseEnv, ...meterEnvVars(ctx) },
+      env: { ...baseEnv, ...postTurnEnvVars(ctx) },
       detached: true,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const chunks: Buffer[] = [];
-    let bytes = 0;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     let overflowed = false;
+    let aborted = false;
     let settled = false;
     let killEscalation: ReturnType<typeof setTimeout> | undefined;
 
@@ -155,12 +202,19 @@ export const runMeterCommand = (
       killEscalation.unref();
     };
 
-    const finish = (value: string | undefined) => {
+    const onAbort = () => {
+      aborted = true;
+      terminate();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const finish = (outcome: PostTurnHookOutcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killEscalation) clearTimeout(killEscalation);
-      resolveMeter(value);
+      signal?.removeEventListener("abort", onAbort);
+      resolveHook(outcome);
     };
 
     const timer = setTimeout(() => {
@@ -171,54 +225,98 @@ export const runMeterCommand = (
 
     child.stdout.on("data", (buf: Buffer) => {
       if (overflowed) return;
-      bytes += buf.length;
-      if (bytes > MAX_METER_CMD_BYTES) {
+      stdoutBytes += buf.length;
+      if (stdoutBytes > MAX_POST_TURN_STDOUT_BYTES) {
         overflowed = true;
         terminate();
         return;
       }
-      chunks.push(buf);
+      stdoutChunks.push(buf);
+    });
+
+    child.stderr.on("data", (buf: Buffer) => {
+      if (stderrBytes >= MAX_POST_TURN_STDERR_BYTES) return;
+      const remaining = MAX_POST_TURN_STDERR_BYTES - stderrBytes;
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+      stderrBytes += slice.length;
+      stderrChunks.push(slice);
     });
 
     child.stdin.on("error", () => {
-      // Ignore EPIPE when the command exits before reading stdin.
+      // Ignore EPIPE when the hook exits before reading stdin.
     });
     child.stdin.end(`${JSON.stringify(ctx)}\n`);
 
-    child.on("error", () => finish(undefined));
-    child.on("close", (code) => {
-      if (code !== 0 || timedOut || overflowed) {
-        finish(undefined);
+    child.on("error", (err) => {
+      if (aborted || signal?.aborted) {
+        finish({ kind: "aborted" });
         return;
       }
-      const trimmed = Buffer.concat(chunks).toString("utf8").trim();
+      finish({
+        kind: "error",
+        message: `post-turn hook failed to start: ${err.message}`,
+      });
+    });
+
+    child.on("close", (code, sig) => {
+      if (aborted || signal?.aborted) {
+        finish({ kind: "aborted" });
+        return;
+      }
+      const stderrRaw = Buffer.concat(stderrChunks).toString("utf8");
+      const stderrSnippet = clipStderr(stderrRaw);
+
+      if (timedOut) {
+        finish({
+          kind: "error",
+          message: stderrSnippet
+            ? `post-turn hook timed out after ${timeoutMs}ms: ${stderrSnippet}`
+            : `post-turn hook timed out after ${timeoutMs}ms`,
+        });
+        return;
+      }
+      if (overflowed) {
+        finish({
+          kind: "error",
+          message: stderrSnippet
+            ? `post-turn hook stdout exceeded 16 KiB: ${stderrSnippet}`
+            : "post-turn hook stdout exceeded 16 KiB",
+        });
+        return;
+      }
+      if (code === 2) {
+        finish({
+          kind: "stop",
+          reason: stderrRaw.trim() || "stopped by --post-turn hook",
+        });
+        return;
+      }
+      if (code !== 0) {
+        const detail =
+          code !== null
+            ? `exited ${code}`
+            : `terminated by ${sig ?? "signal"}`;
+        finish({
+          kind: "error",
+          message: stderrSnippet
+            ? `post-turn hook ${detail}: ${stderrSnippet}`
+            : `post-turn hook ${detail}`,
+        });
+        return;
+      }
+
+      const trimmed = Buffer.concat(stdoutChunks).toString("utf8").trim();
       if (!trimmed) {
-        finish(undefined);
+        finish({ kind: "ok" });
         return;
       }
-      finish(
-        trimmed.length > MAX_METER_CMD_CHARS
-          ? trimmed.slice(0, MAX_METER_CMD_CHARS)
-          : trimmed,
-      );
+      finish({
+        kind: "ok",
+        footer:
+          trimmed.length > MAX_POST_TURN_FOOTER_CHARS
+            ? trimmed.slice(0, MAX_POST_TURN_FOOTER_CHARS)
+            : trimmed,
+      });
     });
   });
-
-export const resolveMeterFooter = async (
-  config: MeterFooterConfig,
-  ctx: MeterContext,
-  baseEnv: NodeJS.ProcessEnv,
-): Promise<string | undefined> => {
-  switch (config.mode) {
-    case "off":
-      return undefined;
-    case "default":
-      return formatDefaultMeter(ctx);
-    case "format": {
-      const text = formatMeterTemplate(config.template, ctx).trim();
-      return text || undefined;
-    }
-    case "cmd":
-      return runMeterCommand(config.command, ctx, baseEnv);
-  }
 };
