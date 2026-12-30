@@ -2,7 +2,7 @@
 
 Interactive terminal UI, headless print CLI (`-p`), and bidirectional JSONL RPC stdio server (`--mode rpc`) built on [`@ai-patterns/*`](https://shovon.github.io/ai-patterns/) and `@earendil-works/pi-tui`.
 
-**Build-your-own harness guide:** [shovon.github.io/ai-patterns/patterns/freehand/](https://shovon.github.io/ai-patterns/patterns/freehand/)
+**CLI reference & Unix/stdio composition recipes:** [shovon.github.io/ai-patterns/packages/cli](https://shovon.github.io/ai-patterns/packages/cli) · **Build-your-own harness guide:** [shovon.github.io/ai-patterns/patterns/freehand/](https://shovon.github.io/ai-patterns/patterns/freehand/)
 
 ## Requirements
 
