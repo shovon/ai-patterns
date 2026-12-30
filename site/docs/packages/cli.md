@@ -55,7 +55,7 @@ Requirements:
 
 - **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
 - **`1`:** Invalid flags, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
-- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), or `SIGHUP` (`129`), after tearing down any running `bash` child process group (`SIGTERM` → `SIGKILL`) and rolling back dangling turns via `withPromptGuard()`.
+- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in `-p`), after tearing down any running `bash` child process group (`SIGTERM` → `SIGKILL`) and rolling back dangling turns via `withPromptGuard()`.
 
 ## Custom Approval Policies (`--mode rpc`)
 
@@ -372,6 +372,154 @@ aip -p -q -m anthropic --resume branch-a.json "Design using SQLite" > a.md &
 aip -p -q -m openai    --resume branch-b.json "Design using JSONL"  > b.md &
 wait
 ```
+
+## Structured Piping & Live Streaming (`-p`)
+
+Headless print mode exposes five domain-named boolean I/O flags—`--parts` and `--messages` on `stdin`, and `--emit-messages`, `--emit-result`, and `--emit-events` on `stdout`—so `aip` composes as a pure Unix filter over `@ai-patterns/conversation` types without temp-file boilerplate or an interactive RPC loop.
+
+### Multi-Stage `AnyMessage[]` Chaining & Stateless Compaction
+
+Pair `--emit-messages` with `--messages` to pass a full portable `AnyMessage[]` transcript (`stripForStorage`) directly from one `aip` process (or external compactor) into the next:
+
+```sh
+# Cross-vendor multi-stage history chain (catalog `cleaned()` runs automatically)
+aip -q --no-session --emit-messages -m anthropic "Draft an architecture" \
+  | my-compactor \
+  | aip -q --messages --emit-messages -m openai "Critique this architecture" \
+  | aip -q --messages -m gemini "Synthesize the final decision"
+```
+
+- `--messages` is **ephemeral by default** (backed by a `0700` temp file removed on exit, so `$AIP_SESSION_FILE` and `--post-turn` still work mid-run without cluttering `~/.local/share/ai-patterns/sessions/`).
+- `--emit-messages` alone writes **nothing** to `stdout` on runtime error or abort, keeping downstream stages and atomic file updates fail-safe.
+- When the piped history ends with a `from: "model"` turn, pass a positional prompt for the next turn; when it already ends with a `from: "user"` turn, no positional prompt is required (if provided, it appends as a trailing `TextPart`).
+
+You can also drive an iterative bash-loop TUI with custom compaction over a single `history.json` file (write to a temp file and `mv` rather than redirecting straight into `history.json`, which truncates before reading):
+
+```sh
+printf '[]\n' > history.json
+while IFS= read -r -p "> " prompt; do
+  my-naive-compactor < history.json \
+    | aip --messages --emit-messages "$prompt" \
+    > history.tmp && mv history.tmp history.json
+  jq -r 'last.content[] | select(.type == "text") | .text' history.json
+done
+```
+
+### Multimodal & Single-Turn Structured Input (`--parts`)
+
+`--parts` parses `stdin` as `(TextPart | FilePart)[]`—supporting inline base64 files, URL-referenced files, and per-part `settings`/`details`—while keeping the positional CLI argument plain text (appended as a trailing `TextPart`). Unlike `--messages`, `--parts` composes cleanly with `-c` and `--resume`:
+
+```sh
+# Attach a local screenshot to an existing session (portable across macOS & Linux)
+jq -n --arg data "$(base64 < shot.png | tr -d '\n')" \
+  '[{type:"file", mediaType:"image/png", data:$data}]' \
+  | aip -c --parts "Why is this button misaligned?"
+
+# Or reference a remote file by URL via a here-string
+aip --no-session --parts "Summarize this diagram" \
+  <<< '[{"type":"file","mediaType":"image/png","url":"https://example.com/arch.png"}]'
+```
+
+To hand off **only** Stage 1's final reply parts (including any generated `FilePart`s) into Stage 2 without carrying Stage 1's intermediate tool history:
+
+```sh
+aip -q --no-session --emit-messages "Generate a diagram" \
+  | jq '[last.content[] | select(.type == "text" or .type == "file")]' \
+  | aip -c --parts "Check this against our spec"
+```
+
+### Peering Into a Running Stage Live + Final History Handoff
+
+Because `--post-turn` hooks and model edits can compact or rewrite earlier messages mid-run, `aip` emits the reconciled `AnyMessage[]` once at the end rather than per turn. You still have three ways to watch Stage 1 live while handing its complete final history to Stage 2:
+
+1. **Human-readable live logs + pure `AnyMessage[]` pipe** — omit `-q` on Stage 1 so live thinking, tool calls, tool output, and turn stats stream to `stderr` while `stdout` stays pure `AnyMessage[]`:
+
+   ```sh
+   aip --no-session --emit-messages -m anthropic "Step 1" \
+     | aip --messages -m openai "Step 2"
+   ```
+
+2. **Structured NDJSON live viewer + full history handoff** — combine `--emit-events --emit-messages` with `tee` and `jq -se` (which fails fast if Stage 1 did not finish with `status == "done"`):
+
+   ```sh
+   aip -q --no-session --emit-events --emit-messages -m anthropic "Step 1" \
+     | tee >(my-live-viewer) \
+     | jq -se 'last | select(.status == "done") | .messages' \
+     | aip --messages -m openai "Step 2"
+   ```
+
+3. **Full `AnyMessage[]` snapshot after every intermediate turn + final handoff** — attach `--post-turn` to Stage 1 while piping `--emit-messages` to Stage 2:
+
+   ```sh
+   aip -q --no-session \
+     --post-turn 'my-turn-observer < "$AIP_SESSION_FILE"' \
+     --emit-messages -m anthropic "Step 1" \
+     | aip --messages -m openai "Step 2"
+   ```
+
+### One-Shot VM / SSE Streaming (`--emit-events`) vs. `--mode rpc`
+
+`--emit-events` streams the exact same LF-delimited NDJSON `RunnerEvent` records as `--mode rpc` (`run_start` → canonical `RunnerEvent`s with `approval_needed` suppressed → terminal `run_end`), but with `-p`'s fire-and-forget lifecycle—so `stdin` can be fed via `--parts`/`--messages` and closed immediately at EOF. Paired with `--emit-messages`, a stateless backend spawning `aip` per request inside an isolated VM/container gets live SSE forwarding *and* the final reconciled `AnyMessage[]` in one pass:
+
+```js
+// One-shot SSE handler forwarding `aip --messages --auto-approve --emit-events --emit-messages`
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+
+export async function handleChatRequest(req, res, historyMessages, userPrompt, saveHistory) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+
+  const child = spawn(
+    "aip",
+    ["-q", "--messages", "--auto-approve", "--emit-events", "--emit-messages", userPrompt],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+
+  // Tear down the model call and detached bash PGID if the HTTP client disconnects
+  req.on("close", () => {
+    if (!child.killed) child.kill("SIGTERM");
+  });
+
+  child.stdin.end(JSON.stringify(historyMessages));
+
+  const rl = createInterface({ input: child.stdout });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    res.write(`data: ${line}\n\n`);
+    const ev = JSON.parse(line);
+    if (ev.type === "run_end" && ev.status === "done" && Array.isArray(ev.messages)) {
+      await saveHistory(ev.messages);
+    }
+  }
+  res.end();
+}
+```
+
+If the downstream pipe closes early (e.g. `| head` or a dropped consumer), `aip` handles `EPIPE`, aborts the active run, tears down any detached `bash` process group, and exits with `141` (`128 + SIGPIPE`).
+
+| Transport / Use Case | Recommended Surface | Why |
+| --- | --- | --- |
+| **SSE, VM/Docker/SSH exec, shell pipes** | `aip --emit-events` (`-p`) | Unidirectional one-shot stream; composes with `--parts`/`--messages` (closes `stdin` at EOF) and embeds final `messages` on `run_end` when paired with `--emit-messages`. |
+| **WebSockets, IDE plugins, custom TUIs** | `aip --mode rpc` | Bidirectional long-lived server; supports interactive `approval_needed` → `resume`, mid-process `set_model`, and warm multi-turn sessions. |
+| **In-process Node/TS HTTP or SSE API** | [`@ai-patterns/endpoint-*`](/endpoints/vercel-ui/) | Direct streaming over HTTP/SSE without subprocess startup overhead or shell isolation. |
+
+### CI & Evals (`--emit-result`)
+
+For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, model?, sessionFile?, stats, error?, messages? }`):
+
+```sh
+result=$(aip -q --no-session --max-turns 10 --max-dollars 1.50 --emit-result "Triage this failure")
+rc=$?
+echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.dollars)"'
+```
+
+- Runtime failures (`catalog.resolve` errors, API errors, `--max-turns`, `--max-dollars`, `HookStopError`, `SIGINT`/`SIGTERM`) **still emit** the summary JSON on `stdout` (`status: "error"` or `"aborted"`, plus `error`) while preserving POSIX non-zero exit codes (`1`, `128 + sig`).
+- Pre-run usage errors (invalid flags, bad `--parts`/`--messages` JSON, flag conflicts) write to `stderr` only with empty `stdout` and exit `1`.
+- Add `--emit-messages` alongside `--emit-result` to embed the full `messages: AnyMessage[]` array in the same JSON document, or omit it to keep CI logs compact (`sessionFile` is included when persisted and omitted under `--no-session` / `--messages`).
 
 ## Custom Tools & Shell Orchestration
 
