@@ -64,17 +64,31 @@ const child = spawn("aip", ["--mode", "rpc", "--model", "anthropic"], {
 
 const send = (cmd) => child.stdin.write(`${JSON.stringify(cmd)}\n`);
 
+const SHELL_META = /[;&|`$<>()\n\r]/;
+const ALLOWED_COMMANDS = new Set([
+  "npm test",
+  "npm run lint",
+  "npm run typecheck",
+  "pnpm test",
+  "pnpm run lint",
+  "pnpm run typecheck",
+]);
+
 function evaluateCommand(command) {
-  if (/^(npm|pnpm)\s+(test|run\s+(lint|typecheck))\b/.test(command)) {
-    return { kind: "allow_session" };
-  }
-  if (/\brm\s+-rf\b|\bgit\s+push\s+--force\b/.test(command)) {
+  const trimmed = command.trim();
+  if (/\brm\s+-rf\b|\bgit\s+push\s+--force\b/.test(trimmed)) {
     return {
       kind: "deny",
       reason: "Destructive command blocked by repo policy.",
     };
   }
-  return { kind: "deny", reason: `Command not in automated allowlist: ${command}` };
+  if (!SHELL_META.test(trimmed) && ALLOWED_COMMANDS.has(trimmed)) {
+    return { kind: "allow_session" };
+  }
+  return {
+    kind: "deny",
+    reason: `Command not in automated allowlist: ${trimmed}`,
+  };
 }
 
 let buf = "";
