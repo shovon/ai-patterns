@@ -300,7 +300,13 @@ export async function runPrint(
     return 1;
   }
   const session = diskSession(sessionFile);
-  const tools = options.tools ?? [createBashTool({ cwd })];
+  const tools =
+    options.tools ?? [
+      createBashTool({
+        cwd,
+        ...(options.env !== undefined && { env: options.env }),
+      }),
+    ];
   const runner = createRunner({
     cwd,
     session,

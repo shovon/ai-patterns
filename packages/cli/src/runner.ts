@@ -352,9 +352,18 @@ export function createRunner(options: RunnerOptions): Runner {
       ...(postTurnTimeoutMs !== undefined && { timeoutMs: postTurnTimeoutMs }),
       ...(activeSignal !== undefined && { signal: activeSignal }),
     });
-    if (outcome.kind === "aborted" || activeSignal?.aborted) return;
+    if (outcome.kind === "aborted" || activeSignal?.aborted) {
+      session.restoreDiskIfChanged?.();
+      return;
+    }
     if (outcome.kind === "error") {
       emitNotice({ type: "post_turn_error", message: outcome.message });
+      if (session.restoreDiskIfChanged?.()) {
+        emitNotice({
+          type: "transcript_reverted",
+          error: new Error("reverted changes from failed --post-turn hook"),
+        });
+      }
       return;
     }
 

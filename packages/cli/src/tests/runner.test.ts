@@ -1175,14 +1175,14 @@ test("issue #367: --post-turn skips partial approval pauses, handles pause turns
     const persistedFinalStop = parseMessages(JSON.parse(readFileSync(stopFinalFile, "utf8")));
     assert.equal(persistedFinalStop.length, 2, "final turn must remain committed on disk after exit 2");
 
-    // 5. Non-zero exit and timeout fail soft and emit post_turn_error with stderr
+    // 5. Non-zero exit and timeout fail soft, emit post_turn_error with stderr, and restore disk if the failed hook corrupted transcript.json
     const failFile = join(dir, "fail-soft.json");
     const failRunner = createRunner({
       cwd: dir,
       session: diskSession(failFile),
       tools: [],
       model: makeModel(stopFinalProvider),
-      postTurnCmd: 'echo "jq syntax oops" >&2; exit 1',
+      postTurnCmd: 'printf "{broken" > "$AIP_SESSION_FILE"; echo "jq syntax oops" >&2; exit 1',
     });
     const failEvs = await drain(failRunner.run("fail soft"));
     assert.ok(
@@ -1194,6 +1194,14 @@ test("issue #367: --post-turn skips partial approval pauses, handles pause turns
           e.notice.message.includes("jq syntax oops"),
       ),
     );
+    assert.ok(
+      failEvs.some(
+        (e) => e.type === "notice" && e.notice.type === "transcript_reverted",
+      ),
+      "corrupted transcript from a failed hook must be reverted on disk",
+    );
+    const restoredAfterFail = parseMessages(JSON.parse(readFileSync(failFile, "utf8")));
+    assert.equal(restoredAfterFail.length, 2, "transcript.json must remain readable after failed hook write");
 
     const timeoutFile = join(dir, "timeout.json");
     const timeoutRunner = createRunner({
@@ -1201,7 +1209,7 @@ test("issue #367: --post-turn skips partial approval pauses, handles pause turns
       session: diskSession(timeoutFile),
       tools: [],
       model: makeModel(stopFinalProvider),
-      postTurnCmd: "sleep 5",
+      postTurnCmd: 'rm -f "$AIP_SESSION_FILE"; sleep 5',
       postTurnTimeoutMs: 80,
     });
     const timeoutEvs = await drain(timeoutRunner.run("timeout hook"));
@@ -1212,6 +1220,11 @@ test("issue #367: --post-turn skips partial approval pauses, handles pause turns
           e.notice.type === "post_turn_error" &&
           e.notice.message.includes("timed out after 80ms"),
       ),
+    );
+    assert.equal(
+      parseMessages(JSON.parse(readFileSync(timeoutFile, "utf8"))).length,
+      2,
+      "deleted transcript from a timed-out hook must be restored on disk",
     );
 
     // 6. AbortSignal tears down a running --post-turn hook's PGID and emits no spurious post_turn_error

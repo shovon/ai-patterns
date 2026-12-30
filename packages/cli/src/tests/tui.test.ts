@@ -1862,6 +1862,54 @@ test("issue #367: extractToolResultOutput strips only tagged injected footers an
     assert.match(stopCap.getErr(), /\[harness\] error: ci gate failed/);
     const saved = parseMessages(JSON.parse(readFileSync(stopFile, "utf8")));
     assert.equal(saved.length, 2, "committed final turn must be preserved after exit 2");
+
+    // Programmatic runPrint() with options.env and omitted options.tools still forwards options.env to default bash
+    let seenBashEnv = "";
+    let envTurn = 0;
+    const envFactory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ messages }) {
+        envTurn++;
+        if (envTurn === 1) {
+          yield {
+            type: "tool_call",
+            id: "env_c1",
+            name: "bash",
+            input: { command: 'printf "%s" "$CALLER_CUSTOM_ENV"' },
+          };
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        seenBashEnv = JSON.stringify(messages.at(-1));
+        yield textPart("env ok");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const envCatalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: envFactory },
+      {},
+    );
+    const envCap = capture();
+    const envCode = await runPrint(
+      dir,
+      envCatalog,
+      join(dir, "env.json"),
+      "check env",
+      "test/m1",
+      true,
+      {
+        quiet: true,
+        env: { ...process.env, CALLER_CUSTOM_ENV: "from-caller-env" },
+        stdout: envCap.stdout,
+        stderr: envCap.stderr,
+      },
+    );
+    assert.equal(envCode, 0);
+    assert.ok(seenBashEnv.includes("from-caller-env"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

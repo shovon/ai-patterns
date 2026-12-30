@@ -128,6 +128,7 @@ export type DiskSession = Session & {
     opts?: CommitOptions,
   ) => CommitOutcome;
   reconcile?: (opts?: ReconcileOptions) => CommitOutcome;
+  restoreDiskIfChanged?: () => boolean;
   accept: () => void;
   rollback: (err: unknown) => readonly AnyMessage[] | undefined;
 };
@@ -257,6 +258,17 @@ export function diskSession(
     }
   };
 
+  const restoreDiskIfChanged = (): boolean => {
+    try {
+      const current = readTranscript(file, undefined, true);
+      if (JSON.stringify(current) === JSON.stringify(disk)) return false;
+    } catch {
+      // File was deleted or corrupted on disk.
+    }
+    writeAtomic(file, disk);
+    return true;
+  };
+
   return {
     file,
     messages: () => live,
@@ -278,6 +290,8 @@ export function diskSession(
     commit,
 
     reconcile,
+
+    restoreDiskIfChanged,
 
     commitTurn(reply, results) {
       commit(reply, results);
