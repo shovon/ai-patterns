@@ -123,7 +123,7 @@ export type RunTrace = {
   readonly runTraceparent: () => string;
   /** W3C `TRACEPARENT` for the currently executing tool call, falling back to the run. */
   readonly activeToolTraceparent: () => string;
-  /** Stamps `ts` + trace IDs for `run_start` (idempotent on start timestamp for RPC resume). */
+  /** Stamps `ts` + trace IDs for `run_start` (monotonically clamped; reuses `traceId`/`runSpanId` on RPC resume). */
   readonly startRun: () => TraceFields;
   /** Stamps `ts` + trace IDs for `run_end` (monotonically >= run start timestamp). */
   readonly endRun: () => TraceFields;
@@ -150,15 +150,15 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
   const flags = parsed?.flags ?? "01";
   const runSpanId = makeSpanId();
 
-  let runStartTs: number | undefined;
+  let lastTs: number | undefined;
   let activeTurnSpanId: string | undefined;
-  let activeTurnStartTs: number | undefined;
   let activeToolSpanId: string | undefined;
-  const toolSpans = new Map<string, { readonly spanId: string; startTs?: number }>();
+  const toolSpans = new Map<string, string>();
 
-  const clampTs = (floor?: number): number => {
+  const nextTs = (): number => {
     const t = now();
-    return floor !== undefined && t < floor ? floor : t;
+    lastTs = lastTs !== undefined && t < lastTs ? lastTs : t;
+    return lastTs;
   };
 
   const runFields = (ts: number): TraceFields => ({
@@ -175,13 +175,13 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
     parentSpanId: runSpanId,
   });
 
-  const ensureToolSpan = (callId: string): { readonly spanId: string; startTs?: number } => {
-    let entry = toolSpans.get(callId);
-    if (!entry) {
-      entry = { spanId: makeSpanId() };
-      toolSpans.set(callId, entry);
+  const ensureToolSpan = (callId: string): string => {
+    let spanId = toolSpans.get(callId);
+    if (!spanId) {
+      spanId = makeSpanId();
+      toolSpans.set(callId, spanId);
     }
-    return entry;
+    return spanId;
   };
 
   return {
@@ -196,28 +196,24 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
       formatTraceparent(traceId, activeToolSpanId ?? runSpanId, flags),
 
     startRun() {
-      const ts = clampTs(runStartTs);
-      runStartTs ??= ts;
-      return runFields(ts);
+      return runFields(nextTs());
     },
 
     endRun() {
-      const ts = clampTs(runStartTs);
       activeTurnSpanId = undefined;
-      activeTurnStartTs = undefined;
       activeToolSpanId = undefined;
-      return runFields(ts);
+      return runFields(nextTs());
     },
 
     beginTool(callId) {
-      const entry = ensureToolSpan(callId);
-      activeToolSpanId = entry.spanId;
-      return entry.spanId;
+      const spanId = ensureToolSpan(callId);
+      activeToolSpanId = spanId;
+      return spanId;
     },
 
     endTool(callId) {
-      const entry = toolSpans.get(callId);
-      if (entry && activeToolSpanId === entry.spanId) {
+      const spanId = toolSpans.get(callId);
+      if (spanId && activeToolSpanId === spanId) {
         activeToolSpanId = undefined;
       }
     },
@@ -225,60 +221,53 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
     stampEvent(ev) {
       switch (ev.type) {
         case "turn_start": {
-          const ts = clampTs(runStartTs);
           const spanId = makeSpanId();
           activeTurnSpanId = spanId;
-          activeTurnStartTs = ts;
-          return childFields(ts, spanId);
+          return childFields(nextTs(), spanId);
         }
         case "reasoning_delta":
         case "text_delta":
         case "tool_call": {
           if (activeTurnSpanId) {
-            return childFields(clampTs(activeTurnStartTs), activeTurnSpanId);
+            return childFields(nextTs(), activeTurnSpanId);
           }
-          return runFields(clampTs(runStartTs));
+          return runFields(nextTs());
         }
         case "turn_end": {
           if (activeTurnSpanId) {
             const spanId = activeTurnSpanId;
-            const ts = clampTs(activeTurnStartTs);
             activeTurnSpanId = undefined;
-            activeTurnStartTs = undefined;
-            return childFields(ts, spanId);
+            return childFields(nextTs(), spanId);
           }
-          return runFields(clampTs(runStartTs));
+          return runFields(nextTs());
         }
         case "tool_start": {
-          const entry = ensureToolSpan(ev.call.id);
-          const ts = clampTs(runStartTs);
-          entry.startTs = ts;
-          return childFields(ts, entry.spanId);
+          const spanId = ensureToolSpan(ev.call.id);
+          return childFields(nextTs(), spanId);
         }
         case "tool_output": {
-          const entry = toolSpans.get(ev.callId);
-          if (entry) {
-            return childFields(clampTs(entry.startTs ?? runStartTs), entry.spanId);
+          const spanId = toolSpans.get(ev.callId);
+          if (spanId) {
+            return childFields(nextTs(), spanId);
           }
-          return runFields(clampTs(runStartTs));
+          return runFields(nextTs());
         }
         case "tool_done": {
-          const entry = ensureToolSpan(ev.call.id);
-          const ts = clampTs(entry.startTs ?? runStartTs);
+          const spanId = ensureToolSpan(ev.call.id);
           toolSpans.delete(ev.call.id);
-          if (activeToolSpanId === entry.spanId) {
+          if (activeToolSpanId === spanId) {
             activeToolSpanId = undefined;
           }
-          return childFields(ts, entry.spanId);
+          return childFields(nextTs(), spanId);
         }
         case "notice": {
           if (activeTurnSpanId) {
-            return childFields(clampTs(activeTurnStartTs), activeTurnSpanId);
+            return childFields(nextTs(), activeTurnSpanId);
           }
-          return runFields(clampTs(runStartTs));
+          return runFields(nextTs());
         }
         case "approval_needed":
-          return runFields(clampTs(runStartTs));
+          return runFields(nextTs());
       }
     },
   };

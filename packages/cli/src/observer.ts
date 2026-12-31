@@ -162,6 +162,7 @@ function spawnObserver(
 
   let closed = false;
   let disposing = false;
+  let killedByDispose = false;
   let warnedExit = false;
   let warnedDrop = false;
   let paused = false;
@@ -245,7 +246,7 @@ function spawnObserver(
       queuedBytes = 0;
       paused = false;
       notifyDrained();
-      if (!disposing && !warnedExit) {
+      if (!warnedExit) {
         warnedExit = true;
         warn(`${label} failed: ${err.message}`);
       }
@@ -260,7 +261,8 @@ function spawnObserver(
       queuedBytes = 0;
       paused = false;
       notifyDrained();
-      if (!disposing && !warnedExit) {
+      const expectedCleanClose = killedByDispose || (disposing && code === 0);
+      if (!expectedCleanClose && !warnedExit) {
         warnedExit = true;
         const reason =
           code !== null
@@ -332,44 +334,37 @@ function spawnObserver(
         }
       }
 
-      // Wait up to `disposeGraceMs` for EOF flush, then escalate SIGTERM -> SIGKILL.
-      let exited = false;
-      await Promise.race([
-        closePromise.then(() => {
-          exited = true;
-        }),
-        new Promise<void>((resolveGrace) => {
-          const t = setTimeout(resolveGrace, disposeGraceMs);
+      const waitForClose = (ms: number): Promise<boolean> => {
+        if (closed) return Promise.resolve(true);
+        return new Promise<boolean>((resolveWait) => {
+          let settled = false;
+          const finish = (exited: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(t);
+            resolveWait(exited);
+          };
+          const t = setTimeout(() => finish(false), ms);
           t.unref();
-        }),
-      ]);
+          void closePromise.then(() => finish(true));
+        });
+      };
+
+      // Wait up to `disposeGraceMs` for EOF flush, then escalate SIGTERM -> SIGKILL.
+      const exited = await waitForClose(disposeGraceMs);
 
       if (!exited && !closed) {
+        killedByDispose = true;
         if (isWin) {
-          terminateProcessTree(child.pid, "SIGKILL");
+          terminateProcessTree(child.pid, "SIGKILL", platform);
         } else {
-          terminateProcessTree(child.pid, "SIGTERM");
-          let termExited = false;
-          await Promise.race([
-            closePromise.then(() => {
-              termExited = true;
-            }),
-            new Promise<void>((resolveKill) => {
-              const t = setTimeout(resolveKill, 250);
-              t.unref();
-            }),
-          ]);
+          terminateProcessTree(child.pid, "SIGTERM", platform);
+          const termExited = await waitForClose(250);
           if (!termExited && !closed) {
-            terminateProcessTree(child.pid, "SIGKILL");
+            terminateProcessTree(child.pid, "SIGKILL", platform);
           }
         }
-        await Promise.race([
-          closePromise,
-          new Promise<void>((resolveFinal) => {
-            const t = setTimeout(resolveFinal, 250);
-            t.unref();
-          }),
-        ]);
+        await waitForClose(250);
       }
     })();
     return disposePromise;

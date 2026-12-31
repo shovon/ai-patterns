@@ -674,13 +674,16 @@ Because OTLP/HTTP JSON is plain JSON over `fetch()`, any OTLP backend (Jaeger, G
 // ~/.local/bin/aip-otel (chmod +x) — zero-dep OTLP/HTTP JSON monitor for `aip --observer`
 import { StringDecoder } from "node:string_decoder";
 
-const rawEndpoint =
-  process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
-  process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-if (!rawEndpoint) process.exit(0);
-const endpoint = rawEndpoint.endsWith("/v1/traces")
-  ? rawEndpoint
-  : `${rawEndpoint.replace(/\/+$/, "")}/v1/traces`;
+const tracesEndpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim();
+const baseEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+const endpoint = tracesEndpoint
+  ? tracesEndpoint
+  : baseEndpoint
+    ? baseEndpoint.endsWith("/v1/traces")
+      ? baseEndpoint
+      : `${baseEndpoint.replace(/\/+$/, "")}/v1/traces`
+    : undefined;
+if (!endpoint) process.exit(0);
 
 const headers = { "content-type": "application/json" };
 for (const pair of (process.env.OTEL_EXPORTER_OTLP_HEADERS ?? "").split(",")) {
@@ -718,9 +721,70 @@ const ship = (span) => {
   p.finally(() => inFlight.delete(p));
 };
 
+const closeOrphanChildren = (runSpanId, endTs, status, errorMsg) => {
+  const spanStatus = status === "error"
+    ? { code: 2, message: errorMsg ?? "error" }
+    : { code: 2, message: status };
+  for (const [id, t] of openTurns) {
+    if (t.parentSpanId !== runSpanId) continue;
+    openTurns.delete(id);
+    const attrs = [attr("gen_ai.operation.name", "chat"), attr("aip.turn", t.turn)];
+    if (t.ttftMs !== undefined) attrs.push(attr("gen_ai.client.ttft_ms", t.ttftMs));
+    if (capture && t.text) attrs.push(attr("gen_ai.output.text", t.text.slice(0, 8000)));
+    ship({
+      traceId: t.traceId, spanId: t.spanId, parentSpanId: t.parentSpanId,
+      name: `chat turn ${t.turn}`, kind: 3,
+      startTimeUnixNano: ns(t.ts), endTimeUnixNano: ns(endTs),
+      attributes: attrs, events: t.events, status: spanStatus,
+    });
+  }
+  for (const [id, tool] of openTools) {
+    if (tool.parentSpanId !== runSpanId) continue;
+    openTools.delete(id);
+    const attrs = [
+      attr("gen_ai.operation.name", "execute_tool"),
+      attr("gen_ai.tool.name", tool.call.name),
+      attr("gen_ai.tool.call.id", tool.call.id),
+    ];
+    if (capture) attrs.push(attr("gen_ai.tool.call.arguments", JSON.stringify(tool.call.input ?? {}).slice(0, 4000)));
+    ship({
+      traceId: tool.traceId, spanId: tool.spanId, parentSpanId: tool.parentSpanId,
+      name: `execute_tool ${tool.call.name}`, kind: 1,
+      startTimeUnixNano: ns(tool.ts), endTimeUnixNano: ns(endTs),
+      attributes: attrs, status: spanStatus,
+    });
+  }
+};
+
+const finishRun = (r, endTs, status, stats, errorMsg) => {
+  closeOrphanChildren(r.spanId, endTs, status, errorMsg);
+  const attrs = [
+    attr("gen_ai.operation.name", "invoke_agent"),
+    attr("gen_ai.request.model", r.model),
+    attr("aip.status", status),
+    attr("aip.cost.usd", stats?.dollars ?? 0),
+  ];
+  if (capture && r.input !== undefined) {
+    attrs.push(attr("aip.input", typeof r.input === "string" ? r.input.slice(0, 8000) : JSON.stringify(r.input).slice(0, 8000)));
+  }
+  ship({
+    traceId: r.traceId, spanId: r.spanId, ...(r.parentSpanId ? { parentSpanId: r.parentSpanId } : {}),
+    name: `invoke_agent ${r.model}`, kind: 1,
+    startTimeUnixNano: ns(r.ts), endTimeUnixNano: ns(endTs),
+    attributes: attrs, events: r.events,
+    status: status === "error" ? { code: 2, message: errorMsg ?? "error" } : { code: 1 },
+  });
+};
+
 const handle = (ev) => {
   if (ev.type === "run_start") {
-    openRuns.set(ev.spanId, { ...ev, events: [] });
+    const existing = openRuns.get(ev.spanId);
+    if (existing) {
+      existing.events.push({ timeUnixNano: ns(ev.ts), name: "run_resumed" });
+      existing.lastTs = ev.ts;
+    } else {
+      openRuns.set(ev.spanId, { ...ev, lastTs: ev.ts, events: [] });
+    }
   } else if (ev.type === "turn_start") {
     openTurns.set(ev.spanId, { ...ev, text: "", events: [] });
   } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta" || ev.type === "tool_call") && openTurns.has(ev.spanId)) {
@@ -769,23 +833,14 @@ const handle = (ev) => {
     });
   } else if (ev.type === "run_end" && openRuns.has(ev.spanId)) {
     const r = openRuns.get(ev.spanId);
-    openRuns.delete(ev.spanId);
-    const attrs = [
-      attr("gen_ai.operation.name", "invoke_agent"),
-      attr("gen_ai.request.model", r.model),
-      attr("aip.status", ev.status),
-      attr("aip.cost.usd", ev.stats?.dollars ?? 0),
-    ];
-    if (capture && r.input !== undefined) {
-      attrs.push(attr("aip.input", typeof r.input === "string" ? r.input.slice(0, 8000) : JSON.stringify(r.input).slice(0, 8000)));
+    if (ev.status === "approval_needed") {
+      r.events.push({ timeUnixNano: ns(ev.ts), name: "approval_needed" });
+      r.lastTs = ev.ts;
+      r.lastStats = ev.stats;
+      return;
     }
-    ship({
-      traceId: ev.traceId, spanId: ev.spanId, ...(r.parentSpanId ? { parentSpanId: r.parentSpanId } : {}),
-      name: `invoke_agent ${r.model}`, kind: 1,
-      startTimeUnixNano: ns(r.ts), endTimeUnixNano: ns(ev.ts),
-      attributes: attrs, events: r.events,
-      status: ev.status === "error" ? { code: 2, message: ev.error ?? "error" } : { code: 1 },
-    });
+    openRuns.delete(ev.spanId);
+    finishRun(r, ev.ts, ev.status, ev.stats, ev.error);
   }
 };
 
@@ -802,6 +857,10 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", async () => {
   buf += dec.end();
   if (buf.trim()) try { handle(JSON.parse(buf.trim())); } catch {}
+  for (const r of [...openRuns.values()]) {
+    openRuns.delete(r.spanId);
+    finishRun(r, r.lastTs ?? r.ts, "approval_needed", r.lastStats);
+  }
   await Promise.allSettled([...inFlight]);
 });
 ```

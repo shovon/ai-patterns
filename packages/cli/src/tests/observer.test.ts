@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
-  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -132,8 +131,8 @@ test("issue #387: parseTraceparent, formatTraceparent, sanitizePromptInput, and 
     ],
   );
 
-  // Monotonic clock clamping & span hierarchy
-  const ticks = [1000, 950, 1020, 1010, 1050, 1040, 1060];
+  // Run-wide monotonic clock clamping & span hierarchy
+  const ticks = [1000, 950, 1020, 1010, 1050, 1040, 1030];
   let tickIdx = 0;
   let spanSeq = 0;
   const trace = createRunTrace({
@@ -148,7 +147,7 @@ test("issue #387: parseTraceparent, formatTraceparent, sanitizePromptInput, and 
   const rs = trace.startRun();
   assert.equal(rs.ts, 1000);
   const ts1 = trace.stampEvent({ type: "turn_start" });
-  assert.equal(ts1.ts, 1000, "clamped >= runStartTs when clock steps backwards");
+  assert.equal(ts1.ts, 1000, "clamped >= lastTs when clock steps backwards");
   assert.equal(ts1.spanId, "0000000000000002");
   assert.equal(ts1.parentSpanId, trace.runSpanId);
 
@@ -157,7 +156,7 @@ test("issue #387: parseTraceparent, formatTraceparent, sanitizePromptInput, and 
   assert.equal(delta.spanId, ts1.spanId);
 
   const te1 = trace.stampEvent({ type: "turn_end" });
-  assert.equal(te1.ts, 1010);
+  assert.equal(te1.ts, 1020, "turn_end clamped >= text_delta.ts (TTFT <= turn duration)");
   assert.equal(te1.spanId, ts1.spanId);
 
   const toolSpan = trace.beginTool("call_1");
@@ -182,7 +181,7 @@ test("issue #387: parseTraceparent, formatTraceparent, sanitizePromptInput, and 
 
   const re = trace.endRun();
   assert.equal(re.spanId, trace.runSpanId);
-  assert.equal(re.ts, 1060);
+  assert.equal(re.ts, 1050, "run_end clamped >= child tool_done.ts when clock steps backwards");
 });
 
 test("issue #387: observer command parsing, AIP_OBSERVER encoding/decoding, precedence, and CLI flags", () => {
@@ -570,7 +569,6 @@ test("issue #387: RPC preserves traceId/runSpanId across approval_needed -> resu
 test("issue #387: end-to-end nested child run correlates under parent MCP tool span via _meta.aip.traceparent, inherited AIP_OBSERVER, and --post-turn TRACEPARENT", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aip-observer-nested-"));
   try {
-    const parentObsFile = join(dir, "parent-obs.jsonl");
     const childObsDir = join(dir, "child-obs");
     const postTurnDump = join(dir, "post-turn.json");
 
@@ -821,7 +819,6 @@ writeFileSync(${JSON.stringify(postTurnDump)}, JSON.stringify({
     assert.equal(postTurnInfo.envTraceparent, expectedRunTp);
     assert.equal(postTurnInfo.ctxTraceparent, expectedRunTp);
     assert.equal(postTurnInfo.envAipObserver, encodedObs);
-    assert.equal(existsSync(parentObsFile), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -905,7 +902,109 @@ test("issue #387: observers fail soft on crash and stalled backpressure, and bin
       AIP_OBSERVER: "[not-valid-json",
     });
     assert.equal(badEnv.code, 0);
-    assert.match(badEnv.stderr, /ignoring invalid AIP_OBSERVER/i);
+    assert.match(badEnv.stderr, /\[observer\] warning: ignoring invalid AIP_OBSERVER/i);
+
+    // 4. Fast-exit ENOENT spawn error still warns even when dispose() begins immediately
+    let enoentWarn = "";
+    const missingBin = join(dir, "missing-observer-bin");
+    const enoentObs = startObservers([JSON.stringify(missingBin)], {
+      cwd: dir,
+      env: process.env,
+      stderr: { write: (s: string | Uint8Array) => ((enoentWarn += String(s)), true) },
+    });
+    await enoentObs.dispose();
+    assert.match(enoentWarn, /\[observer\] warning:.*missing-observer-bin.*(ENOENT|EACCES|EPERM)/);
+
+    // 5. Non-zero exit during stdin EOF flush (after dispose() begins) still warns with rolling stderr
+    const flushFailScript = join(dir, "flush-fail.mjs");
+    writeFileSync(
+      flushFailScript,
+      `
+process.stdin.resume();
+process.stdin.on("end", () => {
+  process.stderr.write("flush HTTP 500\\n");
+  process.exit(3);
+});
+`,
+      "utf8",
+    );
+    let flushWarn = "";
+    const flushFailObs = startObservers(
+      [`${JSON.stringify(process.execPath)} ${JSON.stringify(flushFailScript)}`],
+      {
+        cwd: dir,
+        env: process.env,
+        stderr: { write: (s: string | Uint8Array) => ((flushWarn += String(s)), true) },
+      },
+    );
+    flushFailObs.emit({ type: "run_start" });
+    await flushFailObs.dispose();
+    assert.match(flushWarn, /\[observer\] warning:.*exited 3.*flush HTTP 500/);
+
+    // 6. runPrint with --emit-messages + --observer omits unsanitized messages (raw base64) from observer run_end
+    const obsRecords: Record<string, unknown>[] = [];
+    const memObserver = {
+      emit: (rec: unknown) => {
+        obsRecords.push(rec as Record<string, unknown>);
+      },
+      dispose: async () => {},
+    };
+    const imgB64 = Buffer.from("secret-raw-base64-image-bytes").toString("base64");
+    const okCatalog = makeCatalog(async function* () {
+      yield textPart("saw image");
+      yield { type: "end", reason: "stop", usage: { input: 5, output: 3 } };
+    });
+    let emitMessagesOut = "";
+    const okCode = await runPrint(
+      dir,
+      okCatalog,
+      join(dir, "emit-msg.json"),
+      [
+        { type: "text", text: "check" },
+        { type: "file", mediaType: "image/png", data: imgB64 },
+      ],
+      "test/m1",
+      true,
+      {
+        quiet: true,
+        emitMessages: true,
+        observer: memObserver,
+        stdout: { write: (s: string | Uint8Array) => ((emitMessagesOut += String(s)), true) },
+        stderr: { write: () => true },
+      },
+    );
+    assert.equal(okCode, 0);
+    assert.ok(emitMessagesOut.includes(imgB64), "stdout --emit-messages still contains full transcript");
+    const okRunEnd = obsRecords.find((r) => r.type === "run_end")!;
+    assert.ok(okRunEnd);
+    assert.equal("messages" in okRunEnd, false, "observer run_end must omit messages");
+    assert.equal(JSON.stringify(obsRecords).includes(imgB64), false, "observer stream must never include raw base64");
+
+    // Also verify catalog.resolve error path omits messages from observer run_end
+    const errObsRecords: Record<string, unknown>[] = [];
+    const errCode = await runPrint(
+      dir,
+      okCatalog,
+      join(dir, "emit-msg.json"),
+      "fail resolve",
+      "no-such-provider/model",
+      true,
+      {
+        quiet: true,
+        emitMessages: true,
+        emitEvents: true,
+        observer: {
+          emit: (rec: unknown) => errObsRecords.push(rec as Record<string, unknown>),
+          dispose: async () => {},
+        },
+        stdout: { write: () => true },
+        stderr: { write: () => true },
+      },
+    );
+    assert.equal(errCode, 1);
+    const errRunEnd = errObsRecords.find((r) => r.type === "run_end")!;
+    assert.ok(errRunEnd);
+    assert.equal("messages" in errRunEnd, false, "observer run_end on resolve error must omit messages");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1032,6 +1131,103 @@ globalThis.fetch = async (url, init) => {
       assert.equal(c.parentSpanId, root.spanId);
       assert.ok(BigInt(c.endTimeUnixNano) >= BigInt(c.startTimeUnixNano));
     }
+
+    // Also verify: (a) OTEL_EXPORTER_OTLP_TRACES_ENDPOINT custom URL is preserved verbatim,
+    // (b) RPC approval_needed -> resume emits ONE root invoke_agent span (no duplicate traceId+spanId),
+    // and (c) a failed turn without turn_end closes and ships with error status.
+    const captured2 = join(dir, "otlp-posts-2.jsonl");
+    const fetchShim2 = join(dir, "fetch-shim-2.mjs");
+    writeFileSync(
+      fetchShim2,
+      `
+import { appendFileSync } from "node:fs";
+globalThis.fetch = async (url, init) => {
+  appendFileSync(${JSON.stringify(captured2)}, JSON.stringify({
+    url: String(url),
+    body: JSON.parse(String(init?.body ?? "{}")),
+  }) + "\\n", "utf8");
+  return new Response("{}", { status: 200 });
+};
+`,
+      "utf8",
+    );
+    const customUrl = "http://127.0.0.1:4318/custom/ingest?token=abc";
+    const obsCmd2 = `${JSON.stringify(process.execPath)} --import ${JSON.stringify(pathToFileURL(fetchShim2).href)} ${JSON.stringify(otelScript)}`;
+    const obs2 = startObservers([obsCmd2], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: customUrl,
+        OTEL_EXPORTER_OTLP_ENDPOINT: "http://should-not-be-used:4318",
+      },
+    });
+    const traceA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const runA = "1111111111111111";
+    const turnA = "2222222222222222";
+    // Simulate RPC pause -> resume sharing (traceA, runA)
+    obs2.emit({ type: "run_start", ts: 1000, traceId: traceA, spanId: runA, model: "test/m1", sessionId: "s1", cwd: dir, input: "do thing" });
+    obs2.emit({ type: "turn_start", ts: 1010, traceId: traceA, spanId: turnA, parentSpanId: runA, turn: 1 });
+    obs2.emit({ type: "turn_end", ts: 1020, traceId: traceA, spanId: turnA, parentSpanId: runA, end: { reason: "stop", usage: { input: 5, output: 2 } } });
+    obs2.emit({ type: "run_end", ts: 1025, traceId: traceA, spanId: runA, status: "approval_needed", stats: { turn: 1, context: 5, in: 5, cached: 0, out: 2, dollars: 0.01, elapsedMs: 25 } });
+    obs2.emit({ type: "run_start", ts: 1050, traceId: traceA, spanId: runA, model: "test/m1", sessionId: "s1", cwd: dir });
+    obs2.emit({ type: "run_end", ts: 1100, traceId: traceA, spanId: runA, status: "done", stats: { turn: 2, context: 10, in: 10, cached: 0, out: 5, dollars: 0.02, elapsedMs: 100 } });
+
+    // Simulate failed turn without turn_end before run_end(error)
+    const traceB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const runB = "3333333333333333";
+    const turnB = "4444444444444444";
+    obs2.emit({ type: "run_start", ts: 2000, traceId: traceB, spanId: runB, model: "test/m1", sessionId: "s1", cwd: dir, input: "boom" });
+    obs2.emit({ type: "turn_start", ts: 2010, traceId: traceB, spanId: turnB, parentSpanId: runB, turn: 1 });
+    obs2.emit({ type: "notice", ts: 2020, traceId: traceB, spanId: turnB, parentSpanId: runB, notice: { type: "retry_transient", attempt: 1, max: 2, error: "503" } });
+    obs2.emit({ type: "run_end", ts: 2050, traceId: traceB, spanId: runB, status: "error", error: "503 unavailable", stats: { turn: 1, context: 0, in: 0, cached: 0, out: 0, dollars: 0, elapsedMs: 50 } });
+    await obs2.dispose();
+
+    const posts2 = parseJsonl(readFileSync(captured2, "utf8")) as Array<{
+      url: string;
+      body: {
+        resourceSpans: Array<{
+          scopeSpans: Array<{
+            spans: Array<{
+              traceId: string;
+              spanId: string;
+              parentSpanId?: string;
+              name: string;
+              startTimeUnixNano: string;
+              endTimeUnixNano: string;
+              attributes: Array<{ key: string; value: Record<string, unknown> }>;
+              events?: Array<{ name: string }>;
+              status?: { code: number; message?: string };
+            }>;
+          }>;
+        }>;
+      };
+    }>;
+
+    for (const p of posts2) {
+      assert.equal(p.url, customUrl, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must not be rewritten");
+    }
+    const spans2 = posts2.map((p) => p.body.resourceSpans[0]!.scopeSpans[0]!.spans[0]!);
+    const rootASpans = spans2.filter((s) => s.traceId === traceA && s.spanId === runA);
+    assert.equal(rootASpans.length, 1, "RPC pause -> resume must emit exactly one root span");
+    assert.equal(rootASpans[0]!.startTimeUnixNano, "1000000000");
+    assert.equal(rootASpans[0]!.endTimeUnixNano, "1100000000");
+    assert.deepEqual(
+      rootASpans[0]!.events?.map((e) => e.name),
+      ["approval_needed", "run_resumed"],
+    );
+    assert.ok(
+      rootASpans[0]!.attributes.some((a) => a.key === "aip.input" && a.value.stringValue === "do thing"),
+      "resumed root span preserves original prompt input",
+    );
+
+    const failedTurn = spans2.find((s) => s.traceId === traceB && s.spanId === turnB);
+    assert.ok(failedTurn, "failed turn without turn_end must still be closed and shipped");
+    assert.equal(failedTurn.status?.code, 2);
+    assert.equal(failedTurn.endTimeUnixNano, "2050000000");
+    assert.deepEqual(
+      failedTurn.events?.map((e) => e.name),
+      ["retry_transient"],
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

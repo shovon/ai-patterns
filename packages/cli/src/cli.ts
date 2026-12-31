@@ -605,32 +605,40 @@ export async function runPrint(
     stderr.write(`[harness] error: ${errMsg}\n`);
     const endTrace = runTrace.endRun();
     if (emitResult || emitEvents || observer) {
-      let existingMessages: readonly AnyMessage[] | undefined;
-      if (emitMessages) {
-        try {
-          existingMessages = stripForStorage(readTranscript(sessionFile));
-        } catch {
-          existingMessages = [];
-        }
-      }
-      const outcome: PrintResult = {
+      const baseOutcome: PrintResult = {
         status: "error",
         text: "",
         ...(!ephemeral && { sessionFile }),
         stats: { ...EMPTY_SPENT, elapsedMs: 0 },
         error: errMsg,
-        ...(emitMessages && { messages: existingMessages ?? [] }),
       };
-      const runEndEv: PrintRunEndEvent = {
+      observer?.emit({
         type: "run_end",
         ...endTrace,
-        ...outcome,
-      };
-      observer?.emit(runEndEv);
-      if (emitEvents) {
-        await writeEvent(runEndEv, undefined, true);
-      } else if (emitResult) {
-        await writeResult(outcome);
+        ...baseOutcome,
+      } satisfies PrintRunEndEvent);
+      if (emitResult || emitEvents) {
+        let existingMessages: readonly AnyMessage[] | undefined;
+        if (emitMessages) {
+          try {
+            existingMessages = stripForStorage(readTranscript(sessionFile));
+          } catch {
+            existingMessages = [];
+          }
+        }
+        const outcome: PrintResult = {
+          ...baseOutcome,
+          ...(emitMessages && { messages: existingMessages ?? [] }),
+        };
+        if (emitEvents) {
+          await writeEvent(
+            { type: "run_end", ...endTrace, ...outcome },
+            undefined,
+            true,
+          );
+        } else {
+          await writeResult(outcome);
+        }
       }
     }
     return 1;
@@ -867,9 +875,6 @@ export async function runPrint(
   ): Promise<void> => {
     const endTrace = runTrace.endRun();
     if (observer) {
-      const observerMsgs = emitMessages
-        ? stripForStorage(await runner.messages())
-        : undefined;
       observer.emit({
         type: "run_end",
         ...endTrace,
@@ -879,7 +884,6 @@ export async function runPrint(
         ...(!ephemeral && { sessionFile }),
         stats: runner.snapshot().stats,
         ...(error !== undefined && { error }),
-        ...(observerMsgs !== undefined && { messages: observerMsgs }),
       } satisfies PrintRunEndEvent);
     }
     if (brokenPipe) return;
@@ -1140,6 +1144,7 @@ export async function main(
   }
 
   let observerCommands: readonly string[] = [];
+  let observerWarning: string | undefined;
   try {
     observerCommands = resolveObserverCommands({
       ...(args.observers !== undefined && { cliObservers: args.observers }),
@@ -1147,19 +1152,24 @@ export async function main(
       env: baseEnv,
     });
   } catch (err) {
-    configWarnings.push(
-      `ignoring invalid AIP_OBSERVER: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    observerWarning = `ignoring invalid AIP_OBSERVER: ${err instanceof Error ? err.message : String(err)}`;
   }
   const observerEnv = encodeObserverEnv(observerCommands);
+
+  const emitStartupWarnings = () => {
+    for (const w of configWarnings) {
+      process.stderr.write(`[catalog] warning: ${w}\n`);
+    }
+    if (observerWarning) {
+      process.stderr.write(`[observer] warning: ${observerWarning}\n`);
+    }
+  };
 
   const envModel = process.env.AI_PATTERNS_MODEL?.trim() || undefined;
   const initialModel = args.model ?? envModel;
 
   if (args.listModels) {
-    for (const w of configWarnings) {
-      process.stderr.write(`[catalog] warning: ${w}\n`);
-    }
+    emitStartupWarnings();
     process.stdout.write(formatModelsList(catalog, initialModel));
     process.exit(0);
   }
@@ -1184,7 +1194,9 @@ export async function main(
         dotEnvLoaded: dotEnv.loaded,
         ...(dotEnv.error !== undefined && { dotEnvError: dotEnv.error }),
         sessionCount: listSessions(cwd, xdgPaths).length,
-        configWarnings,
+        configWarnings: observerWarning
+          ? [...configWarnings, observerWarning]
+          : configWarnings,
       }),
     );
     process.exit(0);
@@ -1242,9 +1254,7 @@ export async function main(
 
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
   if (args.mode === "rpc") {
-    for (const w of configWarnings) {
-      process.stderr.write(`[catalog] warning: ${w}\n`);
-    }
+    emitStartupWarnings();
     const { tools: activeTools, dispose: disposeTools } =
       await startConfiguredTools();
     const observer = startObservers(observerCommands, {
@@ -1339,9 +1349,7 @@ export async function main(
     process.exit(1);
   }
   if (!args.quiet) {
-    for (const w of configWarnings) {
-      process.stderr.write(`[catalog] warning: ${w}\n`);
-    }
+    emitStartupWarnings();
   }
 
   const { tools: activeTools, dispose: disposeTools } =
