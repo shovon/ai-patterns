@@ -596,7 +596,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
 | `~/.local/share/ai-patterns/history.json` | Persistent TUI Up-arrow prompt input history (`0600`) |
 
-`aip` snapshots the host environment before loading `./.env` from `--cwd` (stripping any inherited parent `AIP_*` metadata vars), so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash` or `--post-turn` subprocesses. Both `bash` and `--post-turn` inherit that pre-`./.env` host environment directly (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
+`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash` or `--post-turn` subprocesses. Both `bash` and `--post-turn` inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
 
 ## Composition Boundaries & Building Your Own Harness
 

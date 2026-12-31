@@ -145,7 +145,7 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean; pass `--no-session` for ephemeral runs).
 - **Prompt history:** `~/.local/share/ai-patterns/history.json` (mode `0600`, Up-arrow TUI input history across runs).
-- **Environment:** Reads `./.env` from `--cwd` for provider credentials only (host env is snapshotted first so workspace `.env` cannot alter XDG paths or `bash` subprocesses).
+- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `bash` and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
 
 ## Build Your Own Harness
 

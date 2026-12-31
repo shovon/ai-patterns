@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { textPart, type ToolCall } from "@ai-patterns/conversation";
 import { tool } from "@ai-patterns/agent-loop";
 import { assessBashCall } from "./bash-assess.ts";
-import { meterEnvVars } from "./meter.ts";
+import { meterEnvVars, stripAipEnv } from "./meter.ts";
 import type { HarnessTool } from "./tools.ts";
 
 export const MAX_OUTPUT_CHARS = 250_000;
@@ -201,7 +201,6 @@ export type BashToolOptions = {
 
 export const createBashTool = (options: BashToolOptions): HarnessTool => {
   const { cwd } = options;
-  const baseEnv = options.env ?? process.env;
   return {
     name: BASH_TOOL_SPEC.name,
     assess: (call) => assessBashCall(call, cwd),
@@ -209,7 +208,7 @@ export const createBashTool = (options: BashToolOptions): HarnessTool => {
       const exec =
         options.exec ??
         localExec(cwd, () => ({
-          ...baseEnv,
+          ...stripAipEnv(options.env ?? process.env),
           ...meterEnvVars(runtime.meterContext()),
         }));
       return bashWith(exec, (callId, chunk) => {

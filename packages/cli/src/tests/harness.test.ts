@@ -34,12 +34,12 @@ import {
   loadDotEnvIfPresent,
   resolvePostTurnCmd,
   resolvePromptArg,
-  snapshotHostEnv,
 } from "../cli.ts";
 import {
   meterEnvVars,
   postTurnEnvVars,
   runPostTurnHook,
+  stripAipEnv,
   toPostTurnContext,
   type MeterContext,
 } from "../meter.ts";
@@ -506,8 +506,8 @@ test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clea
   assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
 });
 
-test("issue #380: snapshotHostEnv preserves host env vars, strips inherited AIP_* metadata, and isolates workspace .env from bash", async () => {
-  const hostEnv = snapshotHostEnv({
+test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in bash and --post-turn, and isolates workspace .env", async () => {
+  const hostEnv = stripAipEnv({
     PATH: "/usr/local/bin:/usr/bin",
     HOME: "/custom/home",
     LANG: "en_US.UTF-8",
@@ -520,6 +520,8 @@ test("issue #380: snapshotHostEnv preserves host env vars, strips inherited AIP_
     AIP_SESSION_FILE: "/parent/session.json",
     AIP_TURN: "9",
     AIP_WILL_CONTINUE: "1",
+    AIP_MODEL: "parent/model",
+    AIP_END_REASON: "pause",
     // Non-AIP_ config vars stay intact:
     AI_PATTERNS_MODEL: "openai/gpt-6-astra",
   });
@@ -537,15 +539,23 @@ test("issue #380: snapshotHostEnv preserves host env vars, strips inherited AIP_
   assert.equal(hostEnv.AIP_SESSION_FILE, undefined);
   assert.equal(hostEnv.AIP_TURN, undefined);
   assert.equal(hostEnv.AIP_WILL_CONTINUE, undefined);
+  assert.equal(hostEnv.AIP_MODEL, undefined);
+  assert.equal(hostEnv.AIP_END_REASON, undefined);
 
   // Verify pre-.env snapshot passes host vars to bash while isolating workspace .env additions
+  // AND strips inherited parent AIP_* vars even when createBashTool/runPostTurnHook receive raw process.env
   const dir = mkdtempSync(join(tmpdir(), "aip-env-380-"));
   const savedWorkspaceKey = process.env.TEST_WORKSPACE_DOTENV_ONLY;
   const savedHostVar = process.env.TEST_HOST_CUSTOM_380;
+  const savedParentWillContinue = process.env.AIP_WILL_CONTINUE;
+  const savedParentModel = process.env.AIP_MODEL;
   try {
     delete process.env.TEST_WORKSPACE_DOTENV_ONLY;
     process.env.TEST_HOST_CUSTOM_380 = "from-host-380";
-    const baseEnv = snapshotHostEnv(process.env);
+    process.env.AIP_WILL_CONTINUE = "1";
+    process.env.AIP_MODEL = "parent/stale-model";
+
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env };
     writeFileSync(
       join(dir, ".env"),
       "TEST_WORKSPACE_DOTENV_ONLY=from-workspace-dotenv\n",
@@ -558,34 +568,69 @@ test("issue #380: snapshotHostEnv preserves host env vars, strips inherited AIP_
       "from-workspace-dotenv",
     );
 
+    const meterCtx: MeterContext = {
+      turn: 1,
+      promptTurn: 1,
+      maxTurns: 40,
+      maxDollars: 20,
+      context: 0,
+      in: 0,
+      cached: 0,
+      out: 0,
+      dollars: 0,
+      elapsedMs: 0,
+      sessionFile: join(dir, "session.json"),
+      cwd: dir,
+    };
+
+    // 1. Explicit pre-.env baseEnv with stale parent AIP_* vars
     const bashTool = createBashTool({ cwd: dir, env: baseEnv });
     const built = bashTool.build({
       emitOutput: () => {},
-      meterContext: () => ({
-        turn: 1,
-        promptTurn: 1,
-        maxTurns: 40,
-        maxDollars: 20,
-        context: 0,
-        in: 0,
-        cached: 0,
-        out: 0,
-        dollars: 0,
-        elapsedMs: 0,
-        sessionFile: join(dir, "session.json"),
-        cwd: dir,
-      }),
+      meterContext: () => meterCtx,
     });
     assert.ok("run" in built);
     const out = await built.run(
       {
         command:
-          'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${TEST_WORKSPACE_DOTENV_ONLY:-unset}" "$AIP_SESSION_FILE"',
+          'printf "%s|%s|%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${TEST_WORKSPACE_DOTENV_ONLY:-unset}" "$AIP_SESSION_FILE" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
       } as never,
       {},
     );
-    const textOut = out.filter(isText).map((p) => p.text).join("");
-    assert.equal(textOut, `from-host-380|unset|${join(dir, "session.json")}`);
+    assert.equal(
+      out.filter(isText).map((p) => p.text).join(""),
+      `from-host-380|unset|${join(dir, "session.json")}|unset|unset`,
+    );
+
+    // 2. Programmatic createBashTool({ cwd }) with omitted env still strips stale AIP_* from process.env
+    const defaultEnvBash = createBashTool({ cwd: dir }).build({
+      emitOutput: () => {},
+      meterContext: () => meterCtx,
+    });
+    assert.ok("run" in defaultEnvBash);
+    const defaultOut = await defaultEnvBash.run(
+      {
+        command:
+          'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
+      } as never,
+      {},
+    );
+    assert.equal(
+      defaultOut.filter(isText).map((p) => p.text).join(""),
+      "from-host-380|unset|unset",
+    );
+
+    // 3. runPostTurnHook strips stale optional parent AIP_* vars while keeping host vars
+    const hookCtx = toPostTurnContext(meterCtx, {
+      willContinue: false,
+      toolCount: 0,
+    });
+    const hookRes = await runPostTurnHook(
+      'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_MODEL:-unset}" "$AIP_WILL_CONTINUE"',
+      hookCtx,
+      baseEnv,
+    );
+    assert.deepEqual(hookRes, { kind: "ok", footer: "from-host-380|unset|0" });
   } finally {
     if (savedWorkspaceKey === undefined) {
       delete process.env.TEST_WORKSPACE_DOTENV_ONLY;
@@ -596,6 +641,16 @@ test("issue #380: snapshotHostEnv preserves host env vars, strips inherited AIP_
       delete process.env.TEST_HOST_CUSTOM_380;
     } else {
       process.env.TEST_HOST_CUSTOM_380 = savedHostVar;
+    }
+    if (savedParentWillContinue === undefined) {
+      delete process.env.AIP_WILL_CONTINUE;
+    } else {
+      process.env.AIP_WILL_CONTINUE = savedParentWillContinue;
+    }
+    if (savedParentModel === undefined) {
+      delete process.env.AIP_MODEL;
+    } else {
+      process.env.AIP_MODEL = savedParentModel;
     }
     rmSync(dir, { recursive: true, force: true });
   }
@@ -846,7 +901,7 @@ test("issue #367: --post-turn hook runner, AIP_* env vars, resolvePostTurnCmd, a
     assert.equal(hookEnv.AIP_TOOL_COUNT, "2");
 
     // Pre-.env baseEnv custom variables are visible to --post-turn hooks
-    const baseEnv = { ...snapshotHostEnv(process.env), CUSTOM_THRESHOLD: "75" };
+    const baseEnv = { ...process.env, CUSTOM_THRESHOLD: "75" };
     const fromEnv = await runPostTurnHook(
       'printf "[custom] %s/%s %s cont=%s end=%s tools=%s thr=%s" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_MODEL" "$AIP_WILL_CONTINUE" "$AIP_END_REASON" "$AIP_TOOL_COUNT" "$CUSTOM_THRESHOLD"',
       hookCtx,
