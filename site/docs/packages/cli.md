@@ -407,7 +407,7 @@ done
 
 - **Idempotent completion:** Retrying prompt-less `--resume <path>` or `-c` after the final `model` turn is already committed exits `0` without calling the LLM, re-emitting the final text, `--emit-result`, `--emit-messages`, or balanced `run_start` → `run_end` (`status: "done"`, `EMPTY_SPENT`) for `--emit-events` / `--observer`. Empty sessions (`[]`) and `-c` with no prior sessions still fail fast (`exit 1`).
 - **Recovering a `SIGKILL`ed mid-batch session in `--mode rpc`:** Because RPC `continue` rejects transcripts that have pending tool calls (`runner.pendingApproval()`), recover a session crashed mid-tool in `--mode rpc` via `load_session` / `get_state` (read `pendingApproval.id`) → `resume`, not `continue`.
-- **Budget & rollback safety:** `--max-turns` counts turns since the last `user` message across restarts (raise `--max-turns` on retry to grant additional turns). Graceful `SIGINT`/`SIGTERM` during `tool_1` rolls back to the pre-prompt snapshot via `createThread()`, while aborting during `tool_2` preserves `tool_1`'s committed result.
+- **Budget & rollback safety:** `--max-turns` counts turns since the last `user` message across restarts (raise `--max-turns` on retry to grant additional turns). Graceful `SIGINT`/`SIGTERM` during turn 1's `tool_1` (before any tool in the prompt has completed) rolls back to the pre-prompt snapshot via `createThread()`, whereas aborting during `tool_2` or on turn 2+ preserves already-committed work and records failed `ToolResult`s for pending calls.
 - **External tool/workflow handoff (`--messages`):** Piping an `AnyMessage[]` ending in `from: "tool"` (or pending `tool_call` / `pause`) into `aip --messages --emit-messages` with no positional prompt continues straight from the tool results—useful when an external durable workflow executes tools and feeds `ToolResult`s back into `aip`.
 - **Persisted `end: "pause"` caveat:** Because `stripForStorage()` strips `m.details` and `native` blocks on disk, Gemini `requires_continuation` (`details.gemini.continuation_token`) and Anthropic native-only `pause_turn` blocks cannot survive a full process restart.
 
@@ -667,25 +667,31 @@ while IFS= read -r line; do
     tools/call)
       service=$(jq -r '.params.arguments.service // empty' <<<"$line")
       sha=$(jq -r '.params.arguments.sha // empty' <<<"$line")
-      # Scope key by (sessionFile, callId) to avoid collisions across providers that reuse call_0/call_1
-      key=$(jq -rn --argjson m "$(jq -c '.params._meta.aip // {}' <<<"$line")" \
-        '[$m.sessionFile // "", $m.callId // ""] | @json' | shasum -a 256 | awk '{print $1}')
-      cache_file="$CACHE_DIR/$key.json"
-
-      if [ -f "$cache_file" ]; then
-        jq -cn --argjson id "$id" --slurpfile res "$cache_file" '{jsonrpc:"2.0",id:$id,result:$res[0]}'
-        continue
+      session_file=$(jq -r '.params._meta.aip.sessionFile // empty' <<<"$line")
+      call_id=$(jq -r '.params._meta.aip.callId // empty' <<<"$line")
+      # Only memoize / send Idempotency-Key when callId is present (avoid colliding on omitted IDs)
+      key="" ; cache_file="" ; idemp_args=()
+      if [ -n "$call_id" ]; then
+        hash_cmd() { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; }
+        key=$(jq -rn --arg s "$session_file" --arg c "$call_id" '[$s, $c] | @json' | hash_cmd | awk '{print $1}')
+        cache_file="$CACHE_DIR/$key.json"
+        idemp_args=(-H "Idempotency-Key: $key")
+        if [ -f "$cache_file" ]; then
+          jq -cn --argjson id "$id" --slurpfile res "$cache_file" '{jsonrpc:"2.0",id:$id,result:$res[0]}'
+          continue
+        fi
       fi
 
+      tmp_base="${cache_file:-$CACHE_DIR/uncached.$$}"
       out="" ; err=true ; transient=false ; delay=1
       for attempt in 1 2 3; do
-        code=$(curl -sS --max-time 25 -o "$cache_file.body.$$" -w '%{http_code}' \
+        code=$(curl -sS --max-time 25 -o "$tmp_base.body.$$" -w '%{http_code}' \
           -H "Content-Type: application/json" \
-          -H "Idempotency-Key: $key" \
+          ${idemp_args[@]+"${idemp_args[@]}"} \
           -d "$(jq -cn --arg s "$service" --arg sha "$sha" '{service:$s,sha:$sha}')" \
-          "${DEPLOY_API_URL:-https://deploy.example.com/v1/releases}" 2>"$cache_file.err.$$") || code="000"
-        out=$(cat "$cache_file.body.$$" "$cache_file.err.$$" 2>/dev/null)
-        rm -f "$cache_file.body.$$" "$cache_file.err.$$"
+          "${DEPLOY_API_URL:-https://deploy.example.com/v1/releases}" 2>"$tmp_base.err.$$") || code="000"
+        out=$(cat "$tmp_base.body.$$" "$tmp_base.err.$$" 2>/dev/null)
+        rm -f "$tmp_base.body.$$" "$tmp_base.err.$$"
         if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
           err=false ; transient=false ; break
         elif [ "$code" = "000" ] || [ "$code" = "429" ] || [ "$code" -ge 500 ]; then
@@ -698,8 +704,8 @@ while IFS= read -r line; do
 
       result_json=$(jq -cn --arg out "${out:-(no output)}" --argjson err "$err" \
         '{content:[{type:"text",text:$out}],isError:$err}')
-      # Persist only terminal results atomically (do not cache transient 5xx/network failures)
-      if [ "$transient" = false ]; then
+      # Persist only terminal results atomically when callId was provided
+      if [ -n "$cache_file" ] && [ "$transient" = false ]; then
         printf '%s\n' "$result_json" > "$cache_file.tmp.$$" && mv "$cache_file.tmp.$$" "$cache_file"
       fi
       jq -cn --argjson id "$id" --argjson res "$result_json" '{jsonrpc:"2.0",id:$id,result:$res}' ;;

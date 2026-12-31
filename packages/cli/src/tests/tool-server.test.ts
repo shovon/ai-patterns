@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -40,7 +41,7 @@ import {
 import { createRpcServer, type RpcOutgoing } from "../rpc.ts";
 import { createRunner, type RunnerEvent, type RunnerModel } from "../runner.ts";
 import { diskSession } from "../session.ts";
-import { resolveXdgPaths } from "../store.ts";
+import { resolveXdgPaths, sessionsDirForCwd } from "../store.ts";
 
 const makeTempDir = (prefix: string): string =>
   mkdtempSync(join(tmpdir(), prefix));
@@ -1687,18 +1688,11 @@ process.exit(code);
     }
     assert.equal(isPidAlive(mcpPid2), false, "detached MCP server must exit on stdin EOF after SIGKILL");
 
-    // Copy mid-batch crashed transcript for RPC recovery verification too
+    // Prepare XDG paths for RPC load_session -> resume recovery verification
     const xdg = resolveXdgPaths({
       XDG_CONFIG_HOME: join(dir, "cfg"),
       XDG_DATA_HOME: join(dir, "data"),
     });
-    const rpcSessionDir = resolve(
-      dir,
-      "data",
-      "ai-patterns",
-      "sessions",
-    );
-    void rpcSessionDir;
 
     // 3a. One-shot resume: skips tool_1, runs ONLY tool_2 (call_b)
     writeFileSync(callsLog, "");
@@ -1732,11 +1726,16 @@ process.exit(code);
         { step: "second", hasCallId: true, callId: "call_b" },
       ]);
 
-      // 3b. RPC recovery of the same SIGKILLed mid-batch transcript:
-      // continue rejects pending tool call; resume(call_b, allow) completes only call_b
+      // 3b. RPC recovery of the same SIGKILLed mid-batch transcript via load_session -> resume:
+      // write mid2 into XDG sessions dir, start RPC on a fresh session, load_session("rpc-crash"),
+      // verify continue rejects pending tool call, and resume(call_b, allow) completes only call_b
       writeFileSync(callsLog, "");
-      const rpcCrashFile = join(dir, "rpc-crash.json");
-      writeFileSync(rpcCrashFile, JSON.stringify(mid2, null, 2));
+      const xdgSessDir = sessionsDirForCwd(dir, xdg);
+      mkdirSync(xdgSessDir, { recursive: true });
+      writeFileSync(
+        join(xdgSessDir, "rpc-crash.json"),
+        JSON.stringify(mid2, null, 2),
+      );
       const rpcIn = new PassThrough();
       const rpcOut = new PassThrough();
       const rpcRecs: RpcOutgoing[] = [];
@@ -1763,7 +1762,7 @@ process.exit(code);
         xdg,
         {
           cwd: dir,
-          sessionFile: rpcCrashFile,
+          sessionFile: join(xdgSessDir, "fresh.json"),
           tools: loadedResume2.getTools,
           initialModel: "test/m1",
           autoApprove: false,
@@ -1771,11 +1770,13 @@ process.exit(code);
         rpcIn,
         rpcOut,
       );
-      rpcIn.write(`${JSON.stringify({ type: "get_state", id: "st" })}\n`);
-      const stRes = await waitRpc((r) => r.type === "response" && r.id === "st");
-      assert.equal(stRes.type === "response" && stRes.ok, true);
-      if (stRes.type === "response" && stRes.ok) {
-        const data = stRes.data as { pendingApproval: { id: string } | null };
+      rpcIn.write(
+        `${JSON.stringify({ type: "load_session", id: "ld", sessionId: "rpc-crash" })}\n`,
+      );
+      const ldRes = await waitRpc((r) => r.type === "response" && r.id === "ld");
+      assert.equal(ldRes.type === "response" && ldRes.ok, true);
+      if (ldRes.type === "response" && ldRes.ok) {
+        const data = ldRes.data as { pendingApproval: { id: string } | null };
         assert.equal(data.pendingApproval?.id, "call_b");
       }
 

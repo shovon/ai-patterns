@@ -1563,6 +1563,42 @@ test("issue #393: diskSession.commit handles strict makeCheck on partial batches
       "user prompt must be restored after tool_1's provider-invalid edit reverted",
     );
 
+    // 2b. Deleting an earlier turn's ToolMessage during tool_1 must NOT be masked when completing trailing pending calls
+    const file2b = join(dir, "orphan-earlier-turn.json");
+    let turn2b = 0;
+    const model2b: Provider<AnyMessage, Part> = async function* () {
+      turn2b++;
+      if (turn2b === 1) {
+        yield bashCall("c_prev", "echo prev");
+        yield stopEnd();
+        return;
+      }
+      if (turn2b === 2) {
+        // Delete index 2 (the earlier turn's ToolMessage), leaving c_prev orphaned on turn 1
+        const orphanEdit = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file2b)},"utf8"));m.splice(2,1);fs.writeFileSync(${JSON.stringify(file2b)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file2b)}+".tmp",${JSON.stringify(file2b)});'`;
+        yield bashCall("c_del1", orphanEdit);
+        yield bashCall("c_ok2", "echo unchanged");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("orphan reverted");
+      yield stopEnd();
+    };
+    const runner2b = createRunner({
+      cwd: dir,
+      session: diskSession(file2b),
+      tools: bashTools(dir),
+      model: { ...makeModel(model2b), makeCheck: () => strictCheck },
+      autoApprove: true,
+    });
+    const ev2b = await drain(runner2b.run("preserve earlier tool turn"));
+    assert.ok(
+      ev2b.some((e) => e.type === "notice" && e.notice.type === "transcript_reverted"),
+      "deleting an earlier turn's ToolMessage during tool_1 must revert immediately",
+    );
+    const saved2b = parseMessages(JSON.parse(readFileSync(file2b, "utf8")));
+    assert.equal(saved2b[2]?.from, "tool", "earlier turn's ToolMessage must be restored");
+
     // 3. Multi-tool fallback preservation:
     // Case A: tool_1 edits earlier message validly, tool_2 does NOT edit disk -> HTTP 400 still rolls back tool_1's edit
     // Case B: tool_1 edits earlier message validly, tool_2 writes corrupt JSON (local revert) -> HTTP 400 STILL rolls back tool_1's edit
@@ -1616,9 +1652,15 @@ test("issue #393: diskSession.commit handles strict makeCheck on partial batches
       }
     }
 
-    // 4. Direct diskSession(file, { footer }) attaches footer ONLY once when pendingToolCalls === 0
+    // 4. Direct diskSession(file, { footer }) evaluates and attaches footer ONLY once when pendingToolCalls === 0
     const file4 = join(dir, "direct-footer.json");
-    const sess4 = diskSession(file4, { footer: () => "[direct-footer]" });
+    let footerCalls = 0;
+    const sess4 = diskSession(file4, {
+      footer: () => {
+        footerCalls++;
+        return "[direct-footer]";
+      },
+    });
     sess4.set([
       { from: "user", content: [textPart("go")] },
       {
@@ -1632,9 +1674,11 @@ test("issue #393: diskSession.commit handles strict makeCheck on partial batches
     ]);
     sess4.commit!([], [{ type: "tool_result", id: "f1", content: [textPart("one")] }]);
     const mid4 = parseMessages(JSON.parse(readFileSync(file4, "utf8")));
+    assert.equal(footerCalls, 0, "footer hook must not be evaluated on partial commits");
     assert.equal(JSON.stringify(mid4).includes("[direct-footer]"), false, "no footer on partial batch");
     sess4.commit!([], [{ type: "tool_result", id: "f2", content: [textPart("two")] }]);
     const done4 = parseMessages(JSON.parse(readFileSync(file4, "utf8")));
+    assert.equal(footerCalls, 1, "footer hook must be evaluated once when batch completes");
     const footerMatches = JSON.stringify(done4).match(/\[direct-footer\]/g) ?? [];
     assert.equal(footerMatches.length, 1, "footer attached exactly once on final tool");
 

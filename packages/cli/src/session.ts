@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
-  answerToolCalls,
   parseMessages,
   pendingToolCalls,
   restoreNative,
@@ -176,14 +175,21 @@ export function diskSession(
     const check = opts?.check ?? getCheck?.();
     const beforeDisk = disk;
     const beforeLive = live;
-    const footerLine = opts?.footer ?? footer?.();
+    let resolvedFooter: { readonly value: string | undefined } | undefined;
+    const getFooterLine = (): string | undefined => {
+      if (resolvedFooter === undefined) {
+        resolvedFooter = { value: opts?.footer ?? footer?.() };
+      }
+      return resolvedFooter.value;
+    };
 
     const maybeAttachFooter = (
       messages: readonly AnyMessage[],
-    ): readonly AnyMessage[] =>
-      footerLine && pendingToolCalls(messages).length === 0
-        ? appendFooterToMessages(messages, footerLine)
-        : messages;
+    ): readonly AnyMessage[] => {
+      if (pendingToolCalls(messages).length > 0) return messages;
+      const line = getFooterLine();
+      return line ? appendFooterToMessages(messages, line) : messages;
+    };
 
     const advanceFallback = (
       baseFallback: readonly AnyMessage[],
@@ -198,10 +204,13 @@ export function diskSession(
       if (changed) {
         parseMessages(next);
         if (check) {
+          const pending = pendingToolCalls(next);
           const checkable =
-            pendingToolCalls(next).length > 0
-              ? answerToolCalls(next, (call) =>
-                  toolResult(call, [textPart("")]),
+            pending.length > 0
+              ? attachTurn(
+                  next,
+                  [],
+                  pending.map((call) => toolResult(call, [textPart("")])),
                 )
               : next;
           check(checkable);
