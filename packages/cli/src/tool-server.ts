@@ -14,7 +14,7 @@
 // - Assessment: static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`)
 //   with `destructiveHint: true` -> `"danger"`; opt-in `capabilities.experimental.aipAssess`
 //   invokes `aip/assess` (`2s` timeout, fail-safe fallback).
-// - Lifecycle: process-scoped across `/new` and `/resume`, no silent auto-respawn on crash,
+// - Lifecycle: process-scoped across RPC `new_session` and `load_session`, no silent auto-respawn on crash,
 //   and clean `dispose()` teardown (`stdin` EOF -> `1s` grace -> `SIGTERM` -> `SIGKILL` / Windows `taskkill /t /f`).
 
 import { spawn, type ChildProcess } from "node:child_process";

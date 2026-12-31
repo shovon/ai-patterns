@@ -44,7 +44,6 @@ import {
 } from "../rpc.ts";
 import { readTranscript } from "../session.ts";
 import {
-  loadSettings,
   newSessionFile,
   resolveXdgPaths,
   sessionsDirForCwd,
@@ -405,6 +404,17 @@ test("RPC prompt gives immediate ACK, streams RunnerEvents in order, and support
         "run_end",
       ]);
 
+      // Issue #386: run_start carries enriched metadata (model, sessionId, sessionFile, cwd).
+      const runStart = events[0]!;
+      assert.equal(runStart.type, "run_start");
+      if (runStart.type === "run_start") {
+        assert.equal(typeof runStart.model, "string");
+        assert.ok(runStart.model.length > 0);
+        assert.equal(runStart.sessionFile, resolve(env.sessionFile));
+        assert.equal(runStart.cwd, resolve(env.cwd));
+        assert.ok(runStart.sessionId.length > 0);
+      }
+
       // get_messages returns verbatim AnyMessage[] including the inline FilePart.
       const msgsRes = await h.send({ type: "get_messages" });
       assert.equal(msgsRes.ok, true);
@@ -644,7 +654,7 @@ test("RPC keyless startup, list_models, process-scoped set_model with cross-vend
       await hEmpty.close();
     }
 
-    // 2. Cross-vendor set_model cleans foreign native parts and does NOT mutate settings.json.
+    // 2. Cross-vendor set_model cleans foreign native parts.
     let turn = 0;
     const { catalog, seenNative } = makeFakeCatalog(async function* (providerId) {
       turn++;
@@ -675,13 +685,13 @@ test("RPC keyless startup, list_models, process-scoped set_model with cross-vend
       assert.equal((setRes.data as RpcModelData).model, "openai/gpt-6-astra:low");
       assert.equal((setRes.data as RpcModelData).variant, "low");
 
-      // settings.json must not be modified by RPC set_model.
-      assert.equal(existsSync(env.xdgPaths.settingsFile), false);
-      assert.deepEqual(loadSettings(env.xdgPaths.settingsFile).settings, {});
-
       const m2 = h.mark();
       assert.equal((await h.send({ type: "prompt", input: "swap" })).ok, true);
-      assert.equal((await h.waitForRunEnd(m2)).end.status, "done");
+      const swapRun = await h.waitForRunEnd(m2);
+      assert.equal(swapRun.end.status, "done");
+      const swapStart = swapRun.events.find((e) => e.type === "run_start");
+      assert.ok(swapStart && swapStart.type === "run_start");
+      assert.equal(swapStart.model, "openai/gpt-6-astra:low");
       // Foreign anthropic native part was stripped before calling openai.
       assert.deepEqual(seenNative[1], []);
 
@@ -913,7 +923,7 @@ test("aip --mode rpc CLI subprocess serves JSONL over stdio cleanly and rejects 
     // Invalid flag combinations exit 1 with a clear error message.
     for (const badArgs of [
       ["--mode", "invalid"],
-      ["--mode", "rpc", "-p", "hi"],
+      ["--mode", "rpc", "--emit-events"],
       ["--mode", "rpc", "positional"],
     ]) {
       const bad = spawn(
@@ -1140,6 +1150,98 @@ test("issue #367: RPC emits post_turn_error notice on fail-soft error and run_en
       assert.equal(data.messages.length, 2);
     } finally {
       await hStop.close();
+    }
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("issue #386: RPC run_start omits sessionFile when ephemeral and includes it after load_session", async () => {
+  const env = makeTempEnv("aip-rpc-ephemeral-start-");
+  try {
+    const { catalog } = makeFakeCatalog(async function* () {
+      yield textPart("ok");
+      yield { type: "end", reason: "stop" };
+    });
+
+    const savedId = "saved-session-1";
+    const savedFile = join(
+      sessionsDirForCwd(env.cwd, env.xdgPaths),
+      `${savedId}.json`,
+    );
+    mkdirSync(sessionsDirForCwd(env.cwd, env.xdgPaths), { recursive: true });
+    writeFileSync(savedFile, "[]\n");
+
+    let ephSeq = 0;
+    const h = createTestHarness(catalog, env.xdgPaths, {
+      cwd: env.cwd,
+      sessionFile: join(env.dir, "ephemeral-0.json"),
+      ephemeral: true,
+      createSessionFile: () => join(env.dir, `ephemeral-${++ephSeq}.json`),
+      initialModel: "anthropic",
+    });
+    try {
+      const m1 = h.mark();
+      assert.equal((await h.send({ type: "prompt", input: "first" })).ok, true);
+      const r1 = await h.waitForRunEnd(m1);
+      const start1 = r1.events.find((e) => e.type === "run_start");
+      assert.ok(start1 && start1.type === "run_start");
+      assert.equal("sessionFile" in start1, false);
+      assert.equal(start1.sessionId, "ephemeral-0");
+      assert.equal(start1.cwd, resolve(env.cwd));
+
+      // new_session keeps ephemeral mode
+      assert.equal((await h.send({ type: "new_session" })).ok, true);
+      const m2 = h.mark();
+      assert.equal((await h.send({ type: "prompt", input: "second" })).ok, true);
+      const r2 = await h.waitForRunEnd(m2);
+      const start2 = r2.events.find((e) => e.type === "run_start");
+      assert.ok(start2 && start2.type === "run_start");
+      assert.equal("sessionFile" in start2, false);
+      assert.equal(start2.sessionId, "ephemeral-1");
+
+      // load_session switches to persisted session and includes sessionFile
+      assert.equal((await h.send({ type: "load_session", sessionId: savedId })).ok, true);
+      const m3 = h.mark();
+      assert.equal((await h.send({ type: "prompt", input: "third" })).ok, true);
+      const r3 = await h.waitForRunEnd(m3);
+      const start3 = r3.events.find((e) => e.type === "run_start");
+      assert.ok(start3 && start3.type === "run_start");
+      assert.equal(start3.sessionId, savedId);
+      assert.equal(start3.sessionFile, resolve(savedFile));
+    } finally {
+      await h.close();
+    }
+
+    // Programmatic { ephemeral: true } without createSessionFile: new_session falls back
+    // to a persisted XDG session file, so run_start must include sessionFile.
+    const hNoFactory = createTestHarness(catalog, env.xdgPaths, {
+      cwd: env.cwd,
+      sessionFile: join(env.dir, "ephemeral-only.json"),
+      ephemeral: true,
+      initialModel: "anthropic",
+    });
+    try {
+      const mInit = hNoFactory.mark();
+      assert.equal((await hNoFactory.send({ type: "prompt", input: "ephemeral" })).ok, true);
+      const rInit = await hNoFactory.waitForRunEnd(mInit);
+      const sInit = rInit.events.find((e) => e.type === "run_start");
+      assert.ok(sInit && sInit.type === "run_start");
+      assert.equal("sessionFile" in sInit, false);
+
+      const newRes = await hNoFactory.send({ type: "new_session" });
+      assert.equal(newRes.ok, true);
+      const newSessionData = newRes.data as { sessionId: string; sessionFile: string };
+      assert.equal(newSessionData.sessionFile, resolve(newSessionData.sessionFile));
+
+      const mPersisted = hNoFactory.mark();
+      assert.equal((await hNoFactory.send({ type: "prompt", input: "persisted" })).ok, true);
+      const rPersisted = await hNoFactory.waitForRunEnd(mPersisted);
+      const sPersisted = rPersisted.events.find((e) => e.type === "run_start");
+      assert.ok(sPersisted && sPersisted.type === "run_start");
+      assert.equal(sPersisted.sessionFile, newSessionData.sessionFile);
+    } finally {
+      await hNoFactory.close();
     }
   } finally {
     env.cleanup();

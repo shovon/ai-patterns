@@ -7,7 +7,8 @@ This release is a thin forwarding shim that prints a deprecation notice to `stde
 ## Migrate
 
 ```sh
-npx @ai-patterns/cli
+npx @ai-patterns/cli "Summarize this repo"
+npx @ai-patterns/cli --mode rpc
 # or install globally to get the `aip` command:
 npm install -g @ai-patterns/cli
 ```

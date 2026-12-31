@@ -39,8 +39,6 @@ import { createRpcServer, type RpcOutgoing } from "../rpc.ts";
 import { createRunner, type RunnerEvent, type RunnerModel } from "../runner.ts";
 import { diskSession } from "../session.ts";
 import { resolveXdgPaths } from "../store.ts";
-import { startTui } from "../tui.ts";
-import type { Terminal } from "@earendil-works/pi-tui";
 
 const makeTempDir = (prefix: string): string =>
   mkdtempSync(join(tmpdir(), prefix));
@@ -112,41 +110,6 @@ const makeCatalog = (provider: Provider<AnyMessage, Part>) =>
     { anthropic: () => ({ provider, cleaned: (m) => [...m] }) },
     {},
   );
-
-class FakeTerminal implements Terminal {
-  columns = 100;
-  rows = 30;
-  kittyProtocolActive = false;
-  private onInput?: (data: string) => void;
-  readonly writes: string[] = [];
-
-  start(onInput: (data: string) => void): void {
-    this.onInput = onInput;
-  }
-  stop(): void {
-    this.onInput = undefined;
-  }
-  async drainInput(): Promise<void> {}
-  write(data: string): void {
-    this.writes.push(data);
-  }
-  moveBy(): void {}
-  hideCursor(): void {}
-  showCursor(): void {}
-  clearLine(): void {}
-  clearFromCursor(): void {}
-  clearScreen(): void {}
-  setTitle(): void {}
-  setProgress(): void {}
-  setProgramStatus(): void {}
-
-  send(data: string): void {
-    this.onInput?.(data);
-  }
-  output(): string {
-    return this.writes.join("");
-  }
-}
 
 // ── Unit tests ──────────────────────────────────────────────────────────────
 
@@ -253,14 +216,13 @@ test("issue #383: parseCliArgs accepts repeatable --tool-server and rejects old 
     "aip-bash-mcp",
     "--tool-server",
     'npx -y @playwright/mcp --headless',
-    "-p",
     "hello",
   ]);
   assert.deepEqual(parsed.toolServers, [
     "aip-bash-mcp",
     "npx -y @playwright/mcp --headless",
   ]);
-  assert.equal(parseCliArgs(["-p", "hello"]).toolServers, undefined);
+  assert.equal(parseCliArgs(["hello"]).toolServers, undefined);
   assert.throws(() => parseCliArgs(["--tool", "aip-bash"]), /Unknown option/i);
   assert.throws(() => parseCliArgs(["--tool-server", ""]), /non-empty/i);
   assert.throws(() => parseCliArgs(["--tool-server", 'bad "quote']), /unterminated/i);
@@ -1000,7 +962,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 });
 
-test("issue #383: stateful persistent server integrates across -p --emit-events, --mode rpc, and TUI (persisting state across /new) and disposes cleanly", async () => {
+test("issue #383: stateful persistent server integrates across --emit-events and --mode rpc (persisting state across new_session) and disposes cleanly", async () => {
   const dir = makeTempDir("aip-mcp-modes-");
   try {
     const pidFile = join(dir, "stateful.pid");
@@ -1099,17 +1061,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.ok(printEnd && printEnd.type === "run_end" && printEnd.status === "done");
       assert.equal(printEnd.text, `Print:count=1 pid=${serverPid}`);
 
-      // 2. RPC server with danger pause & resume (count=2, same server PID)
-      let rpcTurn = 0;
+      // 2. RPC server with danger pause & resume (count=2, same server PID) and persistence across new_session (count=3)
+      let rpcCallIdx = 0;
       const rpcCatalog = makeCatalog(async function* (req) {
-        rpcTurn++;
-        if (rpcTurn === 1) {
-          yield { type: "tool_call", id: "r1", name: "inc", input: { danger: true } };
+        const last = req.messages.at(-1);
+        if (last?.from === "user") {
+          rpcCallIdx++;
+          const danger = rpcCallIdx === 1;
+          yield { type: "tool_call", id: `r${rpcCallIdx}`, name: "inc", input: danger ? { danger: true } : {} };
           yield stopEnd(5, 5);
           return;
         }
-        const tm = req.messages.at(-1);
-        const got = tm?.from === "tool" ? tm.content[0]!.content.filter(isText).map((p) => p.text).join("") : "";
+        const got = last?.from === "tool" ? last.content[0]!.content.filter(isText).map((p) => p.text).join("") : "";
         yield textPart(`RPC:${got}`);
         yield stopEnd(5, 5);
       });
@@ -1133,10 +1096,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         rpcIn,
         rpcOut,
       );
-      const waitRpc = async (pred: (r: RpcOutgoing) => boolean) => {
+      const waitRpc = async (pred: (r: RpcOutgoing) => boolean, fromIndex = 0) => {
         const deadline = Date.now() + 3_000;
         while (Date.now() < deadline) {
-          const found = rpcRecords.find(pred);
+          const found = rpcRecords.slice(fromIndex).find(pred);
           if (found) return found;
           await new Promise((r) => setTimeout(r, 15));
         }
@@ -1149,59 +1112,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       rpcIn.write(`${JSON.stringify({ type: "resume", id: "2", callId: "r1", reply: { kind: "allow" } })}\n`);
       await waitRpc((r) => r.type === "run_end" && r.status === "done");
       assert.ok(rpcRecords.some((r) => r.type === "text_delta" && r.text === `RPC:count=2 pid=${serverPid}`));
+
+      // Switch to a fresh session via new_session — server MUST stay alive at count=3!
+      const beforeNew = rpcRecords.length;
+      rpcIn.write(`${JSON.stringify({ type: "new_session", id: "3" })}\n`);
+      await waitRpc((r) => r.type === "response" && r.id === "3" && r.ok, beforeNew);
+      const beforeSecond = rpcRecords.length;
+      rpcIn.write(`${JSON.stringify({ type: "prompt", id: "4", input: "inc again" })}\n`);
+      await waitRpc((r) => r.type === "run_end" && r.status === "done", beforeSecond);
+      assert.ok(
+        rpcRecords.slice(beforeSecond).some((r) => r.type === "text_delta" && r.text === `RPC:count=3 pid=${serverPid}`),
+      );
       rpcIn.end();
       await rpcSrv.closed;
-
-      // 3. TUI: stateful server persists across /new (count=3 then count=4, same PID!)
-      let tuiCallIdx = 0;
-      const tuiCatalog = makeCatalog(async function* (req) {
-        const last = req.messages.at(-1);
-        if (last?.from === "user") {
-          tuiCallIdx++;
-          yield { type: "tool_call", id: `tc_${tuiCallIdx}`, name: "inc", input: {} };
-          yield stopEnd(5, 5);
-          return;
-        }
-        const got = last?.from === "tool" ? last.content[0]!.content.filter(isText).map((p) => p.text).join("") : "";
-        yield textPart(`TUI:${got}`);
-        yield stopEnd(5, 5);
-      });
-      const terminal = new FakeTerminal();
-      const tuiPromise = startTui(
-        dir,
-        tuiCatalog,
-        xdg,
-        join(dir, "tui1.json"),
-        "test/m1",
-        false,
-        "first",
-        [],
-        terminal,
-        { tools: loaded.getTools },
-      );
-
-      const waitOut = async (needle: string) => {
-        const deadline = Date.now() + 3_000;
-        while (!terminal.output().includes(needle) && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 20));
-        }
-        assert.ok(terminal.output().includes(needle), `expected TUI output to contain ${needle}`);
-      };
-
-      await waitOut(`TUI:count=3 pid=${serverPid}`);
-
-      // Switch to a fresh session via /new — server MUST stay alive at count=4!
-      await new Promise((r) => setTimeout(r, 30));
-      terminal.send("/new");
-      terminal.send("\r");
-      await waitOut("[session]");
-      await new Promise((r) => setTimeout(r, 30));
-      terminal.send("second");
-      terminal.send("\r");
-      await waitOut(`TUI:count=4 pid=${serverPid}`);
-
-      terminal.send("\x04");
-      await tuiPromise;
     } finally {
       await loaded.dispose();
     }
@@ -1233,7 +1156,7 @@ test("issue #383: CLI bin.ts documents --tool-server, rejects --tool, and tears 
   assert.match(help.stdout, /--tool-server <cmd>/);
   assert.match(help.stdout, /Persistent stdio MCP tool server/);
 
-  const oldFlag = await runBin(["--tool", "aip-bash", "-p", "hi"]);
+  const oldFlag = await runBin(["--tool", "aip-bash", "hi"]);
   assert.equal(oldFlag.code, 1);
   assert.match(oldFlag.stderr, /Unknown option/i);
 
@@ -1256,7 +1179,7 @@ setTimeout(() => process.exit(0), 30_000);
     );
     const child = spawn(
       process.execPath,
-      ["-C", "@ai-patterns/source", bin, "--tool-server", quoteCmd([process.execPath, slowSrv]), "-p", "hi"],
+      ["-C", "@ai-patterns/source", bin, "--tool-server", quoteCmd([process.execPath, slowSrv]), "hi"],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     const exitPromise = new Promise<number | null>((res) => child.on("close", (c) => res(c)));

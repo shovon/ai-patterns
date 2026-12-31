@@ -7,7 +7,6 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,13 +52,8 @@ import {
   cwdSlug,
   latestSession,
   listSessions,
-  loadAuthStore,
-  loadSettings,
   newSessionFile,
-  removeAuthEntry,
   resolveXdgPaths,
-  saveSettings,
-  setAuthApiKey,
 } from "../store.ts";
 
 const sampleCall = (id: string, name: string, input: Record<string, unknown>): ToolCall => ({
@@ -340,70 +334,6 @@ test("loadDotEnvIfPresent loads only cwd/.env and ignores parent directories", (
   } finally {
     delete process.env[parentKey];
     delete process.env[cwdKey];
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("issue #331: auth.json (0700 dir / 0600 file) and settings.json persist cleanly and handle corrupt files", () => {
-  const dir = mkdtempSync(join(tmpdir(), "freehand-auth-settings-"));
-  try {
-    const paths = resolveXdgPaths(
-      {
-        XDG_CONFIG_HOME: join(dir, "config"),
-        XDG_DATA_HOME: join(dir, "data"),
-      },
-      dir,
-    );
-    assert.equal(paths.authFile, join(dir, "config", "ai-patterns", "auth.json"));
-    assert.equal(
-      paths.settingsFile,
-      join(dir, "config", "ai-patterns", "settings.json"),
-    );
-
-    assert.deepEqual(loadAuthStore(paths.authFile), { store: {} });
-    assert.deepEqual(loadSettings(paths.settingsFile), { settings: {} });
-
-    setAuthApiKey(paths.authFile, "openai", "sk-openai-1");
-    setAuthApiKey(paths.authFile, "anthropic", "sk-ant-1");
-
-    assert.equal(statSync(paths.configDir).mode & 0o777, 0o700);
-    assert.equal(statSync(paths.authFile).mode & 0o777, 0o600);
-
-    const loaded = loadAuthStore(paths.authFile);
-    assert.equal(loaded.error, undefined);
-    assert.deepEqual(loaded.store, {
-      openai: { type: "api_key", key: "sk-openai-1" },
-      anthropic: { type: "api_key", key: "sk-ant-1" },
-    });
-
-    const rmMiss = removeAuthEntry(paths.authFile, "gemini");
-    assert.equal(rmMiss.removed, false);
-
-    const rmHit = removeAuthEntry(paths.authFile, "openai");
-    assert.equal(rmHit.removed, true);
-    assert.deepEqual(loadAuthStore(paths.authFile).store, {
-      anthropic: { type: "api_key", key: "sk-ant-1" },
-    });
-
-    // settings.json preserves unknown keys on patch
-    writeFileSync(
-      paths.settingsFile,
-      JSON.stringify({ futureFlag: true, defaultModel: "openai/gpt-6-astra" }),
-    );
-    const saved = saveSettings(paths.settingsFile, {
-      defaultModel: "anthropic/claude-sonnet-4-6",
-    });
-    assert.deepEqual(saved, { defaultModel: "anthropic/claude-sonnet-4-6" });
-    assert.deepEqual(loadSettings(paths.settingsFile), {
-      settings: { defaultModel: "anthropic/claude-sonnet-4-6" },
-    });
-
-    // Corrupt files return errors instead of throwing
-    writeFileSync(paths.authFile, "{bad json");
-    assert.ok(loadAuthStore(paths.authFile).error);
-    writeFileSync(paths.settingsFile, "[]");
-    assert.ok(loadSettings(paths.settingsFile).error);
-  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

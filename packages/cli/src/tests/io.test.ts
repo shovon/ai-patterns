@@ -40,14 +40,11 @@ import {
 import { createRpcServer } from "../rpc.ts";
 import { createTestShellTool } from "./test-tools.ts";
 import {
-  appendPromptHistory,
   createEphemeralSessionFile,
   listSessions,
-  loadPromptHistory,
   newSessionFile,
   resolveXdgPaths,
   sessionsDirForCwd,
-  setAuthApiKey,
 } from "../store.ts";
 
 const capture = () => {
@@ -243,7 +240,6 @@ test("issue #355 Tier 2: formatModelsList, formatSessionsList, and formatDoctorR
       },
       dir,
     );
-    const auth = setAuthApiKey(xdgPaths.authFile, "openai", "sk-stored");
     const dummyFactory: ProtocolFactory = () => ({
       cleaned: (m) => m,
       provider: async function* () {
@@ -272,7 +268,7 @@ test("issue #355 Tier 2: formatModelsList, formatSessionsList, and formatDoctorR
           },
           openai: {
             api: "openai",
-            client: { apiKey: "$OPENAI_API_KEY" },
+            client: { apiKey: "sk-inline-config" },
             models: [{ id: "m2" }],
           },
           gemini: {
@@ -288,12 +284,11 @@ test("issue #355 Tier 2: formatModelsList, formatSessionsList, and formatDoctorR
         "chat-completions": dummyFactory,
       },
       mergedEnv,
-      { auth },
     );
 
     const modelsOut = formatModelsList(catalog);
     assert.match(modelsOut, /✓ anthropic\/m1 \(default\).*variants: low,high.*200k ctx.*env \(\$ANTHROPIC_API_KEY\)/);
-    assert.match(modelsOut, /✓ openai\/m2.*auth\.json/);
+    assert.match(modelsOut, /✓ openai\/m2.*models\.json/);
     assert.match(modelsOut, /✓ gemini\/m3.*env \(\$GEMINI_API_KEY\)/);
 
     const emptySess = formatSessionsList(dir, []);
@@ -326,7 +321,8 @@ test("issue #355 Tier 2: formatModelsList, formatSessionsList, and formatDoctorR
     });
     assert.match(doctorOut, /env \(\$ANTHROPIC_API_KEY\)/);
     assert.match(doctorOut, /\.env \(\$GEMINI_API_KEY\)/);
-    assert.match(doctorOut, /auth\.json/);
+    assert.match(doctorOut, /models\.json/);
+    assert.doesNotMatch(doctorOut, /auth\.json|settings\.json|history\.json/);
     assert.match(doctorOut, /Warnings:\n  ! sample warning/);
     assert.match(doctorOut, /1 session\)/);
   } finally {
@@ -647,7 +643,7 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
     // Flag conflicts fail fast with nothing on stdout
     const conflicts: readonly (readonly string[])[] = [
       ["--list-models", "--doctor"],
-      ["--list-models", "-p", "hi"],
+      ["--list-models", "hi"],
       ["--list-models", "--emit-events"],
       ["--list-sessions", "hi"],
       ["--parts", "--messages"],
@@ -658,7 +654,7 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
       ["--mode", "rpc", "--parts"],
       ["--mode", "rpc", "--emit-result"],
       ["--mode", "rpc", "--emit-events"],
-      ["--emit-events", "--emit-result", "-p", "hi"],
+      ["--emit-events", "--emit-result", "hi"],
     ];
     for (const argv of conflicts) {
       const r = await runCli(argv, { env, cwd: repoDir });
@@ -687,7 +683,7 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
       OPENAI_API_KEY: "",
       GEMINI_API_KEY: "",
     };
-    const noSess = await runCli(["-p", "--no-session", "--emit-result", "hi"], {
+    const noSess = await runCli(["--no-session", "--emit-result", "hi"], {
       env: noSessEnv,
       cwd: repoDir,
     });
@@ -716,56 +712,16 @@ test("issue #355 Tier 2: CLI subprocess handles --list-models, --list-sessions, 
   }
 });
 
-test("issue #355 Tier 2: prompt history store persists chronologically with deduplication, limit, 0600 mode, and ephemeral cleanup", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aip-history-store-"));
-  try {
-    const historyFile = join(dir, "data", "history.json");
-    assert.deepEqual(loadPromptHistory(historyFile), []);
-
-    appendPromptHistory(historyFile, "first prompt", 3);
-    appendPromptHistory(historyFile, "second prompt", 3);
-    appendPromptHistory(historyFile, "third prompt", 3);
-    assert.deepEqual(loadPromptHistory(historyFile), [
-      "first prompt",
-      "second prompt",
-      "third prompt",
-    ]);
-
-    // Deduplication moves repeated entry to newest end
-    appendPromptHistory(historyFile, "first prompt", 3);
-    assert.deepEqual(loadPromptHistory(historyFile), [
-      "second prompt",
-      "third prompt",
-      "first prompt",
-    ]);
-
-    // Cap trims oldest entries
-    appendPromptHistory(historyFile, "fourth prompt", 3);
-    assert.deepEqual(loadPromptHistory(historyFile), [
-      "third prompt",
-      "first prompt",
-      "fourth prompt",
-    ]);
-
-    // 0600 permissions
-    assert.equal(statSync(historyFile).mode & 0o777, 0o600);
-
-    // Corrupt file recovers gracefully
-    writeFileSync(historyFile, "{not valid json");
-    assert.deepEqual(loadPromptHistory(historyFile), []);
-
-    // Ephemeral session creates 0700 private dir and removes it on cleanup
-    const eph = createEphemeralSessionFile();
-    const ephDir = dirname(eph.file);
-    assert.equal(existsSync(ephDir), true);
-    assert.equal(statSync(ephDir).mode & 0o777, 0o700);
-    writeFileSync(eph.file, "[]\n");
-    eph.cleanup();
-    assert.equal(existsSync(ephDir), false);
-    eph.cleanup(); // idempotent
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("issue #355 Tier 2: ephemeral session creates 0700 private dir and cleans up idempotently", () => {
+  // Ephemeral session creates 0700 private dir and removes it on cleanup
+  const eph = createEphemeralSessionFile();
+  const ephDir = dirname(eph.file);
+  assert.equal(existsSync(ephDir), true);
+  assert.equal(statSync(ephDir).mode & 0o777, 0o700);
+  writeFileSync(eph.file, "[]\n");
+  eph.cleanup();
+  assert.equal(existsSync(ephDir), false);
+  eph.cleanup(); // idempotent
 });
 
 test("issue #355 Tier 2: --messages -> --emit-messages round-trip preserves seed history and reflects mid-run --post-turn edits", async () => {
@@ -931,14 +887,32 @@ test("PR #372 review fixes: doctor model sources, provider-shorthand --list-mode
     // Non-apiKey missingEnv surfaced alongside models.json auth source
     assert.match(docFirstAvail, /✗ gateway.*models\.json, missing \$GATEWAY_URL/);
 
-    // 2. Fallback from unavailable settings.json default -> "first available", NOT stale "settings.json"
+    // 2. Fallback from unavailable catalog default -> "first available", NOT stale "catalog default"
+    const fallbackCatalog = buildCatalog(
+      {
+        default: "openai/m2",
+        providers: {
+          anthropic: {
+            api: "anthropic",
+            client: { apiKey: "$ANTHROPIC_API_KEY" },
+            models: [{ id: "m1" }],
+          },
+          openai: {
+            api: "openai",
+            client: { apiKey: "$OPENAI_API_KEY" },
+            models: [{ id: "m2" }],
+          },
+        },
+      },
+      { anthropic: dummyFactory, openai: dummyFactory },
+      { ANTHROPIC_API_KEY: "ant-key" },
+    );
     const docFallback = formatDoctorReport({
       version: CLI_VERSION,
       cwd: dir,
       modelsFile: xdgPaths.modelsFile,
       xdgPaths,
-      catalog: noDefCatalog,
-      settingsDefaultModel: "openai/m2",
+      catalog: fallbackCatalog,
       baseEnv: { ANTHROPIC_API_KEY: "ant-key" },
       mergedEnv: { ANTHROPIC_API_KEY: "ant-key" },
       dotEnvLoaded: false,
@@ -947,9 +921,10 @@ test("PR #372 review fixes: doctor model sources, provider-shorthand --list-mode
     });
     assert.match(docFallback, /Model:\s+anthropic\/m1 \(first available\)/);
 
-    // 3. Unavailable settings.json default with no keys -> "settings.json, unavailable"
+    // 3. Unavailable catalog default with no keys -> "catalog default, unavailable"
     const unavailCatalog = buildCatalog(
       {
+        default: "openai/m2",
         providers: {
           openai: {
             api: "openai",
@@ -960,7 +935,6 @@ test("PR #372 review fixes: doctor model sources, provider-shorthand --list-mode
       },
       { openai: dummyFactory },
       {},
-      { defaultModel: "openai/m2" },
     );
     const docUnavail = formatDoctorReport({
       version: CLI_VERSION,
@@ -968,14 +942,13 @@ test("PR #372 review fixes: doctor model sources, provider-shorthand --list-mode
       modelsFile: xdgPaths.modelsFile,
       xdgPaths,
       catalog: unavailCatalog,
-      settingsDefaultModel: "openai/m2",
       baseEnv: {},
       mergedEnv: {},
       dotEnvLoaded: false,
       sessionCount: 0,
       configWarnings: [],
     });
-    assert.match(docUnavail, /Model:\s+openai\/m2 \(settings\.json, unavailable\)/);
+    assert.match(docUnavail, /Model:\s+openai\/m2 \(catalog default, unavailable\)/);
 
     // 4. --list-models resolves provider shorthand ("openai") and surfaces non-apiKey missingEnv
     const modelsList = formatModelsList(noDefCatalog, "openai");
