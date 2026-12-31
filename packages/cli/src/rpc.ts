@@ -33,6 +33,7 @@ import {
   type Runner,
   type RunnerEvent,
   type RunnerSnapshot,
+  type RunnerTools,
 } from "./runner.ts";
 import { diskSession, readTranscript } from "./session.ts";
 import { listSessions, newSessionFile, sessionsDirForCwd, type XdgPaths } from "./store.ts";
@@ -110,7 +111,7 @@ export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
   readonly createSessionFile?: () => string;
-  readonly tools?: readonly HarnessTool[];
+  readonly tools?: RunnerTools;
   readonly initialModel?: string;
   readonly system?: string;
   readonly appendSystem?: string;

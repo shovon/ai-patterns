@@ -28,9 +28,7 @@ import {
   createThread,
   firstAnswer,
   loopWith,
-  withTools,
   type Answer,
-  type AnyTool,
   type Execute,
 } from "@ai-patterns/agent-loop";
 import {
@@ -124,10 +122,14 @@ export type RunnerSnapshot = {
   readonly autoApprove: boolean;
 };
 
+export type RunnerTools =
+  | readonly HarnessTool[]
+  | (() => readonly HarnessTool[]);
+
 export type RunnerOptions = {
   readonly cwd: string;
   readonly session: DiskSession;
-  readonly tools?: readonly HarnessTool[];
+  readonly tools?: RunnerTools;
   readonly model?: RunnerModel;
   readonly system?: string;
   readonly appendSystem?: string;
@@ -247,8 +249,11 @@ export function createRunner(options: RunnerOptions): Runner {
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
   const triage = createTriage(options.autoApprove ?? false);
-  const harnessTools = options.tools ?? [];
-  const toolsByName = new Map(harnessTools.map((t) => [t.name, t]));
+  const toolsInput = options.tools ?? [];
+  const getHarnessTools = (): readonly HarnessTool[] =>
+    typeof toolsInput === "function" ? toolsInput() : toolsInput;
+  const findTool = (name: string): HarnessTool | undefined =>
+    getHarnessTools().find((t) => t.name === name);
   const postTurnCmd = options.postTurnCmd;
   const postTurnTimeoutMs = options.postTurnTimeoutMs;
   const baseHookEnv = options.env ?? process.env;
@@ -287,28 +292,54 @@ export function createRunner(options: RunnerOptions): Runner {
     meterContext,
   };
 
-  const strictTools: AnyTool[] = [];
-  const rawAnswers: Answer[] = [];
-  const toolSpecs: ToolSpec[] = [];
-  for (const h of harnessTools) {
+  const builtCache = new WeakMap<
+    HarnessTool,
+    { readonly spec: ToolSpec; readonly answer: Answer }
+  >();
+  const getBuilt = (
+    h: HarnessTool,
+  ): { readonly spec: ToolSpec; readonly answer: Answer } => {
+    const cached = builtCache.get(h);
+    if (cached) return cached;
+    let built: { readonly spec: ToolSpec; readonly answer: Answer };
     if (h.answer) {
       const spec = h.spec ?? h.build(runtime).spec;
-      toolSpecs.push(spec);
-      rawAnswers.push(h.answer(runtime));
+      built = { spec, answer: h.answer(runtime) };
     } else {
-      const built = h.build(runtime);
-      toolSpecs.push(built.spec);
-      strictTools.push(built);
+      const toolInstance = h.build(runtime);
+      built = { spec: toolInstance.spec, answer: answerWith([toolInstance]) };
     }
-  }
-  const combinedAnswer: Answer = firstAnswer(
-    ...(strictTools.length > 0 ? [answerWith(strictTools)] : []),
-    ...rawAnswers,
-  );
+    builtCache.set(h, built);
+    return built;
+  };
+
+  const currentSpecs = (): ToolSpec[] =>
+    getHarnessTools().map((h) => getBuilt(h).spec);
+
+  const checkUniqueSpecs = (specs: readonly ToolSpec[]): void => {
+    const seen = new Set<string>();
+    for (const s of specs) {
+      if (seen.has(s.name)) {
+        throw new Error(
+          `two tools are named ${s.name}: each tool in an agent loop needs a name of its own`,
+        );
+      }
+      seen.add(s.name);
+    }
+  };
+
+  // Validate initial tool list synchronously at runner creation (matching withTools()).
+  const initialSpecs = currentSpecs();
+  checkUniqueSpecs(initialSpecs);
+
+  const combinedAnswer: Answer = async (call, signal) => {
+    const entries = getHarnessTools().map((h) => getBuilt(h).answer);
+    return firstAnswer(...entries)(call, signal);
+  };
 
   const system = composeSystemPrompt({
     cwd,
-    tools: toolSpecs,
+    tools: initialSpecs,
     ...(options.system !== undefined && { system: options.system }),
     ...(options.appendSystem !== undefined && {
       appendSystem: options.appendSystem,
@@ -322,7 +353,7 @@ export function createRunner(options: RunnerOptions): Runner {
     typeof (v as PromiseLike<T>).then === "function";
 
   // Per-run cache so tool assessments (which may inspect the filesystem or run
-  // an external `--assess` subprocess) run once per call.
+  // an external async assessment) run once per call.
   const callAssessments = new Map<string, ToolAssessment>();
   const assessCall = async (
     call: ToolCall,
@@ -330,7 +361,7 @@ export function createRunner(options: RunnerOptions): Runner {
   ): Promise<ToolAssessment> => {
     const cached = callAssessments.get(call.id);
     if (cached) return cached;
-    const raw = await toolsByName.get(call.name)?.assess?.(call, {
+    const raw = await findTool(call.name)?.assess?.(call, {
       sessionFile: session.file,
       ...(signal !== undefined && { signal }),
     });
@@ -401,7 +432,7 @@ export function createRunner(options: RunnerOptions): Runner {
       return;
     }
 
-    const check = activeModel?.makeCheck?.(system, toolSpecs);
+    const check = activeModel?.makeCheck?.(system, currentSpecs());
     const footer =
       outcome.kind === "ok" && willContinue ? outcome.footer : undefined;
     if (session.reconcile) {
@@ -449,7 +480,7 @@ export function createRunner(options: RunnerOptions): Runner {
         await session.commitTurn(reply, results);
         return;
       }
-      const check = activeModel?.makeCheck?.(system, toolSpecs);
+      const check = activeModel?.makeCheck?.(system, currentSpecs());
       const outcome = session.commit(reply, results, {
         ...(check !== undefined && { check }),
       });
@@ -576,13 +607,25 @@ export function createRunner(options: RunnerOptions): Runner {
       }
     };
 
-  const agent = withTools(
-    loopWith(
-      (req: RunnerRequest) => model(req),
-      execute(combinedAnswer),
-      boundSession,
-    ),
-    toolSpecs,
+  const dynamicModel = async function* (req: RunnerRequest) {
+    const specs = currentSpecs();
+    checkUniqueSpecs(specs);
+    const own = new Set(specs.map((s) => s.name));
+    const shared = req.tools?.find((t) => own.has(t.name));
+    if (shared) {
+      throw new Error(
+        `the request has a tool named ${shared.name}, and so does the agent loop: each tool needs a name of its own`,
+      );
+    }
+    yield* model({
+      ...req,
+      tools: [...specs, ...(req.tools ?? [])],
+    });
+  };
+  const agent = loopWith(
+    dynamicModel,
+    execute(combinedAnswer),
+    boundSession,
   );
   const thread = createThread(agent, boundSession);
 
@@ -739,7 +782,7 @@ export function createRunner(options: RunnerOptions): Runner {
     describeCall(call) {
       const cached = callAssessments.get(call.id);
       if (cached) return cached;
-      const toolEntry = toolsByName.get(call.name);
+      const toolEntry = findTool(call.name);
       if (!toolEntry?.assess || toolEntry.assessAsync) {
         return { presentation: defaultPresentation(call) };
       }

@@ -24,15 +24,17 @@ import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaul
 import { createBashTool } from "./bash.ts";
 import {
   clipTextParts,
-  loadExternalTools,
+  loadToolServers,
+  mapMcpContentBlocks,
   parseToolAssessmentResponse,
   parseToolCommand,
-  parseToolPartsStdout,
-  parseToolSpecResponse,
-  type ExternalToolEnvelope,
-  type ExternalToolOutputMode,
-  type LoadExternalToolsOptions,
-} from "./external-tool.ts";
+  RollingByteBuffer,
+  staticAssessmentForMcpTool,
+  type LoadedToolServers,
+  type LoadToolServersOptions,
+  type McpToolAnnotations,
+  type McpToolDefinition,
+} from "./tool-server.ts";
 import {
   formatDoctorReport,
   formatModelsList,
@@ -53,6 +55,7 @@ import { defaultLine } from "./meter.ts";
 import {
   createRunner,
   type RunnerEvent,
+  type RunnerTools,
 } from "./runner.ts";
 import { diskSession, readTranscript } from "./session.ts";
 import {
@@ -71,18 +74,20 @@ export {
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
-  loadExternalTools,
+  loadToolServers,
+  mapMcpContentBlocks,
   parseMessagesStdin,
   parsePartsStdin,
   parseToolAssessmentResponse,
   parseToolCommand,
-  parseToolPartsStdout,
-  parseToolSpecResponse,
+  RollingByteBuffer,
   serializeRunnerEvent,
+  staticAssessmentForMcpTool,
   type DoctorInfo,
-  type ExternalToolEnvelope,
-  type ExternalToolOutputMode,
-  type LoadExternalToolsOptions,
+  type LoadedToolServers,
+  type LoadToolServersOptions,
+  type McpToolAnnotations,
+  type McpToolDefinition,
   type ParsedMessagesInput,
   type PrintEvent,
   type PrintResult,
@@ -123,7 +128,7 @@ export type CliArgs = {
   system?: string;
   appendSystem?: string;
   postTurn?: string;
-  tools?: readonly string[];
+  toolServers?: readonly string[];
   continueLast: boolean;
   resumeFile?: string;
   noSession: boolean;
@@ -184,7 +189,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       system: { type: "string" },
       "append-system": { type: "string" },
       "post-turn": { type: "string" },
-      tool: { type: "string", multiple: true },
+      "tool-server": { type: "string", multiple: true },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
       "no-session": { type: "boolean", default: false },
@@ -217,9 +222,9 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       ? parsePositiveNumberFlag("--max-dollars", values["max-dollars"])
       : undefined;
 
-  const tools =
-    values.tool !== undefined && values.tool.length > 0
-      ? values.tool.map((raw) => {
+  const toolServers =
+    values["tool-server"] !== undefined && values["tool-server"].length > 0
+      ? values["tool-server"].map((raw) => {
           parseToolCommand(raw);
           return raw;
         })
@@ -236,7 +241,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values["post-turn"] !== undefined && {
       postTurn: values["post-turn"],
     }),
-    ...(tools !== undefined && { tools }),
+    ...(toolServers !== undefined && { toolServers }),
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
     noSession: values["no-session"],
@@ -309,7 +314,7 @@ Options:
       --append-system <text|@file>
                              Append to the system prompt (inline text or file path)
       --post-turn <cmd>      Run hook after each completed turn (JSON on stdin + AIP_* env; stdout footer, exit 2 stops)
-      --tool <cmd>           Attach external Unix stdio tool executable (repeatable; replaces default bash)
+      --tool-server <cmd>    Persistent stdio MCP tool server (repeatable; wrap remote HTTP MCP servers with a stdio bridge)
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
@@ -392,7 +397,7 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
 };
 
 export type RunPrintOptions = {
-  readonly tools?: readonly HarnessTool[];
+  readonly tools?: RunnerTools;
   readonly system?: string;
   readonly appendSystem?: string;
   readonly postTurnCmd?: string;
@@ -1090,30 +1095,43 @@ export async function main(
     process.exit(0);
   }
 
-  let defaultTools: readonly HarnessTool[];
-  if (args.tools && args.tools.length > 0) {
-    const specAc = new AbortController();
-    let specSignal: NodeJS.Signals | undefined;
-    const onSpecSignal = (sig: NodeJS.Signals) => {
-      if (specSignal) return;
-      specSignal = sig;
-      specAc.abort(new DOMException(`Received ${sig}`, "AbortError"));
+  const startConfiguredTools = async (): Promise<{
+    readonly tools: RunnerTools;
+    readonly dispose: () => Promise<void>;
+  }> => {
+    if (!args.toolServers || args.toolServers.length === 0) {
+      return {
+        tools: [createBashTool({ cwd, env: baseEnv })],
+        dispose: async () => {},
+      };
+    }
+    const startupAc = new AbortController();
+    let startupSignal: NodeJS.Signals | undefined;
+    const onStartupSignal = (sig: NodeJS.Signals) => {
+      if (startupSignal) return;
+      startupSignal = sig;
+      startupAc.abort(new DOMException(`Received ${sig}`, "AbortError"));
     };
-    const onSigint = () => onSpecSignal("SIGINT");
-    const onSigterm = () => onSpecSignal("SIGTERM");
-    const onSighup = () => onSpecSignal("SIGHUP");
+    const onSigint = () => onStartupSignal("SIGINT");
+    const onSigterm = () => onStartupSignal("SIGTERM");
+    const onSighup = () => onStartupSignal("SIGHUP");
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
     process.on("SIGHUP", onSighup);
     try {
-      defaultTools = await loadExternalTools(args.tools, {
+      const loaded = await loadToolServers(args.toolServers, {
         cwd,
         env: baseEnv,
-        signal: specAc.signal,
+        clientVersion: CLI_VERSION,
+        signal: startupAc.signal,
       });
+      return {
+        tools: loaded.getTools,
+        dispose: loaded.dispose,
+      };
     } catch (err) {
-      if (specSignal) {
-        process.exit(signalExitCode(specSignal));
+      if (startupSignal) {
+        process.exit(signalExitCode(startupSignal));
       }
       process.stderr.write(
         `Error: ${err instanceof Error ? err.message : String(err)}\n`,
@@ -1124,15 +1142,15 @@ export async function main(
       process.removeListener("SIGTERM", onSigterm);
       process.removeListener("SIGHUP", onSighup);
     }
-  } else {
-    defaultTools = [createBashTool({ cwd, env: baseEnv })];
-  }
+  };
 
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
   if (args.mode === "rpc") {
     for (const w of configWarnings) {
       process.stderr.write(`[catalog] warning: ${w}\n`);
     }
+    const { tools: activeTools, dispose: disposeTools } =
+      await startConfiguredTools();
     const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
     const sessionFile = ephemeral
       ? ephemeral.file
@@ -1150,7 +1168,7 @@ export async function main(
         ...(ephemeral !== undefined && {
           createSessionFile: ephemeral.nextFile,
         }),
-        tools: defaultTools,
+        tools: activeTools,
         ...(initialModel !== undefined && { initialModel }),
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
@@ -1164,6 +1182,7 @@ export async function main(
       });
       exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
     } finally {
+      await disposeTools();
       ephemeral?.cleanup();
     }
     process.exit(exitCode);
@@ -1215,6 +1234,8 @@ export async function main(
   }
 
   if (!headless) {
+    const { tools: activeTools, dispose: disposeTools } =
+      await startConfiguredTools();
     const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
     const sessionFile = ephemeral
       ? ephemeral.file
@@ -1240,7 +1261,7 @@ export async function main(
         notices,
         undefined,
         {
-          tools: defaultTools,
+          tools: activeTools,
           ...(ephemeral !== undefined && {
             createSessionFile: ephemeral.nextFile,
           }),
@@ -1256,6 +1277,7 @@ export async function main(
       );
       exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
     } finally {
+      await disposeTools();
       ephemeral?.cleanup();
     }
     process.exit(exitCode);
@@ -1273,6 +1295,8 @@ export async function main(
     }
   }
 
+  const { tools: activeTools, dispose: disposeTools } =
+    await startConfiguredTools();
   const ephemeral =
     args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
   const sessionFile = ephemeral
@@ -1296,7 +1320,7 @@ export async function main(
       initialModel,
       args.autoApprove,
       {
-        tools: defaultTools,
+        tools: activeTools,
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
@@ -1313,6 +1337,7 @@ export async function main(
       },
     );
   } finally {
+    await disposeTools();
     ephemeral?.cleanup();
   }
   process.exit(exitCode);

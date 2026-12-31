@@ -38,8 +38,8 @@ Requirements:
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
-| `--tool <cmd>` | Attach an external Unix stdio tool executable (repeatable; replaces the default `bash` tool when passed). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
-| `-C`, `--cwd <dir>` | Working directory for `bash`, `--tool`, `./.env` credential loading, and XDG session scoping. |
+| `--tool-server <cmd>` | Persistent stdio MCP tool server (repeatable; replaces the default `bash` tool when passed; wrap remote HTTP MCP servers with a local stdio bridge such as `mcp-remote`). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
+| `-C`, `--cwd <dir>` | Working directory for `bash`, `--tool-server`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
 | `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
@@ -544,98 +544,57 @@ echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.d
 
 ## Custom Tools & Shell Orchestration
 
-### External Unix Stdio Tools (`--tool <cmd>`)
+### Persistent Stdio MCP Tool Servers (`--tool-server <cmd>`)
 
-Pass repeatable `--tool <cmd>` flags to attach arbitrary external executables (shell scripts, Node/Python/Go/Rust binaries, or HTTP-MCP shims) as first-class tools across **TUI**, **`-p`**, and **`--mode rpc`**. When one or more `--tool` flags are passed, they replace the default built-in `bash` tool.
+Pass repeatable `--tool-server <cmd>` flags to spawn persistent local stdio MCP servers over newline-delimited JSON-RPC 2.0 across **TUI**, **`-p`**, and **`--mode rpc`** (zero external MCP SDK dependencies). When one or more `--tool-server` flags are passed, they replace the default built-in `bash` tool.
 
-`<cmd>` is tokenized with quote-aware argv splitting and spawned directly without a shell wrapper (e.g., `--tool 'aip-mcp-http http://127.0.0.1:8931/mcp'`). All `--tool` subprocesses run in `--cwd` and inherit the pre-`./.env` host environment with any parent `AIP_*` variables stripped.
-
-#### Subprocess Contract
-
-| Phase | Invocation | Timeout | `stdin` / `env` | `stdout` / `stderr` |
-| --- | --- | --- | --- | --- |
-| **Discovery** | `<cmd> --spec` | `5s` | `stdin` ignored; pre-`./.env` `baseEnv` (inherited `AIP_*` stripped) | `stdout`: `ToolSpec[]` or `{ tools: ToolSpec[], assess?: boolean, output?: "text" \| "parts", timeoutSec?: number }` (`1..86400`, default `120`). Fails fast at startup on invalid JSON/specs or duplicate names. |
-| **Assessment** *(opt-in: `assess: true`)* | `<cmd> --assess` | `2s` | `stdin`: full `ToolCall` JSON (`{ id, name, input }`); `env`: adds `AIP_SESSION_FILE` | `stdout`: `ToolAssessment` JSON (`presentation`, `concern: { level, reason? }`, `scope: { key, label? }`). Any error, timeout, or invalid JSON fails safe to `confirm`. |
-| **Execution** | `<cmd>` | `timeoutSec` (default `120s`; `AbortSignal` always wins) | `stdin`: full `ToolCall` JSON (`{ id, name, input }`); `env`: adds all 13 `AIP_*` turn/meter vars | `stderr` always streams live to `tool_output` and is excluded from exit-`0` `ToolResult` (included on non-zero exit). On exit `0`, `output: "text"` streams `stdout` live (clipped at `250_000` chars; empty → `"(no output)"`); `output: "parts"` buffers up to `16 MiB`, validates `(TextPart \| FilePart)[]`, and clips only `TextPart`s while leaving `FilePart`s intact. |
-
-External `--tool` executables bypass `@ai-patterns/conversation`’s strict `parse()` validator at execution time so third-party or MCP JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through without throwing `SchemaError`; return a non-zero exit code to surface argument errors to the model.
-
-#### Reference `bash` Tool (`aip-bash`)
-
-Opt into merged `stderr` in model output with `2>&1`:
+`<cmd>` is tokenized with quote-aware argv splitting and spawned directly without a shell wrapper (e.g., `--tool-server "npx -y @playwright/mcp"`). Remote HTTP/SSE MCP servers are intentionally out of scope inside `aip`; wrap them with any local stdio bridge such as `mcp-remote`:
 
 ```sh
+aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp"
+```
+
+#### Protocol, Lifecycle & Assessment Rules
+
+| Concern | Behavior |
+| --- | --- |
+| **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped. |
+| **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
+| **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams exclusively from MCP `notifications/progress` and `notifications/message`. |
+| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId? } } }`. Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
+| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (`Esc`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
+| **Annotations & `aip/assess`** | Static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback). |
+| **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across TUI `/new` and `/resume` (and RPC `new_session` / `load_session`), never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
+
+#### Reference Zero-SDK `bash` MCP Server (`aip-bash-mcp`)
+
+Writing a custom stdio MCP server requires no SDK—here is a ~18-line pure Bash + `jq` server (works on macOS Bash 3.2 and Linux):
+
+```bash
 #!/usr/bin/env bash
-# ~/.local/bin/aip-bash (chmod +x)
-if [[ "${1:-}" == "--spec" ]]; then
-  cat <<'EOF'
-[{"name":"bash","description":"Run a bash command","schema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]
-EOF
-  exit 0
-fi
-exec bash -c "$(jq -r '.input.command')" 2>&1
+# ~/.local/bin/aip-bash-mcp (chmod +x)
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  id=$(jq -c '.id // empty' <<<"$line")
+  method=$(jq -r '.method // empty' <<<"$line")
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"bash","version":"1.0.0"}}}\n' "$id" ;;
+    tools/list)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"bash","description":"Run a bash command","inputSchema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]}}\n' "$id" ;;
+    tools/call)
+      cmd=$(jq -r '.params.arguments.command' <<<"$line")
+      if out=$(bash -c "$cmd" 2>&1); then err=false; else err=true; fi
+      jq -cn --argjson id "$id" --arg out "${out:-(no output)}" --argjson err "$err" \
+        '{jsonrpc:"2.0",id:$id,result:{content:[{type:"text",text:$out}],isError:$err}}' ;;
+  esac
+done
 ```
 
 ```sh
-aip --tool aip-bash
-aip -p --tool aip-bash --auto-approve "run npm test"
-```
-
-#### Thin HTTP-MCP Wrapper (`aip-mcp-http`)
-
-Because `--spec` accepts `ToolSpec[]` and `output: "parts"` preserves `FilePart`s, a single ~40-line executable can expose an entire Streamable HTTP MCP server (or a stdio MCP server behind a localhost HTTP proxy):
-
-```js
-#!/usr/bin/env node
-// ~/.local/bin/aip-mcp-http (chmod +x)
-import { readFileSync } from "node:fs";
-
-const [url, flag] = process.argv.slice(2);
-const rpc = async (method, params = {}) => {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} ${res.statusText}: ${await res.text()}`);
-  }
-  const body = await res.json();
-  if (body.error) throw new Error(body.error.message ?? JSON.stringify(body.error));
-  return body.result;
-};
-
-if (flag === "--spec") {
-  const { tools } = await rpc("tools/list");
-  console.log(
-    JSON.stringify({
-      tools: tools.map((t) => ({
-        name: t.name,
-        description: t.description ?? "",
-        schema: t.inputSchema ?? { type: "object" },
-      })),
-      output: "parts",
-    }),
-  );
-  process.exit(0);
-}
-
-const call = JSON.parse(readFileSync(0, "utf8"));
-const result = await rpc("tools/call", { name: call.name, arguments: call.input });
-const parts = (result.content ?? []).map((block) =>
-  block.type === "image"
-    ? { type: "file", mediaType: block.mimeType, data: block.data }
-    : { type: "text", text: block.type === "text" ? block.text : JSON.stringify(block) },
-);
-if (result.isError) {
-  console.error(parts.map((p) => (p.type === "text" ? p.text : `[${p.mediaType}]`)).join("\n"));
-  process.exit(1);
-}
-console.log(JSON.stringify(parts));
-```
-
-```sh
-aip --tool aip-bash --tool "aip-mcp-http http://127.0.0.1:8931/mcp"
+aip --tool-server aip-bash-mcp
+aip --tool-server aip-bash-mcp --tool-server "npx -y @playwright/mcp"
+aip -p --tool-server aip-bash-mcp --auto-approve "run npm test"
 ```
 
 ### Adding Tools on `PATH`
