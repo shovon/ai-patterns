@@ -16,7 +16,7 @@ import {
 } from "@ai-patterns/conversation";
 import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
 import type { HarnessNotice } from "./decorators.ts";
-import type { RunnerEvent } from "./runner.ts";
+import { classifyTranscript, type RunnerEvent } from "./runner.ts";
 import {
   sessionsDirForCwd,
   type SessionSummary,
@@ -102,7 +102,7 @@ export function parsePartsStdin(
 
 export type ParsedMessagesInput = {
   readonly seedMessages: readonly AnyMessage[];
-  readonly prompt: string | readonly (TextPart | FilePart)[];
+  readonly prompt?: string | readonly (TextPart | FilePart)[];
 };
 
 /**
@@ -159,6 +159,9 @@ export function parseMessagesStdin(
   }
 
   if (!trailing) {
+    if (classifyTranscript(messages) === "resumable") {
+      return { seedMessages: messages };
+    }
     throw new Error(
       `--messages ending in a ${last.from} message requires a positional prompt.`,
     );
@@ -207,7 +210,7 @@ export type PrintRunStartEvent = TraceFields & {
   readonly model: string;
   readonly sessionFile?: string;
   readonly cwd: string;
-  readonly input: SanitizedPromptInput;
+  readonly input?: SanitizedPromptInput;
 };
 
 export type PrintRunEndEvent = PrintResult &

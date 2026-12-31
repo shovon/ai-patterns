@@ -40,13 +40,13 @@ Requirements:
 | `--observer <cmd>` | Persistent stdio NDJSON monitor (repeatable; falls back to `AIP_OBSERVER` env var). Streams timestamped, trace-correlated events (`run_start`, `RunnerEvent`s, `run_end`) to the monitor's `stdin` without touching `stdout`; propagates `AIP_OBSERVER` to `--tool-server` and `--post-turn` children while stripping it inside the observer's own env. |
 | `--no-observer` | Disable all observers, overriding both inherited `AIP_OBSERVER` and `--observer`. |
 | `-C`, `--cwd <dir>` | Working directory for `--tool-server`, `--observer`, `--post-turn`, `./.env` credential loading, and XDG session scoping. |
-| `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
+| `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). When invoked with no prompt or `stdin`, automatically continues interrupted `user`/`tool`/`pause`/pending-`tool_call` turns, or exits `0` idempotently on an already-completed session without calling the LLM. |
 | `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
-| `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Accepts a trailing `user` message or a trailing `model` message plus a positional prompt. |
+| `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Continues without a positional prompt when ending in `user`, `tool`, `pause`, or pending `tool_call` turns; requires a positional prompt when empty or ending in a completed `model` turn. |
 | `--emit-messages` | Write the full updated portable `AnyMessage[]` (`stripForStorage`) to `stdout` in one-shot mode (writes nothing to `stdout` on runtime error/abort so shell pipelines stay fail-safe). |
 | `--emit-result` | Write a compact JSON run summary `{ status, text, model?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
-| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input }`), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
+| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input? }`, omitting `input` on prompt-less continuations), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
 | `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
 | `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (without it, tool calls fail safe to denying in one-shot mode or pausing with `approval_needed` in `--mode rpc` unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`). |
@@ -388,6 +388,22 @@ aip -q -m openai    --resume branch-b.json "Design using JSONL"  > b.md &
 wait
 ```
 
+### Turn-Level Crash Recovery & Prompt-Less Continuation
+
+Because `aip` atomically commits `transcript.json` (`tmp` + `renameSync`) after every completed turn, a `SIGKILL`, container preemption, or reboot leaves `transcript.json` at the last committed boundary (`user`, `tool`, `pause`, or pending `tool_call`). Invoke `--resume <path>` or `-c` with **no prompt** to resume directly from that turn without injecting a synthetic `"continue"` user message:
+
+```sh
+# Retry until the run finishes; already-completed sessions exit 0 idempotently with zero LLM calls
+until aip -q --tool-server aip-bash-mcp --auto-approve --resume session.json; do
+  sleep 2
+done
+```
+
+- **Idempotent completion:** Retrying prompt-less `--resume <path>` or `-c` after the final `model` turn is already committed exits `0` without calling the LLM, re-emitting the final text, `--emit-result`, `--emit-messages`, or balanced `run_start` → `run_end` (`status: "done"`, `EMPTY_SPENT`) for `--emit-events` / `--observer`. Empty sessions (`[]`) and `-c` with no prior sessions still fail fast (`exit 1`).
+- **Budget & rollback safety:** `--max-turns` counts turns since the last `user` message across restarts (raise `--max-turns` on retry to grant additional turns), and aborting a continued run preserves turns committed prior to the crash.
+- **External tool/workflow handoff (`--messages`):** Piping an `AnyMessage[]` ending in `from: "tool"` (or pending `tool_call` / `pause`) into `aip --messages --emit-messages` with no positional prompt continues straight from the tool results—useful when an external durable workflow executes tools and feeds `ToolResult`s back into `aip`.
+- **Persisted `end: "pause"` caveat:** Because `stripForStorage()` strips `m.details` and `native` blocks on disk, Gemini `requires_continuation` (`details.gemini.continuation_token`) and Anthropic native-only `pause_turn` blocks cannot survive a full process restart.
+
 ## Structured Piping & Live Streaming
 
 One-shot mode exposes five domain-named boolean I/O flags—`--parts` and `--messages` on `stdin`, and `--emit-messages`, `--emit-result`, and `--emit-events` on `stdout`—so `aip` composes as a pure Unix filter over `@ai-patterns/conversation` types without temp-file boilerplate or an interactive RPC loop.
@@ -406,7 +422,7 @@ aip -q --no-session --emit-messages -m anthropic "Draft an architecture" \
 
 - `--messages` is **ephemeral by default** (backed by a temp file inside a private `0700` temp directory removed on exit, so `$AIP_SESSION_FILE` and `--post-turn` still work mid-run without cluttering `~/.local/share/ai-patterns/sessions/`).
 - `--emit-messages` alone writes **nothing** to `stdout` on runtime error or abort, keeping downstream stages and atomic file updates fail-safe.
-- When the piped history ends with a `from: "model"` turn, pass a positional prompt for the next turn; when it already ends with a `from: "user"` turn, no positional prompt is required (if provided, it appends as a trailing `TextPart`).
+- When the piped history ends with a completed `from: "model"` turn, pass a positional prompt for the next turn; when it ends with `from: "user"`, `from: "tool"`, `end: "pause"`, or pending `tool_call`s, no positional prompt is required (if provided, a positional prompt appends as a trailing `TextPart` on `from: "user"` or starts a new turn after `tool`/`pause`/pending `tool_call`).
 
 You can also drive an iterative bash-loop TUI with custom compaction over a single `history.json` file (write to a temp file and `mv` rather than redirecting straight into `history.json`, which truncates before reading, and pass `--` before `"$prompt"` so prompts starting with `-` are never parsed as flags):
 
@@ -881,12 +897,12 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029` inside JSON strings).
 - **Correlation:** Every command accepts an optional string `id` echoed on its `{"type":"response","id"?:...,"command":...,"ok":true,"data"?:...}` or `{"type":"response","id"?:...,"command"?:...,"ok":false,"error":...}` record.
-- **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", ts, traceId, spanId, parentSpanId?, model, sessionId, sessionFile?, cwd, input? }`, omitting `sessionFile` under `--no-session` and `input` on `resume`), canonical `RunnerEvent`s (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`), and a terminal `run_end`. Overlapping runs reject with `ok: false`.
+- **Streaming lifecycle:** `prompt`, `resume`, and `continue` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", ts, traceId, spanId, parentSpanId?, model, sessionId, sessionFile?, cwd, input? }`, omitting `sessionFile` under `--no-session` and `input` on `resume`/`continue`), canonical `RunnerEvent`s (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`), and a terminal `run_end`. Overlapping runs or invalid `continue` calls (empty, already completed, or awaiting approval) reject synchronously with `ok: false`.
 - **Shutdown on `stdin` EOF:** Closing `stdin` triggers server shutdown and aborts any active run, so clients must keep `stdin` open until the terminal `run_end` arrives before closing it.
 
 | Direction | Records |
 | --- | --- |
-| **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`, optional `traceparent?: string`), `resume` (`callId`, `reply`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
+| **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`, optional `traceparent?: string`), `resume` (`callId`, `reply`), `continue` (optional `traceparent?: string`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
 | **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
 
 ## XDG Storage & Environment Isolation

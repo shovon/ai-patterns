@@ -1344,19 +1344,34 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       /emitEvents and emitResult cannot be combined/i,
     );
 
-    // onStdoutError listener is cleaned up even if diskSession throws on corrupt transcript
+    // onStdoutError listener is cleaned up and structured run_end(error) is emitted when diskSession fails on corrupt transcript
     const { PassThrough } = await import("node:stream");
     const corruptFile = join(dir, "corrupt.json");
     writeFileSync(corruptFile, "{not valid json");
     const pt = new PassThrough();
-    await assert.rejects(() =>
-      runPrint(dir, catalog, corruptFile, "hi", "test/m1", true, {
-        emitEvents: true,
-        stdout: pt,
-        stderr: capture().stderr,
-      }),
-    );
+    let ptOut = "";
+    pt.setEncoding("utf8");
+    pt.on("data", (c: string) => {
+      ptOut += c;
+    });
+    const corruptCode = await runPrint(dir, catalog, corruptFile, "hi", "test/m1", true, {
+      emitEvents: true,
+      stdout: pt,
+      stderr: capture().stderr,
+    });
+    assert.equal(corruptCode, 1);
     assert.equal(pt.listenerCount("error"), 0);
+    const corruptEvents = ptOut
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as PrintEvent);
+    assert.equal(corruptEvents.length, 1);
+    assert.equal(corruptEvents[0]!.type, "run_end");
+    if (corruptEvents[0]!.type === "run_end") {
+      assert.equal(corruptEvents[0]!.status, "error");
+      assert.equal(corruptEvents[0]!.model, "test/m1");
+    }
 
     // 4. Missing credentials / catalog.resolve failure emits only run_end(status=error), no run_start
     const unauthCatalog = buildCatalog(
