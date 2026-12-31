@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import {
+  isText,
   stripForStorage,
   type AnyMessage,
   type FilePart,
@@ -62,9 +63,11 @@ import {
   type StartObserversOptions,
 } from "./observer.ts";
 import {
+  classifyTranscript,
   createRunner,
   type RunnerEvent,
   type RunnerTools,
+  type TranscriptState,
 } from "./runner.ts";
 import { diskSession, readTranscript } from "./session.ts";
 import {
@@ -91,6 +94,7 @@ import {
 } from "./trace.ts";
 
 export {
+  classifyTranscript,
   clipTextParts,
   createRunTrace,
   encodeObserverEnv,
@@ -137,6 +141,7 @@ export {
   type SerializedRunnerEvent,
   type StartObserversOptions,
   type TraceFields,
+  type TranscriptState,
 };
 
 export type {
@@ -372,8 +377,8 @@ Options:
       --observer <cmd>       Persistent stdio NDJSON monitor (repeatable; falls back to AIP_OBSERVER)
       --no-observer          Disable inherited AIP_OBSERVER / --observer monitors
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
-  -c, --continue             Resume the most recent session for the working directory
-      --resume <path>        Resume a specific transcript.json file
+  -c, --continue             Resume the most recent session for the working directory (continues interrupted turns if no prompt is given)
+      --resume <path>        Resume a specific transcript.json file (continues interrupted turns if no prompt is given)
       --no-session           Run ephemerally without saving a persistent session transcript
       --max-turns <n>        Maximum model turns per prompt (default: 40)
       --max-dollars <usd>    Maximum cumulative session spend in USD (default: 20)
@@ -471,11 +476,28 @@ export type RunPrintOptions = {
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
 
+const extractTrailingModelText = (messages: readonly AnyMessage[]): string => {
+  const chunks: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.from !== "model") break;
+    chunks.push(
+      msg.content
+        .filter(isText)
+        .map((p) => p.text)
+        .join(""),
+    );
+    const prev = i > 0 ? messages[i - 1] : undefined;
+    if (!prev || prev.from !== "model" || prev.end !== "pause") break;
+  }
+  return chunks.reverse().join("");
+};
+
 export async function runPrint(
   cwd: string,
   catalog: ResolvedCatalog,
   sessionFile: string,
-  fullPrompt: string | readonly (TextPart | FilePart)[],
+  fullPrompt: string | readonly (TextPart | FilePart)[] | undefined,
   initialModel?: string,
   autoApprove = false,
   options: RunPrintOptions = {},
@@ -597,17 +619,17 @@ export async function runPrint(
     }),
   });
 
-  let entry;
-  try {
-    entry = catalog.resolve(initialModel);
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+  const emitEarlyError = async (
+    errMsg: string,
+    modelId?: string,
+  ): Promise<number> => {
     stderr.write(`[harness] error: ${errMsg}\n`);
     const endTrace = runTrace.endRun();
     if (emitResult || emitEvents || observer) {
       const baseOutcome: PrintResult = {
         status: "error",
         text: "",
+        ...(modelId !== undefined && { model: modelId }),
         ...(!ephemeral && { sessionFile }),
         stats: { ...EMPTY_SPENT, elapsedMs: 0 },
         error: errMsg,
@@ -642,8 +664,95 @@ export async function runPrint(
       }
     }
     return 1;
+  };
+
+  let entry;
+  try {
+    entry = catalog.resolve(initialModel);
+  } catch (err) {
+    return emitEarlyError(err instanceof Error ? err.message : String(err));
   }
-  const session = diskSession(sessionFile);
+
+  let session;
+  let existingMessages: readonly AnyMessage[];
+  try {
+    session = diskSession(sessionFile);
+    existingMessages = await session.messages();
+  } catch (err) {
+    return emitEarlyError(
+      err instanceof Error ? err.message : String(err),
+      entry.id,
+    );
+  }
+
+  if (fullPrompt === undefined) {
+    const state = classifyTranscript(existingMessages);
+    if (state === "empty") {
+      return emitEarlyError(
+        "Cannot continue an empty session; pass a prompt to start a conversation.",
+        entry.id,
+      );
+    }
+    if (state === "completed") {
+      const completedText = extractTrailingModelText(existingMessages);
+      const startEv: PrintRunStartEvent = {
+        type: "run_start",
+        ...runTrace.startRun(),
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+        cwd,
+      };
+      observer?.emit(startEv);
+      if (emitEvents) {
+        await writeEvent(startEv, ac.signal, true);
+      }
+      if (!structuredOut && completedText.length > 0 && !brokenPipe) {
+        await writeStdout(`${completedText}\n`, ac.signal, true);
+      }
+      const endTrace = runTrace.endRun();
+      const abortedBeforeEnd = brokenPipe || ac.signal.aborted;
+      const baseOutcome: PrintResult = {
+        status: abortedBeforeEnd ? "aborted" : "done",
+        text: completedText,
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+        stats: { ...EMPTY_SPENT, elapsedMs: 0 },
+      };
+      observer?.emit({
+        type: "run_end",
+        ...endTrace,
+        ...baseOutcome,
+      } satisfies PrintRunEndEvent);
+      if (!abortedBeforeEnd) {
+        const msgs = emitMessages ? stripForStorage(existingMessages) : undefined;
+        if (emitEvents) {
+          await writeEvent(
+            {
+              type: "run_end",
+              ...endTrace,
+              ...baseOutcome,
+              ...(msgs !== undefined && { messages: msgs }),
+            },
+            undefined,
+            true,
+          );
+        } else if (emitResult) {
+          await writeResult({
+            ...baseOutcome,
+            ...(msgs !== undefined && { messages: msgs }),
+          });
+        } else if (emitMessages) {
+          await writeStdout(`${JSON.stringify(msgs, null, 2)}\n`, undefined, true);
+        }
+      }
+      return brokenPipe || ac.signal.aborted
+        ? exitSignal
+          ? signalExitCode(exitSignal)
+          : 130
+        : 0;
+    }
+  }
+
   const tools = options.tools ?? [];
   const runner = createRunner({
     cwd,
@@ -693,17 +802,24 @@ export async function runPrint(
     model: entry.id,
     ...(!ephemeral && { sessionFile }),
     cwd,
-    input: sanitizePromptInput(fullPrompt),
+    ...(fullPrompt !== undefined && { input: sanitizePromptInput(fullPrompt) }),
   };
   observer?.emit(runStartEv);
   if (emitEvents) {
     await writeEvent(runStartEv, ac.signal);
   }
+  const lastExisting = existingMessages.at(-1);
+  const resumingPausedTurn =
+    fullPrompt === undefined &&
+    lastExisting?.from === "model" &&
+    lastExisting.end === "pause";
   let inReasoning = false;
   let wroteText = false;
-  let currentTurnText = "";
-  let finalText = "";
-  let continueTextAfterPause = false;
+  let currentTurnText = resumingPausedTurn
+    ? extractTrailingModelText(existingMessages)
+    : "";
+  let finalText = currentTurnText;
+  let continueTextAfterPause = resumingPausedTurn;
   let toolStreamed = "";
   let toolHasStdout = false;
 
@@ -930,19 +1046,23 @@ export async function runPrint(
   };
 
   try {
-    const persisted = await runner.pendingApproval();
-    if (persisted) {
-      await drainStream(
-        runner.resume(
-          persisted.id,
-          autoApprove ? { kind: "allow" } : printDenyReply,
-          ac.signal,
-          { trace: runTrace },
-        ),
-      );
-    }
-    if (!ac.signal.aborted) {
-      await drainStream(runner.run(fullPrompt, ac.signal, { trace: runTrace }));
+    if (fullPrompt === undefined) {
+      await drainStream(runner.continue(ac.signal, { trace: runTrace }));
+    } else {
+      const persisted = await runner.pendingApproval();
+      if (persisted) {
+        await drainStream(
+          runner.resume(
+            persisted.id,
+            autoApprove ? { kind: "allow" } : printDenyReply,
+            ac.signal,
+            { trace: runTrace },
+          ),
+        );
+      }
+      if (!ac.signal.aborted) {
+        await drainStream(runner.run(fullPrompt, ac.signal, { trace: runTrace }));
+      }
     }
     if (ac.signal.aborted) {
       log("[harness] aborted.\n");
@@ -1314,7 +1434,7 @@ export async function main(
 
   const rawPiped = await readRawPipedStdin();
 
-  let printPrompt: string | readonly (TextPart | FilePart)[];
+  let printPrompt: string | readonly (TextPart | FilePart)[] | undefined;
   let seedMessages: readonly AnyMessage[] | undefined;
 
   if (args.parts) {
@@ -1338,15 +1458,29 @@ export async function main(
       process.exit(1);
     }
   } else {
-    printPrompt = [rawPiped.trim(), args.prompt].filter(Boolean).join("\n\n");
+    const joined = [rawPiped.trim(), args.prompt].filter(Boolean).join("\n\n");
+    printPrompt = joined.length > 0 ? joined : undefined;
   }
 
-  if (typeof printPrompt === "string" && !printPrompt) {
-    process.stderr.write(
-      "Error: a prompt argument or piped stdin is required (or pass --mode rpc).\n\n" +
-        USAGE,
-    );
-    process.exit(1);
+  const latestSavedSession =
+    args.continueLast && !resolvedResumeFile && !args.noSession && !args.messages
+      ? latestSession(cwd, xdgPaths)
+      : undefined;
+
+  if (printPrompt === undefined && !args.messages) {
+    if (!resolvedResumeFile && !args.continueLast) {
+      process.stderr.write(
+        "Error: a prompt argument or piped stdin is required (or pass --mode rpc).\n\n" +
+          USAGE,
+      );
+      process.exit(1);
+    }
+    if (args.continueLast && !latestSavedSession) {
+      process.stderr.write(
+        `Error: no saved sessions for ${cwd}; pass a prompt to start a new session.\n`,
+      );
+      process.exit(1);
+    }
   }
   if (!args.quiet) {
     emitStartupWarnings();
@@ -1369,7 +1503,7 @@ export async function main(
       : resolvedResumeFile
         ? resolvedResumeFile
         : args.continueLast
-          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+          ? (latestSavedSession?.file ?? newSessionFile(cwd, xdgPaths))
           : newSessionFile(cwd, xdgPaths);
     if (seedMessages !== undefined) {
       writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");

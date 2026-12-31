@@ -21,10 +21,13 @@ git diff | npx @ai-patterns/cli -q --no-session --model gemini "review this diff
 jq -n --arg data "$(base64 < shot.png | tr -d '\n')" '[{type:"file",mediaType:"image/png",data:$data}]' \
   | aip --parts --emit-result "what is broken here?"
 
-# Stateless AnyMessage[] Unix filter (ephemeral by default)
+# Stateless AnyMessage[] Unix filter (ephemeral by default; omit prompt to continue a trailing tool/pause history)
 my-compactor < history.json \
   | aip --messages --emit-messages "keep going" \
   > history.tmp && mv history.tmp history.json
+
+# Turn-level crash recovery: prompt-less --resume / -c continues interrupted turns and exits 0 idempotently once done
+until aip -q --tool-server aip-bash-mcp --auto-approve --resume session.json; do sleep 2; done
 
 # One-shot live NDJSON event stream (e.g. VM/SSE passthrough + updated transcript on run_end)
 cat history.json \
@@ -110,8 +113,8 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 ```
 
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029`). Commands accept an optional string `id` echoed on the corresponding `{ "type": "response", "id"?, "command", "ok", "data"? | "error"? }` record.
-- **Commands (`stdin`):** `prompt` (`input: string | (TextPart | FilePart)[]`, optional `traceparent`), `resume` (`callId`, `reply`: `allow` | `allow_session` | `deny`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (process-scoped), `set_auto_approve`, `new_session`, `load_session`, `list_sessions`.
-- **Events (`stdout`):** `prompt` and `resume` return an immediate `ok: true` response ACK, then stream `run_start` (`{ type: "run_start", ts, traceId, spanId, parentSpanId?, model, sessionId, sessionFile?, cwd, input? }`, omitting `sessionFile` under `--no-session` and `input` on `resume`), canonical `RunnerEvent`s stamped with `ts`/`traceId`/`spanId`/`parentSpanId?`, and a terminal `run_end` (`status`: `done` | `approval_needed` | `aborted` | `error`).
+- **Commands (`stdin`):** `prompt` (`input: string | (TextPart | FilePart)[]`, optional `traceparent`), `resume` (`callId`, `reply`: `allow` | `allow_session` | `deny`), `continue` (resume an interrupted `user`/`tool`/`pause` session, optional `traceparent`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (process-scoped), `set_auto_approve`, `new_session`, `load_session`, `list_sessions`.
+- **Events (`stdout`):** `prompt`, `resume`, and `continue` return an immediate `ok: true` response ACK, then stream `run_start` (`{ type: "run_start", ts, traceId, spanId, parentSpanId?, model, sessionId, sessionFile?, cwd, input? }`, omitting `sessionFile` under `--no-session` and `input` on `resume`/`continue`), canonical `RunnerEvent`s stamped with `ts`/`traceId`/`spanId`/`parentSpanId?`, and a terminal `run_end` (`status`: `done` | `approval_needed` | `aborted` | `error`).
 - **Approval flow:** Tool calls pause with `approval_needed` followed by `run_end` (`status: "approval_needed"`) unless `--auto-approve` is enabled or a `--tool-server` opts into `aip/assess` and returns `concern: "none"`; send `resume` or `cancel_pending` as the next command. Overlapping runs reject with `ok: false`.
 
 ## XDG Storage & Custom `models.json`
@@ -128,7 +131,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/tool-server.ts` — Zero-dependency persistent local stdio MCP client (`--tool-server <cmd>`): `parseToolCommand`, `RollingByteBuffer`, JSON-RPC 2.0 `initialize`/`tools/list`/`tools/call`, `notifications/progress`/`message`/`tools/list_changed`/`cancelled`, `params._meta.aip` (including `traceparent`), optional `aip/assess`, multimodal content mapping, and `dispose()` teardown.
 - `src/trace.ts` — W3C `TRACEPARENT` parser/formatter, run/turn/tool span correlation (`createRunTrace`), monotonic epoch-ms `ts` stamping, and sanitized `run_start.input` serialization.
 - `src/observer.ts` — Persistent local stdio NDJSON monitor (`--observer <cmd>`, `AIP_OBSERVER`, `--no-observer`): command/env resolution, recursion-safe env stripping, fail-soft bounded backpressure streaming, and `2s` EOF flush teardown.
-- `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts` and `rpc.ts` from `createRunner()` built on `loopWith()`'s native `pendingToolCalls` stop-and-resume with dynamic tool-list support (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
+- `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `continue`, `classifyTranscript`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts` and `rpc.ts` from `createRunner()` built on `loopWith()`'s native `pendingToolCalls` stop-and-resume with dynamic tool-list support (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
 - `src/process.ts` — Shared output clipping (`clipOutput`, `MAX_OUTPUT_CHARS`) and cross-platform process-tree teardown (`killProcessGroup`, `terminateProcessTree` with POSIX PGID signals and Windows `taskkill /t /f`).
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
@@ -137,7 +140,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — `AIP_*` metadata env vars (`meterEnvVars`, `postTurnEnvVars`), `defaultLine` status formatter, and `runPostTurnHook()` (`--post-turn`) over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
-- `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
+- `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `continue`, `cancel_pending`, `abort`, session/model management).
 - `src/cli.ts` & `src/bin.ts` — Single composition root wiring `--tool-server` MCP servers (zero built-in tools by default), argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, lazy dispatch to `startRpc(...)`, and default one-shot mode on `createRunner()`.
 
 ## For Coding Agents

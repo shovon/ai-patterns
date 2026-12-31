@@ -16,7 +16,7 @@ import {
 } from "@ai-patterns/conversation";
 import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
 import type { HarnessNotice } from "./decorators.ts";
-import type { RunnerEvent } from "./runner.ts";
+import { classifyTranscript, type RunnerEvent } from "./runner.ts";
 import {
   sessionsDirForCwd,
   type SessionSummary,
@@ -102,12 +102,17 @@ export function parsePartsStdin(
 
 export type ParsedMessagesInput = {
   readonly seedMessages: readonly AnyMessage[];
-  readonly prompt: string | readonly (TextPart | FilePart)[];
+  readonly prompt?: string | readonly (TextPart | FilePart)[];
 };
 
 /**
  * Parses `--messages` stdin as portable `AnyMessage[]` history and splits out
- * the seed history + prompt input to hand to `Runner.run(...)`.
+ * the seed history + optional prompt input.
+ *
+ * When a prompt is present (or the history ends in a `user` message), returns
+ * `prompt` for `Runner.run(...)`. When no positional prompt is passed and the
+ * history ends in a resumable `tool`, `pause`, or pending `tool_call` state,
+ * omits `prompt` (`undefined`) so the caller can drive `Runner.continue(...)`.
  */
 export function parseMessagesStdin(
   raw: string,
@@ -159,6 +164,9 @@ export function parseMessagesStdin(
   }
 
   if (!trailing) {
+    if (classifyTranscript(messages) === "resumable") {
+      return { seedMessages: messages };
+    }
     throw new Error(
       `--messages ending in a ${last.from} message requires a positional prompt.`,
     );
@@ -207,7 +215,7 @@ export type PrintRunStartEvent = TraceFields & {
   readonly model: string;
   readonly sessionFile?: string;
   readonly cwd: string;
-  readonly input: SanitizedPromptInput;
+  readonly input?: SanitizedPromptInput;
 };
 
 export type PrintRunEndEvent = PrintResult &

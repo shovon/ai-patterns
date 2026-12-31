@@ -30,6 +30,7 @@ import {
 } from "./io.ts";
 import type { ObserverSink } from "./observer.ts";
 import {
+  classifyTranscript,
   createRunner,
   type Runner,
   type RunnerEvent,
@@ -101,6 +102,7 @@ export type RpcCommand =
       readonly traceparent?: string;
     }
   | { readonly type: "resume"; readonly id?: string; readonly callId: string; readonly reply: ApprovalReply }
+  | { readonly type: "continue"; readonly id?: string; readonly traceparent?: string }
   | { readonly type: "cancel_pending"; readonly id?: string }
   | { readonly type: "abort"; readonly id?: string }
   | { readonly type: "get_state"; readonly id?: string }
@@ -395,7 +397,7 @@ export function createRpcServer(
   };
 
   const launchRun = (
-    command: "prompt" | "resume",
+    command: "prompt" | "resume" | "continue",
     id: string | undefined,
     modelId: string,
     trace: RunTrace,
@@ -548,6 +550,38 @@ export function createRpcServer(
         pausedTrace = undefined;
         launchRun("resume", id, activeEntry.id, trace, undefined, (signal, t) =>
           runner.resume(callId, reply, signal, { trace: t }),
+        );
+        return;
+      }
+
+      case "continue": {
+        if (activeRun) return fail("a run is already active");
+        if (!activeEntry) return fail("no model configured; call set_model or configure an API key first");
+        if (parsed.traceparent !== undefined && typeof parsed.traceparent !== "string") {
+          return fail('optional "traceparent" field must be a string');
+        }
+        const pending = await runner.pendingApproval();
+        if (pending) {
+          return fail(
+            `tool call "${pending.id}" is awaiting approval; call resume or cancel_pending first`,
+          );
+        }
+        const existing = await runner.messages();
+        const state = classifyTranscript(existing);
+        if (state === "empty") {
+          return fail(
+            "cannot continue an empty session; send a prompt to start a conversation",
+          );
+        }
+        if (state === "completed") {
+          return fail(
+            "session already completed; send a prompt to start a new turn",
+          );
+        }
+        pausedTrace = undefined;
+        const trace = makeTrace(parsed.traceparent);
+        launchRun("continue", id, activeEntry.id, trace, undefined, (signal, t) =>
+          runner.continue(signal, { trace: t }),
         );
         return;
       }

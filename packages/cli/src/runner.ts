@@ -161,6 +161,25 @@ export type RunnerRunOptions = {
   readonly trace?: RunTrace;
 };
 
+export type TranscriptState = "empty" | "resumable" | "completed";
+
+/**
+ * Classifies a persisted transcript for prompt-less continuation:
+ * - `"empty"`: no messages yet
+ * - `"resumable"`: pending tool calls, trailing `user`/`tool` message, or trailing `model` with `end === "pause"`
+ * - `"completed"`: trailing `model` message with no pending tool calls and `end !== "pause"`
+ */
+export function classifyTranscript(
+  messages: readonly AnyMessage[],
+): TranscriptState {
+  if (messages.length === 0) return "empty";
+  if (pendingToolCalls(messages).length > 0) return "resumable";
+  const last = messages.at(-1)!;
+  if (last.from === "user" || last.from === "tool") return "resumable";
+  if (last.from === "model" && last.end === "pause") return "resumable";
+  return "completed";
+}
+
 export type Runner = {
   readonly run: (
     input: string | readonly (TextPart | FilePart)[],
@@ -170,6 +189,10 @@ export type Runner = {
   readonly resume: (
     callId: string,
     reply: ApprovalReply,
+    signal?: AbortSignal,
+    options?: RunnerRunOptions,
+  ) => AsyncIterable<RunnerEvent>;
+  readonly continue: (
     signal?: AbortSignal,
     options?: RunnerRunOptions,
   ) => AsyncIterable<RunnerEvent>;
@@ -817,6 +840,32 @@ export function createRunner(options: RunnerOptions): Runner {
           }),
           initialTurns: turnsSinceLastUser(existing),
           approvedCallId: callId,
+        };
+      }, signal, runOptions);
+    },
+
+    continue(signal, runOptions) {
+      return drive(async (combinedSignal) => {
+        const existing = await thread.messages();
+        const state = classifyTranscript(existing);
+        if (state === "empty") {
+          throw new Error(
+            "Cannot continue an empty session; pass a prompt to start a conversation.",
+          );
+        }
+        if (state === "completed") {
+          throw new Error(
+            "Session already completed; pass a prompt to start a new turn.",
+          );
+        }
+        callAssessments.clear();
+        const pending = pendingToolCalls(existing);
+        return {
+          stream:
+            pending.length > 0
+              ? thread.resume([], { system, signal: combinedSignal })
+              : thread.send([], { system, signal: combinedSignal }),
+          initialTurns: turnsSinceLastUser(existing),
         };
       }, signal, runOptions);
     },
