@@ -22,6 +22,7 @@ import {
   type SessionSummary,
   type XdgPaths,
 } from "./store.ts";
+import type { SanitizedPromptInput, TraceFields } from "./trace.ts";
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -196,17 +197,23 @@ export type SerializedNotice =
 
 export type SerializedRunnerEvent =
   | Exclude<RunnerEvent, { readonly type: "notice" }>
-  | { readonly type: "notice"; readonly notice: SerializedNotice };
+  | ({
+      readonly type: "notice";
+      readonly notice: SerializedNotice;
+    } & Partial<TraceFields>);
 
-export type PrintRunStartEvent = {
+export type PrintRunStartEvent = TraceFields & {
   readonly type: "run_start";
   readonly model: string;
   readonly sessionFile?: string;
+  readonly cwd: string;
+  readonly input: SanitizedPromptInput;
 };
 
-export type PrintRunEndEvent = PrintResult & {
-  readonly type: "run_end";
-};
+export type PrintRunEndEvent = PrintResult &
+  TraceFields & {
+    readonly type: "run_end";
+  };
 
 export type PrintEvent =
   | PrintRunStartEvent
@@ -248,7 +255,18 @@ export const serializeRunnerEvent = (
 ): SerializedRunnerEvent | undefined => {
   if (ev.type === "notice") {
     const notice = serializeNotice(ev.notice);
-    return notice ? { type: "notice", notice } : undefined;
+    return notice
+      ? {
+          ...(ev.ts !== undefined && { ts: ev.ts }),
+          ...(ev.traceId !== undefined && { traceId: ev.traceId }),
+          ...(ev.spanId !== undefined && { spanId: ev.spanId }),
+          ...(ev.parentSpanId !== undefined && {
+            parentSpanId: ev.parentSpanId,
+          }),
+          type: "notice",
+          notice,
+        }
+      : undefined;
   }
   return ev;
 };

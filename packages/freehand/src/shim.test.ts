@@ -37,6 +37,7 @@ test("forwarding shim re-exports @ai-patterns/cli API", () => {
   assert.equal(typeof parseCliArgs, "function");
   assert.equal(typeof assertSupportedPlatform, "function");
   assert.deepEqual(parseCliArgs(["hello"]), {
+    noObserver: false,
     continueLast: false,
     noSession: false,
     quiet: false,

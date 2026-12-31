@@ -77,6 +77,7 @@ test("parseCliArgs handles --mode, -m, -C/--cwd, -c, --resume, --max-turns, --ma
     ]),
     {
       model: "openai/gpt-6-astra:low",
+      noObserver: false,
       continueLast: true,
       noSession: false,
       quiet: false,
@@ -101,6 +102,7 @@ test("parseCliArgs handles --mode, -m, -C/--cwd, -c, --resume, --max-turns, --ma
   assert.deepEqual(parseCliArgs(["--mode", "rpc", "--yolo", "-m", "openai"]), {
     mode: "rpc",
     model: "openai",
+    noObserver: false,
     continueLast: false,
     noSession: false,
     quiet: false,
@@ -140,6 +142,7 @@ test("parseCliArgs handles --mode, -m, -C/--cwd, -c, --resume, --max-turns, --ma
       system: "Base prompt",
       appendSystem: "@freehand.md",
       postTurn: "cat >> turns.jsonl",
+      noObserver: false,
       continueLast: false,
       noSession: false,
       cwd: "/tmp/repo",

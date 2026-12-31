@@ -72,6 +72,8 @@ export type McpToolDefinition = {
 export type LoadToolServersOptions = {
   readonly cwd: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Propagated `AIP_OBSERVER` value when observers are active. */
+  readonly observerEnv?: string;
   readonly clientVersion?: string;
   readonly startupTimeoutMs?: number;
   readonly callTimeoutSec?: number;
@@ -109,10 +111,11 @@ const VALID_CONCERN_LEVELS = new Set<ConcernLevel>([
 export function parseToolCommand(
   raw: string,
   platform: NodeJS.Platform = process.platform,
+  flagName = "--tool-server",
 ): string[] {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    throw new Error("--tool-server requires a non-empty command.");
+    throw new Error(`${flagName} requires a non-empty command.`);
   }
 
   const tokens: string[] = [];
@@ -166,7 +169,7 @@ export function parseToolCommand(
     if (platform !== "win32" && ch === "\\") {
       if (i + 1 >= trimmed.length) {
         throw new Error(
-          `Invalid --tool-server command "${raw}": trailing backslash escape.`,
+          `Invalid ${flagName} command "${raw}": trailing backslash escape.`,
         );
       }
       cur += trimmed[++i]!;
@@ -180,7 +183,7 @@ export function parseToolCommand(
 
   if (quote) {
     throw new Error(
-      `Invalid --tool-server command "${raw}": unterminated ${quote} quote.`,
+      `Invalid ${flagName} command "${raw}": unterminated ${quote} quote.`,
     );
   }
   if (inToken) {
@@ -188,7 +191,7 @@ export function parseToolCommand(
   }
   if (tokens.length === 0 || tokens[0]!.length === 0) {
     throw new Error(
-      `Invalid --tool-server command "${raw}": missing executable.`,
+      `Invalid ${flagName} command "${raw}": missing executable.`,
     );
   }
   return tokens;
@@ -579,6 +582,7 @@ const startSingleToolServer = async (
   options: {
     readonly cwd: string;
     readonly baseEnv: NodeJS.ProcessEnv;
+    readonly observerEnv?: string;
     readonly clientVersion: string;
     readonly startupTimeoutMs: number;
     readonly callTimeoutSec: number;
@@ -593,6 +597,7 @@ const startSingleToolServer = async (
   const {
     cwd,
     baseEnv,
+    observerEnv,
     clientVersion,
     startupTimeoutMs,
     callTimeoutSec,
@@ -613,7 +618,10 @@ const startSingleToolServer = async (
   try {
     child = spawn(argv[0]!, argv.slice(1), {
       cwd,
-      env: stripAipEnv(baseEnv),
+      env: {
+        ...stripAipEnv(baseEnv),
+        ...(observerEnv !== undefined && { AIP_OBSERVER: observerEnv }),
+      },
       detached: platform !== "win32",
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
@@ -883,6 +891,9 @@ const startSingleToolServer = async (
           maxDollars: ctx.maxDollars,
           elapsedMs: ctx.elapsedMs,
           ...(ctx.modelId !== undefined && { modelId: ctx.modelId }),
+          ...(ctx.traceparent !== undefined && {
+            traceparent: ctx.traceparent,
+          }),
         };
 
         try {
@@ -1396,6 +1407,7 @@ export async function loadToolServers(
   const {
     cwd,
     env: baseEnv = process.env,
+    observerEnv,
     clientVersion = "0.0.0",
     startupTimeoutMs = DEFAULT_SERVER_STARTUP_TIMEOUT_MS,
     callTimeoutSec = DEFAULT_SERVER_CALL_TIMEOUT_SEC,
@@ -1418,6 +1430,7 @@ export async function loadToolServers(
       const handle = await startSingleToolServer(rawCmd, argv, {
         cwd,
         baseEnv,
+        ...(observerEnv !== undefined && { observerEnv }),
         clientVersion,
         startupTimeoutMs,
         callTimeoutSec,
