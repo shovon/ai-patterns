@@ -1032,11 +1032,20 @@ test("RPC honors stdout backpressure during streaming and still unblocks immedia
       slowOut,
     );
 
+    const waitForStall = async (target: number, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (writeCalls < target && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      // Give the producer extra time to ensure backpressure keeps writes halted.
+      await new Promise((r) => setTimeout(r, 40));
+    };
+
     try {
       // Allow ack + run_start + turn_start + first delta, then stall mid-stream.
       pauseAfter = 4;
       stdin.write(`${JSON.stringify({ id: "bp-1", type: "prompt", input: "stream" })}\n`);
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForStall(4);
 
       // Mid-stream backpressure must halt further writes to stdout until drain.
       const stalledWrites = writeCalls;
@@ -1065,7 +1074,7 @@ test("RPC honors stdout backpressure during streaming and still unblocks immedia
       writeCalls = 0;
       pauseAfter = 4;
       stdin.write(`${JSON.stringify({ id: "bp-2", type: "prompt", input: "stall-and-abort" })}\n`);
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForStall(4);
       assert.equal(writeCalls, 4);
 
       stdin.write(`${JSON.stringify({ id: "bp-abort", type: "abort" })}\n`);
