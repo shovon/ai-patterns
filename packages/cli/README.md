@@ -21,10 +21,13 @@ git diff | npx @ai-patterns/cli -q --no-session --model gemini "review this diff
 jq -n --arg data "$(base64 < shot.png | tr -d '\n')" '[{type:"file",mediaType:"image/png",data:$data}]' \
   | aip --parts --emit-result "what is broken here?"
 
-# Stateless AnyMessage[] Unix filter (ephemeral by default)
+# Stateless AnyMessage[] Unix filter (ephemeral by default; omit prompt to continue a trailing tool/pause history)
 my-compactor < history.json \
   | aip --messages --emit-messages "keep going" \
   > history.tmp && mv history.tmp history.json
+
+# Turn-level crash recovery: prompt-less --resume / -c continues interrupted turns and exits 0 idempotently once done
+until aip -q --tool-server aip-bash-mcp --auto-approve --resume session.json; do sleep 2; done
 
 # One-shot live NDJSON event stream (e.g. VM/SSE passthrough + updated transcript on run_end)
 cat history.json \
@@ -137,7 +140,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/approval.ts` — Tool-agnostic `createTriage()` (`allow` / `ask` / `deny`, fail-safe on unassessed tools, opaque `scope.key` session allow, `autoApprove` override) and `strictSequential` unknown-tool guard.
 - `src/meter.ts` — `AIP_*` metadata env vars (`meterEnvVars`, `postTurnEnvVars`), `defaultLine` status formatter, and `runPostTurnHook()` (`--post-turn`) over `@ai-patterns/catalog`'s `createMeter` / `addUsage`.
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
-- `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
+- `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `continue`, `cancel_pending`, `abort`, session/model management).
 - `src/cli.ts` & `src/bin.ts` — Single composition root wiring `--tool-server` MCP servers (zero built-in tools by default), argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, lazy dispatch to `startRpc(...)`, and default one-shot mode on `createRunner()`.
 
 ## For Coding Agents

@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import {
   parseMessages,
@@ -112,6 +112,21 @@ test("issue #391: classifyTranscript and parseMessagesStdin handle resumable, co
   ];
   assert.equal(classifyTranscript(pendingCall), "resumable");
 
+  const c2: ToolCall = { type: "tool_call", id: "c2", name: "bash", input: { command: "echo two" } };
+  const partialTool: AnyMessage[] = [
+    { from: "user", content: [textPart("run both")] },
+    {
+      from: "model",
+      content: [c1, c2],
+      end: "stop",
+    },
+    {
+      from: "tool",
+      content: [{ type: "tool_result", id: "c1", content: [textPart("/tmp")] }],
+    },
+  ];
+  assert.equal(classifyTranscript(partialTool), "resumable");
+
   const completed: AnyMessage[] = [
     { from: "user", content: [textPart("hi")] },
     { from: "model", content: [textPart("done")], end: "stop" },
@@ -133,6 +148,9 @@ test("issue #391: classifyTranscript and parseMessagesStdin handle resumable, co
   });
   assert.deepEqual(parseMessagesStdin(JSON.stringify(pendingCall)), {
     seedMessages: pendingCall,
+  });
+  assert.deepEqual(parseMessagesStdin(JSON.stringify(partialTool)), {
+    seedMessages: partialTool,
   });
 
   // Explicit positional prompt alongside resumable history keeps existing behavior
@@ -280,6 +298,57 @@ test("issue #391: Runner.continue() resumes user, tool, pause, and pending tool_
         // initialTurns = 1, turn 2 has tool_call -> hits maxTurns (2)
       }
     }, /maxTurns \(2\) reached/i);
+
+    // 4. Partially answered trailing `tool` message routes through thread.resume([]) and merges remaining results
+    const partialFile = join(dir, "partial.json");
+    const pc1: ToolCall = { type: "tool_call", id: "pc1", name: "bash", input: { command: "echo one" } };
+    const pc2: ToolCall = { type: "tool_call", id: "pc2", name: "bash", input: { command: "echo two" } };
+    writeFileSync(
+      partialFile,
+      JSON.stringify([
+        { from: "user", content: [textPart("run both")] },
+        { from: "model", content: [pc1, pc2], end: "stop" },
+        {
+          from: "tool",
+          content: [{ type: "tool_result", id: "pc1", content: [textPart("already-ran")] }],
+        },
+      ] satisfies AnyMessage[]),
+    );
+    let partialSeen: readonly AnyMessage[] | undefined;
+    const partialRunner = createRunner({
+      cwd: dir,
+      session: diskSession(partialFile),
+      autoApprove: true,
+      tools: [createTestShellTool({ cwd: dir })],
+      model: {
+        id: "test/m1",
+        price: ZERO_PRICE,
+        model: async function* ({ messages }) {
+          partialSeen = messages;
+          yield textPart("merged both");
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 3 } };
+        },
+      },
+    });
+    const partialEvs: RunnerEvent[] = [];
+    for await (const ev of partialRunner.continue()) partialEvs.push(ev);
+    const executedIds = partialEvs
+      .filter((e): e is Extract<RunnerEvent, { type: "tool_start" }> => e.type === "tool_start")
+      .map((e) => e.call.id);
+    assert.deepEqual(executedIds, ["pc2"], "only the unanswered call executes via thread.resume([])");
+    assert.ok(partialSeen);
+    assert.equal(partialSeen.length, 3);
+    const mergedToolMsg = partialSeen[2]!;
+    assert.equal(mergedToolMsg.from, "tool");
+    assert.equal(mergedToolMsg.content.length, 2, "res2 merges into the existing trailing tool message");
+    assert.deepEqual(
+      mergedToolMsg.content.map((r) => r.id),
+      ["pc1", "pc2"],
+    );
+    const partialSaved = parseMessages(JSON.parse(readFileSync(partialFile, "utf8")));
+    assert.equal(partialSaved.length, 4);
+    assert.equal(partialSaved[2]!.from, "tool");
+    assert.equal(partialSaved[2]!.content.length, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -382,6 +451,62 @@ test("issue #391: runPrint prompt-less continuation covers user/tool/pause/pendi
     assert.equal(sawToolResult, true);
     assert.equal(cap3.getOut(), "tool finished\n");
 
+    // 3b. Pending tool_call with autoApprove = false denies via drainStream approval_needed -> printDenyReply
+    const denyPendingFile = join(dir, "pending-deny.json");
+    const markerFile = join(dir, "should-not-exist.txt");
+    writeFileSync(
+      denyPendingFile,
+      JSON.stringify([
+        { from: "user", content: [textPart("run shell")] },
+        {
+          from: "model",
+          content: [
+            {
+              type: "tool_call",
+              id: "c_deny",
+              name: "bash",
+              input: { command: `echo nope > ${JSON.stringify(markerFile)}` },
+            },
+          ],
+          end: "stop",
+        },
+      ]),
+    );
+    let sawDeniedReason = false;
+    const catalog3b = makeCatalog(async function* ({ messages }) {
+      const last = messages.at(-1);
+      if (last?.from === "tool") {
+        const res = last.content[0];
+        if (
+          res?.error === true &&
+          res.content.some((p) => p.type === "text" && /--auto-approve/i.test(p.text))
+        ) {
+          sawDeniedReason = true;
+        }
+      }
+      yield textPart("handled denial");
+      yield { type: "end", reason: "stop", usage: { input: 10, output: 3 } };
+    });
+    const cap3b = capture();
+    const code3b = await runPrint(
+      dir,
+      catalog3b,
+      denyPendingFile,
+      undefined,
+      "test/m1",
+      false,
+      {
+        quiet: true,
+        tools: [createTestShellTool({ cwd: dir })],
+        stdout: cap3b.stdout,
+        stderr: cap3b.stderr,
+      },
+    );
+    assert.equal(code3b, 0);
+    assert.equal(sawDeniedReason, true, "drainStream denied pending tool via printDenyReply");
+    assert.equal(existsSync(markerFile), false, "denied tool never executed");
+    assert.equal(cap3b.getOut(), "handled denial\n");
+
     // 4. Already-completed session exits 0 idempotently with ZERO LLM calls (including pause + stop reconstruction)
     const doneFile = join(dir, "done.json");
     writeFileSync(
@@ -447,6 +572,37 @@ test("issue #391: runPrint prompt-less continuation covers user/tool/pause/pendi
     assert.equal(obsRecords.length, 2);
     assert.equal("messages" in obsRecords[1]!, false, "observer omits messages on idempotent replay");
 
+    // EPIPE on completed fast-path reports aborted to observer and exits 141 (SIGPIPE)
+    const epipeObs: Record<string, unknown>[] = [];
+    const epipeOut = new Writable({
+      write(_chunk, _enc, cb) {
+        cb(Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+      },
+    });
+    const capEpipeErr = capture();
+    const epipeCode = await runPrint(
+      dir,
+      neverCalledCatalog,
+      doneFile,
+      undefined,
+      "test/m1",
+      true,
+      {
+        quiet: true,
+        emitEvents: true,
+        observer: {
+          emit: (r) => epipeObs.push(r as Record<string, unknown>),
+          dispose: async () => {},
+        },
+        stdout: epipeOut,
+        stderr: capEpipeErr.stderr,
+      },
+    );
+    assert.equal(epipeCode, 141, "SIGPIPE exits 141 on completed fast-path");
+    assert.equal(epipeObs.length, 2);
+    assert.equal(epipeObs[1]!.type, "run_end");
+    assert.equal(epipeObs[1]!.status, "aborted");
+
     // 5. Empty session [] with no prompt exits 1 and emits structured error
     const emptyFile = join(dir, "empty.json");
     writeFileSync(emptyFile, "[]");
@@ -469,6 +625,34 @@ test("issue #391: runPrint prompt-less continuation covers user/tool/pause/pendi
     const emptyResult = JSON.parse(capEmpty.getOut()) as PrintResult;
     assert.equal(emptyResult.status, "error");
     assert.match(emptyResult.error ?? "", /empty session/i);
+
+    // 6. Corrupt transcript with no prompt exits 1 and emits structured error
+    const corruptFile = join(dir, "corrupt.json");
+    writeFileSync(corruptFile, "{not valid json");
+    const capCorrupt = capture();
+    const corruptCode = await runPrint(
+      dir,
+      neverCalledCatalog,
+      corruptFile,
+      undefined,
+      "test/m1",
+      true,
+      {
+        quiet: true,
+        emitEvents: true,
+        stdout: capCorrupt.stdout,
+        stderr: capCorrupt.stderr,
+      },
+    );
+    assert.equal(corruptCode, 1);
+    const corruptEvs = parseJsonl<PrintEvent>(capCorrupt.getOut());
+    assert.equal(corruptEvs.length, 1);
+    assert.equal(corruptEvs[0]!.type, "run_end");
+    if (corruptEvs[0]!.type === "run_end") {
+      assert.equal(corruptEvs[0]!.status, "error");
+      assert.equal(corruptEvs[0]!.model, "test/m1");
+      assert.match(corruptEvs[0]!.error ?? "", /JSON|parse|Unexpected/i);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -484,7 +668,20 @@ test("issue #391: RPC continue command validates synchronously, clears pausedTra
     const sessionFile = newSessionFile(dir, xdgPaths);
     const obsRecords: Record<string, unknown>[] = [];
 
+    let releaseSlowRun: (() => void) | undefined;
+    let slowRunStarted: (() => void) | undefined;
+    const slowRunReady = new Promise<void>((r) => {
+      slowRunStarted = r;
+    });
+    let holdNextTurn = false;
     const catalog = makeCatalog(async function* () {
+      if (holdNextTurn) {
+        holdNextTurn = false;
+        slowRunStarted?.();
+        await new Promise<void>((r) => {
+          releaseSlowRun = r;
+        });
+      }
       yield textPart("rpc continued");
       yield { type: "end", reason: "stop", usage: { input: 9, output: 3 } };
     });
@@ -603,6 +800,38 @@ test("issue #391: RPC continue command validates synchronously, clears pausedTra
     const rPend = records.find((r) => r.type === "response" && r.id === "c-pend");
     assert.ok(rPend && rPend.type === "response" && !rPend.ok);
     assert.match(rPend.error, /awaiting approval; call resume or cancel_pending/i);
+
+    // 5. Non-string traceparent rejects synchronously before launching a run
+    const userResumable = join(sessionsDirForCwd(dir, xdgPaths), "user-resumable.json");
+    writeFileSync(
+      userResumable,
+      JSON.stringify([{ from: "user", content: [textPart("resume me")] }]),
+    );
+    input.write(`${JSON.stringify({ type: "load_session", id: "ld3", sessionId: "user-resumable" })}\n`);
+    await waitFor(() => records.some((r) => r.type === "response" && r.id === "ld3"));
+
+    const beforeBadTp = records.length;
+    input.write(`${JSON.stringify({ type: "continue", id: "c-bad-tp", traceparent: 123 })}\n`);
+    await waitFor(() => records.some((r) => r.type === "response" && r.id === "c-bad-tp"));
+    const rBadTp = records.find((r) => r.type === "response" && r.id === "c-bad-tp");
+    assert.ok(rBadTp && rBadTp.type === "response" && !rBadTp.ok);
+    assert.match(rBadTp.error, /traceparent.*string/i);
+    assert.equal(records.slice(beforeBadTp).some((r) => r.type === "run_start"), false);
+
+    // 6. Overlapping continue while another run is active rejects synchronously
+    holdNextTurn = true;
+    const beforeSlow = records.length;
+    input.write(`${JSON.stringify({ type: "continue", id: "c-slow" })}\n`);
+    await slowRunReady;
+    input.write(`${JSON.stringify({ type: "continue", id: "c-overlap" })}\n`);
+    await waitFor(() => records.some((r) => r.type === "response" && r.id === "c-overlap"));
+    const rOverlap = records.find((r) => r.type === "response" && r.id === "c-overlap");
+    assert.ok(rOverlap && rOverlap.type === "response" && !rOverlap.ok);
+    assert.match(rOverlap.error, /already active/i);
+    releaseSlowRun?.();
+    await waitFor(() =>
+      records.slice(beforeSlow).some((r) => r.type === "run_end" && r.status === "done"),
+    );
 
     input.end();
     await server.closed;

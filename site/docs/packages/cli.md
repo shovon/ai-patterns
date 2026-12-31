@@ -675,9 +675,9 @@ printf '%s\n' packages/cli/src/cli.ts packages/cli/src/tool-server.ts packages/c
 
 ### W3C `TRACEPARENT` & Span Hierarchy
 
-`aip` reads W3C `TRACEPARENT` (`00-<32-hex-traceId>-<16-hex-parentSpanId>-<2-hex-flags>`) from the environment (or an optional `traceparent` field on an RPC `prompt` command), or mints a fresh `traceId` per run/prompt when absent or malformed:
+`aip` reads W3C `TRACEPARENT` (`00-<32-hex-traceId>-<16-hex-parentSpanId>-<2-hex-flags>`) from the environment (or an optional `traceparent` field on an RPC `prompt` or `continue` command), or mints a fresh `traceId` per run/prompt when absent or malformed:
 
-- **Run (`invoke_agent`):** `run_start` / `run_end` carry `spanId = runSpanId` and optional `parentSpanId`. In `--mode rpc`, `{ traceId, runSpanId }` persists across `approval_needed` → `resume` pauses and resets on each new `prompt`, `cancel_pending`, `new_session`, or `load_session`.
+- **Run (`invoke_agent`):** `run_start` / `run_end` carry `spanId = runSpanId` and optional `parentSpanId`. In `--mode rpc`, `{ traceId, runSpanId }` persists across `approval_needed` → `resume` pauses and resets on each new `prompt`, `continue`, `cancel_pending`, `new_session`, or `load_session`.
 - **Model turns (`chat`) & tool calls (`execute_tool`):** Each `turn_start` and `tool_start` mints a child `spanId` with `parentSpanId = runSpanId`; `notice` events attach to the active span.
 - **Child propagation:** `tools/call` forwards `params._meta.aip.traceparent` carrying the active tool call's `spanId` (which `aip-bash-mcp` exports as `TRACEPARENT` into child commands), and `--post-turn` receives the run-scoped `TRACEPARENT` in env and `stdin` JSON. Any nested child `aip` (or OTel-aware script) attaches directly beneath the calling tool span.
 

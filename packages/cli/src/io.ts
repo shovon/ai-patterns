@@ -107,7 +107,12 @@ export type ParsedMessagesInput = {
 
 /**
  * Parses `--messages` stdin as portable `AnyMessage[]` history and splits out
- * the seed history + prompt input to hand to `Runner.run(...)`.
+ * the seed history + optional prompt input.
+ *
+ * When a prompt is present (or the history ends in a `user` message), returns
+ * `prompt` for `Runner.run(...)`. When no positional prompt is passed and the
+ * history ends in a resumable `tool`, `pause`, or pending `tool_call` state,
+ * omits `prompt` (`undefined`) so the caller can drive `Runner.continue(...)`.
  */
 export function parseMessagesStdin(
   raw: string,

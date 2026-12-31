@@ -704,14 +704,15 @@ export async function runPrint(
       };
       observer?.emit(startEv);
       if (emitEvents) {
-        await writeEvent(startEv, ac.signal);
+        await writeEvent(startEv, ac.signal, true);
       }
-      if (!structuredOut && completedText.length > 0) {
+      if (!structuredOut && completedText.length > 0 && !brokenPipe) {
         await writeStdout(`${completedText}\n`, ac.signal, true);
       }
       const endTrace = runTrace.endRun();
+      const abortedBeforeEnd = brokenPipe || ac.signal.aborted;
       const baseOutcome: PrintResult = {
-        status: "done",
+        status: abortedBeforeEnd ? "aborted" : "done",
         text: completedText,
         model: entry.id,
         ...(!ephemeral && { sessionFile }),
@@ -722,7 +723,7 @@ export async function runPrint(
         ...endTrace,
         ...baseOutcome,
       } satisfies PrintRunEndEvent);
-      if (!brokenPipe) {
+      if (!abortedBeforeEnd) {
         const msgs = emitMessages ? stripForStorage(existingMessages) : undefined;
         if (emitEvents) {
           await writeEvent(
@@ -744,7 +745,11 @@ export async function runPrint(
           await writeStdout(`${JSON.stringify(msgs, null, 2)}\n`, undefined, true);
         }
       }
-      return 0;
+      return brokenPipe || ac.signal.aborted
+        ? exitSignal
+          ? signalExitCode(exitSignal)
+          : 130
+        : 0;
     }
   }
 
