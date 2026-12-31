@@ -6,8 +6,7 @@ Interactive terminal UI, headless print CLI (`-p`), and bidirectional JSONL RPC 
 
 ## Requirements
 
-- **Node.js 24+**
-- **macOS or Linux** (on Windows, run inside **WSL**)
+- **Node.js 24+** on **macOS, Linux, or Windows**
 - A provider API key—enter it inside the TUI via `/model` (saved to `~/.config/ai-patterns/auth.json`, mode `0600`) or export an env var / `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`)
 
 ## Quickstart
@@ -49,16 +48,16 @@ aip --list-sessions
 aip --doctor
 ```
 
-## Custom System Prompts & `--post-turn` Hook
+## Custom System Prompts, Tools & `--post-turn` Hook
 
-`aip` ships with a minimal, neutral default prompt (single `bash` tool + `cwd`) and keeps tool outputs clean by default. Bring custom prompts, metering, compaction, or stop guards out-of-band:
+`aip` ships with zero built-in tools (`tools: []`), a minimal neutral default prompt, and clean tool outputs by default. Bring tools, custom prompts, metering, compaction, or stop guards out-of-band:
 
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.
-- `--tool-server <cmd>` — attach a persistent local stdio MCP tool server (repeatable; replaces default `bash` when passed; wrap remote HTTP MCP servers with a stdio bridge such as `mcp-remote`). Speaks newline-delimited JSON-RPC 2.0 with zero external MCP SDK dependencies, forwards `params._meta.aip`, streams `notifications/progress`/`message` to `tool_output`, and stays alive across `/new` and `/resume`.
+- `--tool-server <cmd>` — attach a persistent local stdio MCP tool server (repeatable; wrap remote HTTP MCP servers with a stdio bridge such as `mcp-remote`). Speaks newline-delimited JSON-RPC 2.0 with zero external MCP SDK dependencies, forwards `params._meta.aip`, streams `notifications/progress`/`message` to `tool_output`, and stays alive across `/new` and `/resume`.
 - `--post-turn <cmd>` — run an external hook after every completed model turn (tool turns, final non-tool turns, and `pause` turns; skipped on partial approval pauses). `aip` flushes `transcript.json` first, passes turn context JSON on `stdin` plus `AIP_*` env vars (including `AIP_WILL_CONTINUE`, `AIP_END_REASON`, `AIP_TOOL_COUNT`), and reconciles disk edits after exit `0` or `2`. Trimmed `stdout` is appended to the trailing `ToolResult` when `willContinue` is `true`, exit `2` stops the run cleanly (`HookStopError`), and other failures fail soft with a visible `stderr`/TUI/RPC notice.
 
-Every `bash` invocation receives the 13 shared read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`); `--tool-server` MCP servers receive the same metadata per call under `params._meta.aip`.
+`--post-turn` hooks receive the 13 shared read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`) plus turn-outcome vars; `--tool-server` MCP servers receive the 13 shared metadata fields per call under `params._meta.aip`.
 
 ### Recreating Freehand Out-of-Band
 
@@ -99,11 +98,12 @@ Then run:
 
 ```sh
 aip \
+  --tool-server aip-bash-mcp \
   --append-system ~/.config/ai-patterns/freehand.md \
   --post-turn ~/.config/ai-patterns/freehand-meter.mjs
 ```
 
-*(Note: `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `cwd` and uses `$` shell expansion, so reading or editing it via `bash` prompts for approval unless `--auto-approve` is enabled. With `--post-turn`, you can also compact `$AIP_SESSION_FILE` out-of-band directly in the hook script without spending a model turn or hitting approval prompts.)*
+*(Note: have your shell tool server forward `params._meta.aip.sessionFile` as `AIP_SESSION_FILE` if the model edits the transcript itself, or compact `$AIP_SESSION_FILE` out-of-band directly inside `--post-turn` without spending a model turn or hitting approval prompts.)*
 
 ## JSONL RPC Mode (`aip --mode rpc`)
 
@@ -125,7 +125,7 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 | Key / Command | Action |
 |---|---|
 | `Enter` / `Shift+Enter` | Submit prompt / insert newline (submitting while busy queues for the next turn) |
-| `Esc` | Cancel active run (kills `bash` process group cleanly without bricking `transcript.json`) or close dialog |
+| `Esc` | Cancel active run (sends MCP `notifications/cancelled` to active tool servers and tears down `--post-turn` hooks without bricking `transcript.json`) or close dialog |
 | `Ctrl+L` | Open the searchable `/model` picker |
 | `Shift+Tab` | Cycle active model's effort variant (`low` → `medium` → `high`) |
 | `Ctrl+O` | Expand/collapse all tool output cards in the session |
@@ -146,7 +146,7 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean; pass `--no-session` for ephemeral runs).
 - **Prompt history:** `~/.local/share/ai-patterns/history.json` (mode `0600`, Up-arrow TUI input history across runs).
-- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `bash`, `--tool-server`, and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
+- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `--tool-server` and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
 
 ## Build Your Own Harness
 
@@ -155,7 +155,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/tools.ts` — Internal `HarnessTool` / `ToolAssessment` seam (`presentation`, `concern` levels `none` / `confirm` / `danger` + `reason`, opaque session `scope`, async `assess`, permissive `answer`, `HarnessToolRuntime` streaming/meter hooks, and generic `defaultPresentation`).
 - `src/tool-server.ts` — Zero-dependency persistent local stdio MCP client (`--tool-server <cmd>`): `parseToolCommand`, `RollingByteBuffer`, JSON-RPC 2.0 `initialize`/`tools/list`/`tools/call`, `notifications/progress`/`message`/`tools/list_changed`/`cancelled`, `params._meta.aip`, optional `aip/assess`, multimodal content mapping, and `dispose()` teardown.
 - `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `loopWith()`'s native `pendingToolCalls` stop-and-resume with dynamic tool-list support (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
-- `src/bash.ts` & `src/bash-assess.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `BASH_TOOL_SPEC`, `bashWith`/`bashIn`, `createBashTool()`, and `assessBashCall()` (tool-owned `cwd`-scoped read-only checks, sensitive-path/symlink `danger` escalation, and opaque `scope` keys).
+- `src/process.ts` — Shared output clipping (`clipOutput`, `MAX_OUTPUT_CHARS`) and cross-platform process-tree teardown (`killProcessGroup`, `terminateProcessTree` with POSIX PGID signals and Windows `taskkill /t /f`).
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session/history paths, per-cwd session listing, ephemeral temp-session lifecycle, and persistent TUI prompt history.
@@ -165,7 +165,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/prompt.ts` — Neutral, tool-driven default system prompt and `--system`/`--append-system` composition.
 - `src/rpc.ts` — Single-session bidirectional LF-delimited JSONL `stdio` RPC frontend (`createRpcServer`, `startRpc`) streaming `RunnerEvent`s directly over `stdin`/`stdout` with stop-and-resume approval commands (`prompt`, `resume`, `cancel_pending`, `abort`, session/model management).
 - `src/tui-components.ts` & `src/tui.ts` — `@earendil-works/pi-tui` components (`ToolCard`, `ThinkingBlock`, `StatusBar`, concern-aware approval modals) and interactive frontend consuming `RunnerEvent`s with a local prompt queue.
-- `src/cli.ts` & `src/bin.ts` — Single composition root wiring `createBashTool()`, argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, POSIX/WSL platform check, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.
+- `src/cli.ts` & `src/bin.ts` — Single composition root wiring `--tool-server` MCP servers (zero built-in tools by default), argument parsing (`node:util` `parseArgs`), pre-`.env` host snapshotting, lazy dispatch to `startRpc(...)` / `startTui(...)`, and headless `-p` print mode on `createRunner()`.
 
 ## For Coding Agents
 

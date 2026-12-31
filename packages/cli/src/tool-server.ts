@@ -29,7 +29,12 @@ import {
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import { resultTool } from "@ai-patterns/agent-loop";
-import { clipOutput, killProcessGroup, MAX_OUTPUT_CHARS } from "./bash.ts";
+import {
+  clipOutput,
+  MAX_OUTPUT_CHARS,
+  terminateProcessTree,
+} from "./process.ts";
+export { terminateProcessTree };
 import { stripAipEnv } from "./meter.ts";
 import type {
   ConcernLevel,
@@ -189,41 +194,6 @@ export function parseToolCommand(
   }
   return tokens;
 }
-
-/**
- * Terminates a spawned subprocess and its descendants.
- * - On POSIX: sends `sig` to the detached process group (`-pid`), falling back to `pid`.
- * - On Windows: invokes `taskkill /pid <pid> /t /f` directly (with async `error` listener
- *   falling back to `process.kill(pid)`) so descendant trees are never orphaned.
- */
-export const terminateProcessTree = (
-  pid: number | undefined,
-  sig: NodeJS.Signals,
-  platform: NodeJS.Platform = process.platform,
-): void => {
-  if (!pid) return;
-  if (platform === "win32") {
-    const fallbackKill = () => {
-      try {
-        process.kill(pid);
-      } catch {
-        // Process already exited.
-      }
-    };
-    try {
-      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.on("error", fallbackKill);
-      killer.unref();
-    } catch {
-      fallbackKill();
-    }
-    return;
-  }
-  killProcessGroup(pid, sig);
-};
 
 /**
  * Bounded rolling byte buffer keeping the newest `maxBytes` written to it.

@@ -18,7 +18,7 @@ import {
   type Terminal,
 } from "@earendil-works/pi-tui";
 import { BUILTIN_CATALOG, buildCatalog, type ProtocolFactory } from "@ai-patterns/catalog";
-import { createBashTool } from "../bash.ts";
+import { createTestShellTool } from "./test-tools.ts";
 import { CLI_VERSION, parseCliArgs, runPrint, signalExitCode } from "../cli.ts";
 import { diskSession, INJECTED_FOOTER_DETAILS } from "../session.ts";
 import {
@@ -454,7 +454,7 @@ test("issue #221: startTui awaits thread disposal on /quit and Ctrl+D with SIGTE
         "run stubborn command",
         [],
         fake.terminal,
-        { tools: [createBashTool({ cwd: dir })] },
+        { tools: [createTestShellTool({ cwd: dir })] },
       );
 
       ({ bashPid, sleepPid } = await waitForPidsFile(pidsFile));
@@ -554,7 +554,7 @@ test("issue #221: startTui exits cleanly on double Ctrl+C and ignores extra shut
       undefined,
       [],
       fake.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     // Let startTui finish initial async setup (`await thread.messages()` -> `tui.start()`)
@@ -619,7 +619,7 @@ test("issue #222: signalExitCode maps SIGHUP/SIGINT/SIGTERM and startTui cleans 
       undefined,
       [],
       fake.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 20));
@@ -654,7 +654,7 @@ const runSignalSubprocessTest = async (
     const cmd = `trap '' TERM; sleep 60 & printf '%s %s\\n' "$$" "$!" > ${JSON.stringify(pidsFile)}.tmp && mv ${JSON.stringify(pidsFile)}.tmp ${JSON.stringify(pidsFile)}; wait`;
 
     const catalogUrl = import.meta.resolve("@ai-patterns/catalog");
-    const bashUrl = pathToFileURL(join(SRC_DIR, "bash.ts")).href;
+    const testToolsUrl = pathToFileURL(join(SRC_DIR, "tests", "test-tools.ts")).href;
     const cliUrl = pathToFileURL(join(SRC_DIR, "cli.ts")).href;
     const storeUrl = pathToFileURL(join(SRC_DIR, "store.ts")).href;
     const tuiUrl = pathToFileURL(join(SRC_DIR, "tui.ts")).href;
@@ -663,7 +663,7 @@ const runSignalSubprocessTest = async (
       mode === "tui"
         ? `
 import { buildCatalog } from ${JSON.stringify(catalogUrl)};
-import { createBashTool } from ${JSON.stringify(bashUrl)};
+import { createTestShellTool } from ${JSON.stringify(testToolsUrl)};
 import { signalExitCode } from ${JSON.stringify(cliUrl)};
 import { resolveXdgPaths } from ${JSON.stringify(storeUrl)};
 import { startTui } from ${JSON.stringify(tuiUrl)};
@@ -707,7 +707,7 @@ const terminal = {
 
 const beforeTerm = process.listenerCount("SIGTERM");
 const beforeHup = process.listenerCount("SIGHUP");
-const exitSig = await startTui(dir, catalog, xdgPaths, sessionFile, "test/m1", true, "run stubborn", [], terminal, { tools: [createBashTool({ cwd: dir })] });
+const exitSig = await startTui(dir, catalog, xdgPaths, sessionFile, "test/m1", true, "run stubborn", [], terminal, { tools: [createTestShellTool({ cwd: dir })] });
 process.stdout.write(JSON.stringify({
   exitSig,
   stopCount,
@@ -718,6 +718,7 @@ process.exit(exitSig ? signalExitCode(exitSig) : 0);
 `
         : `
 import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { createTestShellTool } from ${JSON.stringify(testToolsUrl)};
 import { runPrint } from ${JSON.stringify(cliUrl)};
 
 const dir = ${JSON.stringify(dir)};
@@ -740,7 +741,7 @@ const catalog = buildCatalog(
 const beforeInt = process.listenerCount("SIGINT");
 const beforeTerm = process.listenerCount("SIGTERM");
 const beforeHup = process.listenerCount("SIGHUP");
-const code = await runPrint(dir, catalog, sessionFile, "run stubborn", "test/m1", true);
+const code = await runPrint(dir, catalog, sessionFile, "run stubborn", "test/m1", true, { tools: [createTestShellTool({ cwd: dir })] });
 process.stdout.write(JSON.stringify({
   code,
   intCleaned: process.listenerCount("SIGINT") === beforeInt,
@@ -1201,7 +1202,7 @@ test("startTui handles stop-and-resume approval modal and queued prompts cleanly
       "create marker",
       [],
       fake.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     // Wait for turn 1 to pause on approval modal
@@ -1283,7 +1284,15 @@ test("runPrint resolves persisted pending approval before running new prompt", a
       {},
     );
 
-    const code = await runPrint(dir, catalog, sessionFile, "follow-up prompt", "test/m1", false);
+    const code = await runPrint(
+      dir,
+      catalog,
+      sessionFile,
+      "follow-up prompt",
+      "test/m1",
+      false,
+      { tools: [createTestShellTool({ cwd: dir })] },
+    );
     assert.equal(code, 0);
     assert.equal(existsSync(join(dir, "should-not-exist.txt")), false);
     assert.deepEqual(seenUserPrompts, ["follow-up prompt"]);
@@ -1361,7 +1370,7 @@ test("startTui queues initialPrompt behind a recovered persisted approval and ru
       "queued initial prompt",
       [],
       fake.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 30));
@@ -1523,6 +1532,7 @@ test("issue #355: runPrint supports --quiet and enforces --max-turns", async () 
       {
         quiet: true,
         maxTurns: 1,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: { write: () => true },
         stderr: { write: (s: string | Uint8Array) => { err2 += String(s); return true; } },
       },
@@ -1582,6 +1592,7 @@ test("issue #355: runPrint supports --quiet and enforces --max-turns", async () 
       false,
       {
         quiet: true,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: { write: (s: string | Uint8Array) => { out3 += String(s); return true; } },
         stderr: { write: (s: string | Uint8Array) => { err3 += String(s); return true; } },
       },
@@ -1701,7 +1712,7 @@ test("issue #355: startTui renderSavedTranscript restores tool outputs, error st
       undefined,
       [],
       fake.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
     await new Promise((r) => setTimeout(r, 30));
     fake.sendInput("\x04");
@@ -1893,53 +1904,44 @@ test("issue #367: extractToolResultOutput strips only tagged injected footers an
     const saved = parseMessages(JSON.parse(readFileSync(stopFile, "utf8")));
     assert.equal(saved.length, 2, "committed final turn must be preserved after exit 2");
 
-    // Programmatic runPrint() with options.env and omitted options.tools still forwards options.env to default bash
-    let seenBashEnv = "";
-    let envTurn = 0;
-    const envFactory: ProtocolFactory = () => ({
+    // Issue #377: programmatic runPrint() with omitted options.tools advertises tools: [] and omits tool instructions
+    let seenTools: readonly unknown[] | undefined;
+    let seenSystem: string | undefined;
+    const noToolsFactory: ProtocolFactory = () => ({
       cleaned: (messages) => messages,
-      provider: async function* ({ messages }) {
-        envTurn++;
-        if (envTurn === 1) {
-          yield {
-            type: "tool_call",
-            id: "env_c1",
-            name: "bash",
-            input: { command: 'printf "%s" "$CALLER_CUSTOM_ENV"' },
-          };
-          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
-          return;
-        }
-        seenBashEnv = JSON.stringify(messages.at(-1));
-        yield textPart("env ok");
+      provider: async function* ({ tools, system }) {
+        seenTools = tools;
+        seenSystem = system?.map((p) => p.text).join("\n");
+        yield textPart("no tools ok");
         yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
       },
     });
-    const envCatalog = buildCatalog(
+    const noToolsCatalog = buildCatalog(
       {
         default: "test/m1",
         providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
       },
-      { anthropic: envFactory },
+      { anthropic: noToolsFactory },
       {},
     );
-    const envCap = capture();
-    const envCode = await runPrint(
+    const noToolsCap = capture();
+    const noToolsCode = await runPrint(
       dir,
-      envCatalog,
-      join(dir, "env.json"),
-      "check env",
+      noToolsCatalog,
+      join(dir, "no-tools.json"),
+      "just answer",
       "test/m1",
       true,
       {
         quiet: true,
-        env: { ...process.env, CALLER_CUSTOM_ENV: "from-caller-env" },
-        stdout: envCap.stdout,
-        stderr: envCap.stderr,
+        stdout: noToolsCap.stdout,
+        stderr: noToolsCap.stderr,
       },
     );
-    assert.equal(envCode, 0);
-    assert.ok(seenBashEnv.includes("from-caller-env"));
+    assert.equal(noToolsCode, 0);
+    assert.deepEqual(seenTools, []);
+    assert.ok(seenSystem && !seenSystem.includes("provided tools"));
+    assert.equal(noToolsCap.getOut().trim(), "no tools ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2027,7 +2029,7 @@ test("issue #355 Tier 2: startTui persists Up-arrow prompt history across runs a
       undefined,
       [],
       fake1.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 30));
@@ -2090,7 +2092,7 @@ test("issue #355 Tier 2: startTui persists Up-arrow prompt history across runs a
       undefined,
       [],
       fake2.terminal,
-      { tools: [createBashTool({ cwd: dir })] },
+      { tools: [createTestShellTool({ cwd: dir })] },
     );
 
     await new Promise((r) => setTimeout(r, 30));
@@ -2145,7 +2147,7 @@ test("PR #372 review fixes: /new in TUI stays ephemeral under createSessionFile 
       [],
       fake.terminal,
       {
-        tools: [createBashTool({ cwd: dir })],
+        tools: [createTestShellTool({ cwd: dir })],
         createSessionFile: eph.nextFile,
       },
     );

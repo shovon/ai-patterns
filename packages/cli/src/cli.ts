@@ -21,7 +21,6 @@ import {
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
-import { createBashTool } from "./bash.ts";
 import {
   clipTextParts,
   loadToolServers,
@@ -342,19 +341,15 @@ Inspection:
 Built on @ai-patterns/* — https://shovon.github.io/ai-patterns/
 `;
 
+/**
+ * Platform compatibility check (now cross-platform—including native Windows—
+ * since built-in `bash` was removed in favor of caller-supplied `--tool-server`).
+ * Retained as a compatibility export for `@ai-patterns/freehand`.
+ */
 export const assertSupportedPlatform = (
-  platform: NodeJS.Platform = process.platform,
-  stderr: Pick<NodeJS.WriteStream, "write"> = process.stderr,
-): boolean => {
-  if (platform === "win32") {
-    stderr.write(
-      "Error: @ai-patterns/cli requires a POSIX shell (bash) and is not supported on native Windows.\n" +
-        "Run it inside WSL (Windows Subsystem for Linux) instead.\n",
-    );
-    return false;
-  }
-  return true;
-};
+  _platform: NodeJS.Platform = process.platform,
+  _stderr?: Pick<NodeJS.WriteStream, "write">,
+): boolean => true;
 
 export type DotEnvResult = {
   readonly loaded: boolean;
@@ -557,13 +552,7 @@ export async function runPrint(
     return 1;
   }
   const session = diskSession(sessionFile);
-  const tools =
-    options.tools ?? [
-      createBashTool({
-        cwd,
-        ...(options.env !== undefined && { env: options.env }),
-      }),
-    ];
+  const tools = options.tools ?? [];
   const runner = createRunner({
     cwd,
     session,
@@ -1101,7 +1090,7 @@ export async function main(
   }> => {
     if (!args.toolServers || args.toolServers.length === 0) {
       return {
-        tools: [createBashTool({ cwd, env: baseEnv })],
+        tools: [],
         dispose: async () => {},
       };
     }
