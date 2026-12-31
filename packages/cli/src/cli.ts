@@ -21,7 +21,7 @@ import {
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
-import { cleanEnv, createBashTool } from "./bash.ts";
+import { createBashTool } from "./bash.ts";
 import {
   formatDoctorReport,
   formatModelsList,
@@ -967,9 +967,8 @@ export async function main(
 
   // Snapshot the host environment BEFORE loading workspace `.env` so project
   // `.env` files can supply provider credentials without poisoning XDG paths
-  // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
+  // or subprocess environments (`NODE_OPTIONS`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
-  const shellEnv = cleanEnv(undefined, undefined, baseEnv);
   const dotEnv = loadDotEnvIfPresent(cwd);
   const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
@@ -1042,7 +1041,7 @@ export async function main(
   }
 
   const defaultTools: readonly HarnessTool[] = [
-    createBashTool({ cwd, env: shellEnv }),
+    createBashTool({ cwd, env: baseEnv }),
   ];
 
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.

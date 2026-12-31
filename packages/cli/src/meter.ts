@@ -82,6 +82,24 @@ export const toPostTurnContext = (
   cwd: ctx.cwd,
 });
 
+/**
+ * Copies `sourceEnv` while omitting inherited `AIP_*` metadata variables from
+ * any parent `aip` process so nested runs never leak stale session/turn state
+ * (such as `AIP_WILL_CONTINUE` or an unset optional `AIP_MODEL`) into child
+ * `bash` or `--post-turn` subprocesses.
+ */
+export const stripAipEnv = (
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined && !key.startsWith("AIP_")) {
+      env[key] = value;
+    }
+  }
+  return env;
+};
+
 /** Read-only `AIP_*` metadata env vars shared with `bash` and `--post-turn` subprocesses. */
 export const meterEnvVars = (ctx: MeterContext): Record<string, string> => ({
   AIP_SESSION_FILE: ctx.sessionFile,
@@ -178,7 +196,7 @@ export const runPostTurnHook = (
   return new Promise((resolveHook) => {
     const child = spawn("bash", ["-c", command], {
       cwd: ctx.cwd,
-      env: { ...baseEnv, ...postTurnEnvVars(ctx) },
+      env: { ...stripAipEnv(baseEnv), ...postTurnEnvVars(ctx) },
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     });

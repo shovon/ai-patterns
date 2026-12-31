@@ -27,7 +27,7 @@ import {
 } from "@ai-patterns/catalog";
 import { loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { createTriage, sessionScopeKey } from "../approval.ts";
-import { cleanEnv, localExec } from "../bash.ts";
+import { BASH_TOOL_SPEC, createBashTool, localExec } from "../bash.ts";
 import { assessBashCall } from "../bash-assess.ts";
 import {
   assertSupportedPlatform,
@@ -39,6 +39,7 @@ import {
   meterEnvVars,
   postTurnEnvVars,
   runPostTurnHook,
+  stripAipEnv,
   toPostTurnContext,
   type MeterContext,
 } from "../meter.ts";
@@ -56,7 +57,6 @@ import {
   saveSettings,
   setAuthApiKey,
 } from "../store.ts";
-import { BASH_TOOL_SPEC } from "../bash.ts";
 
 const bashCall = (id: string, command: string): ToolCall => ({
   type: "tool_call",
@@ -506,56 +506,154 @@ test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clea
   assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
 });
 
-test("issue #355: cleanEnv preserves safe locale/toolchain/proxy/SSH vars and strips secrets", () => {
-  const env = cleanEnv("/custom/home", "/custom/tmp", {
+test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in bash and --post-turn, and isolates workspace .env", async () => {
+  const hostEnv = stripAipEnv({
     PATH: "/usr/local/bin:/usr/bin",
+    HOME: "/custom/home",
     LANG: "en_US.UTF-8",
-    LC_ALL: "en_US.UTF-8",
-    TERM: "xterm-256color",
-    USER: "dev",
-    SSH_AUTH_SOCK: "/tmp/ssh.sock",
-    HTTPS_PROXY: "http://proxy.internal:8080",
-    XDG_CACHE_HOME: "/custom/cache",
-    XDG_DATA_HOME: "/custom/data",
-    XDG_STATE_HOME: "/custom/state",
-    XDG_RUNTIME_DIR: "/custom/run",
-    VIRTUAL_ENV: "/repo/.venv",
-    GOPATH: "/custom/go",
-    CARGO_HOME: "/custom/cargo",
-    // Must be stripped:
-    XDG_CONFIG_HOME: "/repo/.config",
-    XDG_CUSTOM: "untrusted",
-    OPENAI_API_KEY: "sk-secret",
-    ANTHROPIC_API_KEY: "sk-ant-secret",
-    DATABASE_URL: "postgres://user:pass@host/db",
-    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    XDG_CONFIG_HOME: "/custom/.config",
+    GH_TOKEN: "ghp_host_token",
+    AWS_PROFILE: "staging",
+    KUBECONFIG: "/custom/kubeconfig",
     CUSTOM_APP_TOKEN: "tok-123",
+    // Inherited parent aip metadata must be stripped:
+    AIP_SESSION_FILE: "/parent/session.json",
+    AIP_TURN: "9",
+    AIP_WILL_CONTINUE: "1",
+    AIP_MODEL: "parent/model",
+    AIP_END_REASON: "pause",
+    // Non-AIP_ config vars stay intact:
+    AI_PATTERNS_MODEL: "openai/gpt-6-astra",
   });
 
-  assert.equal(env.PATH, "/usr/local/bin:/usr/bin");
-  assert.equal(env.HOME, "/custom/home");
-  assert.equal(env.TMPDIR, "/custom/tmp");
-  assert.equal(env.LANG, "en_US.UTF-8");
-  assert.equal(env.LC_ALL, "en_US.UTF-8");
-  assert.equal(env.TERM, "xterm-256color");
-  assert.equal(env.USER, "dev");
-  assert.equal(env.SSH_AUTH_SOCK, "/tmp/ssh.sock");
-  assert.equal(env.HTTPS_PROXY, "http://proxy.internal:8080");
-  assert.equal(env.XDG_CACHE_HOME, "/custom/cache");
-  assert.equal(env.XDG_DATA_HOME, "/custom/data");
-  assert.equal(env.XDG_STATE_HOME, "/custom/state");
-  assert.equal(env.XDG_RUNTIME_DIR, "/custom/run");
-  assert.equal(env.VIRTUAL_ENV, "/repo/.venv");
-  assert.equal(env.GOPATH, "/custom/go");
-  assert.equal(env.CARGO_HOME, "/custom/cargo");
+  assert.equal(hostEnv.PATH, "/usr/local/bin:/usr/bin");
+  assert.equal(hostEnv.HOME, "/custom/home");
+  assert.equal(hostEnv.LANG, "en_US.UTF-8");
+  assert.equal(hostEnv.XDG_CONFIG_HOME, "/custom/.config");
+  assert.equal(hostEnv.GH_TOKEN, "ghp_host_token");
+  assert.equal(hostEnv.AWS_PROFILE, "staging");
+  assert.equal(hostEnv.KUBECONFIG, "/custom/kubeconfig");
+  assert.equal(hostEnv.CUSTOM_APP_TOKEN, "tok-123");
+  assert.equal(hostEnv.AI_PATTERNS_MODEL, "openai/gpt-6-astra");
 
-  assert.equal(env.XDG_CONFIG_HOME, undefined);
-  assert.equal(env.XDG_CUSTOM, undefined);
-  assert.equal(env.OPENAI_API_KEY, undefined);
-  assert.equal(env.ANTHROPIC_API_KEY, undefined);
-  assert.equal(env.DATABASE_URL, undefined);
-  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
-  assert.equal(env.CUSTOM_APP_TOKEN, undefined);
+  assert.equal(hostEnv.AIP_SESSION_FILE, undefined);
+  assert.equal(hostEnv.AIP_TURN, undefined);
+  assert.equal(hostEnv.AIP_WILL_CONTINUE, undefined);
+  assert.equal(hostEnv.AIP_MODEL, undefined);
+  assert.equal(hostEnv.AIP_END_REASON, undefined);
+
+  // Verify pre-.env snapshot passes host vars to bash while isolating workspace .env additions
+  // AND strips inherited parent AIP_* vars even when createBashTool/runPostTurnHook receive raw process.env
+  const dir = mkdtempSync(join(tmpdir(), "aip-env-380-"));
+  const savedWorkspaceKey = process.env.TEST_WORKSPACE_DOTENV_ONLY;
+  const savedHostVar = process.env.TEST_HOST_CUSTOM_380;
+  const savedParentWillContinue = process.env.AIP_WILL_CONTINUE;
+  const savedParentModel = process.env.AIP_MODEL;
+  try {
+    delete process.env.TEST_WORKSPACE_DOTENV_ONLY;
+    process.env.TEST_HOST_CUSTOM_380 = "from-host-380";
+    process.env.AIP_WILL_CONTINUE = "1";
+    process.env.AIP_MODEL = "parent/stale-model";
+
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+    writeFileSync(
+      join(dir, ".env"),
+      "TEST_WORKSPACE_DOTENV_ONLY=from-workspace-dotenv\n",
+      "utf8",
+    );
+    const loaded = loadDotEnvIfPresent(dir);
+    assert.equal(loaded.loaded, true);
+    assert.equal(
+      process.env.TEST_WORKSPACE_DOTENV_ONLY,
+      "from-workspace-dotenv",
+    );
+
+    const meterCtx: MeterContext = {
+      turn: 1,
+      promptTurn: 1,
+      maxTurns: 40,
+      maxDollars: 20,
+      context: 0,
+      in: 0,
+      cached: 0,
+      out: 0,
+      dollars: 0,
+      elapsedMs: 0,
+      sessionFile: join(dir, "session.json"),
+      cwd: dir,
+    };
+
+    // 1. Explicit pre-.env baseEnv with stale parent AIP_* vars
+    const bashTool = createBashTool({ cwd: dir, env: baseEnv });
+    const built = bashTool.build({
+      emitOutput: () => {},
+      meterContext: () => meterCtx,
+    });
+    assert.ok("run" in built);
+    const out = await built.run(
+      {
+        command:
+          'printf "%s|%s|%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${TEST_WORKSPACE_DOTENV_ONLY:-unset}" "$AIP_SESSION_FILE" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
+      } as never,
+      {},
+    );
+    assert.equal(
+      out.filter(isText).map((p) => p.text).join(""),
+      `from-host-380|unset|${join(dir, "session.json")}|unset|unset`,
+    );
+
+    // 2. Programmatic createBashTool({ cwd }) with omitted env still strips stale AIP_* from process.env
+    const defaultEnvBash = createBashTool({ cwd: dir }).build({
+      emitOutput: () => {},
+      meterContext: () => meterCtx,
+    });
+    assert.ok("run" in defaultEnvBash);
+    const defaultOut = await defaultEnvBash.run(
+      {
+        command:
+          'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
+      } as never,
+      {},
+    );
+    assert.equal(
+      defaultOut.filter(isText).map((p) => p.text).join(""),
+      "from-host-380|unset|unset",
+    );
+
+    // 3. runPostTurnHook strips stale optional parent AIP_* vars while keeping host vars
+    const hookCtx = toPostTurnContext(meterCtx, {
+      willContinue: false,
+      toolCount: 0,
+    });
+    const hookRes = await runPostTurnHook(
+      'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_MODEL:-unset}" "$AIP_WILL_CONTINUE"',
+      hookCtx,
+      baseEnv,
+    );
+    assert.deepEqual(hookRes, { kind: "ok", footer: "from-host-380|unset|0" });
+  } finally {
+    if (savedWorkspaceKey === undefined) {
+      delete process.env.TEST_WORKSPACE_DOTENV_ONLY;
+    } else {
+      process.env.TEST_WORKSPACE_DOTENV_ONLY = savedWorkspaceKey;
+    }
+    if (savedHostVar === undefined) {
+      delete process.env.TEST_HOST_CUSTOM_380;
+    } else {
+      process.env.TEST_HOST_CUSTOM_380 = savedHostVar;
+    }
+    if (savedParentWillContinue === undefined) {
+      delete process.env.AIP_WILL_CONTINUE;
+    } else {
+      process.env.AIP_WILL_CONTINUE = savedParentWillContinue;
+    }
+    if (savedParentModel === undefined) {
+      delete process.env.AIP_MODEL;
+    } else {
+      process.env.AIP_MODEL = savedParentModel;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, and mutating/exec flags", () => {
@@ -803,7 +901,7 @@ test("issue #367: --post-turn hook runner, AIP_* env vars, resolvePostTurnCmd, a
     assert.equal(hookEnv.AIP_TOOL_COUNT, "2");
 
     // Pre-.env baseEnv custom variables are visible to --post-turn hooks
-    const baseEnv = { ...cleanEnv(), CUSTOM_THRESHOLD: "75" };
+    const baseEnv = { ...process.env, CUSTOM_THRESHOLD: "75" };
     const fromEnv = await runPostTurnHook(
       'printf "[custom] %s/%s %s cont=%s end=%s tools=%s thr=%s" "$AIP_TURN" "$AIP_MAX_TURNS" "$AIP_MODEL" "$AIP_WILL_CONTINUE" "$AIP_END_REASON" "$AIP_TOOL_COUNT" "$CUSTOM_THRESHOLD"',
       hookCtx,

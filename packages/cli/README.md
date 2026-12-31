@@ -145,7 +145,7 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean; pass `--no-session` for ephemeral runs).
 - **Prompt history:** `~/.local/share/ai-patterns/history.json` (mode `0600`, Up-arrow TUI input history across runs).
-- **Environment:** Reads `./.env` from `--cwd` for provider credentials only (host env is snapshotted first so workspace `.env` cannot alter XDG paths or `bash` subprocesses).
+- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `bash` and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
 
 ## Build Your Own Harness
 
@@ -153,7 +153,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 
 - `src/tools.ts` — Internal `HarnessTool` / `ToolAssessment` seam (`presentation`, `concern` levels `none` / `confirm` / `danger` + `reason`, opaque session `scope`, `HarnessToolRuntime` streaming/meter hooks, and generic `defaultPresentation`).
 - `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts`, `rpc.ts`, and `tui.ts` from `createRunner()` built on `agentWith()`'s native `pendingToolCalls` stop-and-resume (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
-- `src/bash.ts` & `src/bash-assess.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `cleanEnv`, `BASH_TOOL_SPEC`, `bashWith`/`bashIn`, `createBashTool()`, and `assessBashCall()` (tool-owned `cwd`-scoped read-only checks, sensitive-path/symlink `danger` escalation, and opaque `scope` keys).
+- `src/bash.ts` & `src/bash-assess.ts` — Streaming `localExec` (`StringDecoder` + PGID cleanup + dynamic `env`), `BASH_TOOL_SPEC`, `bashWith`/`bashIn`, `createBashTool()`, and `assessBashCall()` (tool-owned `cwd`-scoped read-only checks, sensitive-path/symlink `danger` escalation, and opaque `scope` keys).
 - `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG config/session/history paths, per-cwd session listing, ephemeral temp-session lifecycle, and persistent TUI prompt history.
