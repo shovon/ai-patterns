@@ -66,7 +66,7 @@ See [`benchmarks/freehand-vs-vercel/RESULTS.md`](benchmarks/freehand-vs-vercel/R
 
 ## Packages
 
-All seventeen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/cli` targets Node 24+ on macOS/Linux/WSL).
+All seventeen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/cli` targets Node 24+ on macOS, Linux, and Windows).
 
 | Package | Description | Docs | npm |
 | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ All seventeen packages are published on npm as ES modules with TypeScript declar
 | [`@ai-patterns/endpoint-openai`](packages/endpoint-openai/README.md) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/openai/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-openai) |
 | [`@ai-patterns/endpoint-chat-completions`](packages/endpoint-chat-completions/README.md) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/chat-completions/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-chat-completions) |
 | [`@ai-patterns/endpoint-vercel-ui`](packages/endpoint-vercel-ui/README.md) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [Endpoint Docs](https://shovon.github.io/ai-patterns/endpoints/vercel-ui/) | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-vercel-ui) |
-| [`@ai-patterns/cli`](packages/cli/README.md) | `npx @ai-patterns/cli` (`aip`) — Multi-provider CLI (`-p`), interactive TUI, and JSONL RPC stdio server (`--mode rpc`) with neutral defaults, custom prompts (`--system`/`--append-system`), and a `--post-turn` Unix hook (Node 24+, macOS/Linux/WSL). | [Reference](https://shovon.github.io/ai-patterns/packages/cli) | [npm](https://www.npmjs.com/package/@ai-patterns/cli) |
+| [`@ai-patterns/cli`](packages/cli/README.md) | `npx @ai-patterns/cli` (`aip`) — Multi-provider CLI (`-p`), interactive TUI, and JSONL RPC stdio server (`--mode rpc`) with zero built-in tools (`--tool-server`), custom prompts (`--system`/`--append-system`), and a `--post-turn` hook (Node 24+, macOS/Linux/Windows). | [Reference](https://shovon.github.io/ai-patterns/packages/cli) | [npm](https://www.npmjs.com/package/@ai-patterns/cli) |
 
 ## Development
 

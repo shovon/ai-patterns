@@ -177,7 +177,7 @@ const clipStderr = (raw: string): string => {
  *
  * - Exit `0`: `{ kind: "ok", footer? }` (trimmed `stdout`, capped at 4096 chars).
  * - Exit `2`: `{ kind: "stop", reason }` (trimmed `stderr` or default message).
- * - Abort via `signal`: immediately tears down the detached PGID and returns `{ kind: "aborted" }`.
+ * - Abort via `signal`: immediately tears down the process tree and returns `{ kind: "aborted" }`.
  * - Any other non-zero exit, timeout, stdout overflow, or spawn error: `{ kind: "error", message }`.
  */
 export const runPostTurnHook = (

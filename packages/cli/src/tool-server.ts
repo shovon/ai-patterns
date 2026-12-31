@@ -34,7 +34,6 @@ import {
   MAX_OUTPUT_CHARS,
   terminateProcessTree,
 } from "./process.ts";
-export { terminateProcessTree };
 import { stripAipEnv } from "./meter.ts";
 import type {
   ConcernLevel,

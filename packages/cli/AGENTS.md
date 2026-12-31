@@ -6,7 +6,8 @@
 
 ```sh
 npx @ai-patterns/cli
-npx @ai-patterns/cli -p -q --model openai "summarize git status"
+git status | npx @ai-patterns/cli -p -q --model openai "summarize git status"
+npx @ai-patterns/cli --tool-server aip-bash-mcp -p -q --auto-approve "run npm test"
 npx @ai-patterns/cli --mode rpc
 ```
 

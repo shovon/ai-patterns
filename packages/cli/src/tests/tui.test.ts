@@ -1940,7 +1940,7 @@ test("issue #367: extractToolResultOutput strips only tagged injected footers an
     );
     assert.equal(noToolsCode, 0);
     assert.deepEqual(seenTools, []);
-    assert.ok(seenSystem && !seenSystem.includes("provided tools"));
+    assert.equal(seenSystem, `Working directory: ${resolve(dir)}.`);
     assert.equal(noToolsCap.getOut().trim(), "no tools ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });

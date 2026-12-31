@@ -153,10 +153,11 @@ Send `{"type":"cancel_pending"}` instead of `resume` to cancel the paused tool c
 
 ### Dynamic Compaction Nudge via `--post-turn`
 
-`--post-turn <cmd>` runs `<cmd>` via the platform shell (`shell: true`) after every completed model turn—tool turns (once all tool calls in the batch complete), non-tool final turns, and server-side `pause` turns—after flushing `transcript.json` to disk. It pipes `PostTurnContext` JSON onto `stdin` and exports `AIP_*` environment variables. When `willContinue` is `true` and the trailing message is a `tool` message, non-empty trimmed `stdout` is appended to the final `ToolResult`; otherwise nothing is injected.
+`--post-turn <cmd>` runs `<cmd>` via the platform shell (`shell: true` — `/bin/sh` on POSIX, `cmd.exe` on Windows; on Linux distributions where `/bin/sh` is `dash`, wrap bash-specific syntax such as `[[ ... ]]`, `<<<`, arrays, or `pipefail` in a `#!/usr/bin/env bash` script or explicit `bash -c ...`) after every completed model turn—tool turns (once all tool calls in the batch complete), non-tool final turns, and server-side `pause` turns—after flushing `transcript.json` to disk. It pipes `PostTurnContext` JSON onto `stdin` and exports `AIP_*` environment variables. When `willContinue` is `true` and the trailing message is a `tool` message, non-empty trimmed `stdout` is appended to the final `ToolResult`; otherwise nothing is injected.
 
 ```sh
 aip \
+  --tool-server aip-bash-mcp \
   --append-system ~/.config/ai-patterns/freehand.md \
   --post-turn 'node -e '\''
     const ctx = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -176,7 +177,7 @@ aip \
 Exit `0` with empty `stdout` to record per-turn JSONL metrics (including final non-tool turns and their output tokens/spend) without injecting extra tokens into model context:
 
 ```sh
-aip -p -q --auto-approve \
+aip -p -q --tool-server aip-bash-mcp --auto-approve \
   --post-turn 'cat >> /tmp/aip-turns.jsonl' \
   "Audit packages/cli/src for unused exports"
 ```
@@ -188,7 +189,7 @@ Because `aip` flushes `transcript.json` to disk *before* invoking `--post-turn` 
 Return exit code `2` from `--post-turn` to stop the run cleanly (`HookStopError`, preserving the already-committed turn; `-p` exits `1`, RPC emits `run_end` with `status: "error"`). Exit `2` applies on every turn—including final turns for CI/policy gates—so loop-only budget guards that want final answers to finish cleanly add a one-line `AIP_WILL_CONTINUE` check:
 
 ```sh
-aip -p --auto-approve \
+aip -p --tool-server aip-bash-mcp --auto-approve \
   --post-turn '[ "$AIP_WILL_CONTINUE" = 0 ] && exit 0; [ "$AIP_CONTEXT_TOKENS" -gt 150000 ] && { echo "context cap exceeded" >&2; exit 2; }; exit 0' \
   "Refactor packages/cli"
 ```
@@ -266,9 +267,13 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 
 const audit = createWriteStream("events.jsonl", { flags: "a" });
-const child = spawn("aip", ["--mode", "rpc", "--auto-approve"], {
-  stdio: ["pipe", "pipe", "inherit"],
-});
+const child = spawn(
+  "aip",
+  ["--mode", "rpc", "--tool-server", "aip-bash-mcp", "--auto-approve"],
+  {
+    stdio: ["pipe", "pipe", "inherit"],
+  },
+);
 
 let buf = "";
 child.stdout.setEncoding("utf8");
@@ -337,8 +342,8 @@ Because `--resume <path>` fails fast when `<path>` does not exist, seed a new na
 
 ```sh
 printf '[]\n' > session.json
-aip -p -q --resume session.json "Locate the failing test in packages/cli"
-aip -p -q --resume session.json --auto-approve --max-turns 10 "Fix it and run npm test"
+aip -p -q --tool-server aip-bash-mcp --resume session.json "Locate the failing test in packages/cli"
+aip -p -q --tool-server aip-bash-mcp --resume session.json --auto-approve --max-turns 10 "Fix it and run npm test"
 ```
 
 When filtering `session.json` between prompts, **preserve message-boundary invariants**: never use naive slicing like `jq '.[-20:]'`, which can orphan a `tool` message from its preceding `model` `tool_call` or start the history on a `model` turn. Use provider-safe transforms and atomic rewrites (`tmp` + `mv`):

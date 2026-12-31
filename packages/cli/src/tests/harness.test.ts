@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -109,7 +110,7 @@ test("createTriage separates tool-surfaced assessments from harness triage", () 
   );
 });
 
-test("process helpers clipOutput and terminateProcessTree handle bounds and detached teardown", () => {
+test("process helpers clipOutput and terminateProcessTree handle bounds and detached teardown", async () => {
   assert.equal(clipOutput("hello", 10), "hello");
   assert.equal(clipOutput("abcdefgh", 4), "ab\n... [truncated 4 chars] ...\ngh");
   assert.equal(clipOutput("abcdefgh", 1), "a\n... [truncated 7 chars] ...");
@@ -117,6 +118,31 @@ test("process helpers clipOutput and terminateProcessTree handle bounds and deta
 
   // Safe no-op on undefined PID
   assert.doesNotThrow(() => terminateProcessTree(undefined, "SIGTERM"));
+
+  // Actually tears down a live detached child process
+  const child = spawn(
+    process.execPath,
+    ["-e", "process.stdout.write('READY\\n'); setTimeout(() => {}, 30000);"],
+    { detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await new Promise<void>((res) => {
+    child.stdout?.once("data", () => res());
+  });
+  const exited = new Promise<void>((res) => {
+    child.once("exit", () => res());
+  });
+  terminateProcessTree(child.pid, "SIGTERM");
+  await exited;
+  let alive = false;
+  try {
+    if (child.pid !== undefined) {
+      process.kill(child.pid, 0);
+      alive = true;
+    }
+  } catch {
+    alive = false;
+  }
+  assert.equal(alive, false, "detached child process should be terminated");
 });
 
 test("catalog merges ~/.config/ai-patterns/models.json overlay, detects available env keys, and cleans cross-vendor history", async () => {
@@ -472,7 +498,7 @@ test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clea
   assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
 });
 
-test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in bash and --post-turn, and isolates workspace .env", async () => {
+test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in --post-turn, and isolates workspace .env", async () => {
   const hostEnv = stripAipEnv({
     PATH: "/usr/local/bin:/usr/bin",
     HOME: "/custom/home",
@@ -926,7 +952,7 @@ test("issue #377: built-in bash files and os restrictions are removed, and RPC w
     await server.closed;
 
     assert.deepEqual(seenTools, []);
-    assert.ok(seenSystem && !seenSystem.includes("provided tools"));
+    assert.equal(seenSystem, `Working directory: ${resolve(dir)}.`);
     assert.ok(outBuf.includes("rpc no-tools ok"));
   } finally {
     rmSync(dir, { recursive: true, force: true });

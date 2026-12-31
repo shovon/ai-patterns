@@ -23,7 +23,7 @@ npx @ai-patterns/cli --continue
 Headless print mode (`-p` or piped stdin):
 
 ```sh
-npx @ai-patterns/cli -p -q --model openai "summarize git status"
+git status | npx @ai-patterns/cli -p -q --model openai "summarize git status"
 git diff | npx @ai-patterns/cli -p -q --no-session --model gemini "review this diff"
 
 # Structured multimodal prompt parts on stdin (+ optional plain-text positional prompt)
@@ -37,7 +37,7 @@ my-compactor < history.json \
 
 # One-shot live NDJSON event stream (e.g. VM/SSE passthrough + updated transcript on run_end)
 cat history.json \
-  | aip --messages --auto-approve --emit-events --emit-messages "fix the failing test"
+  | aip --messages --tool-server aip-bash-mcp --auto-approve --emit-events --emit-messages "fix the failing test"
 ```
 
 Inspection flags (`--list-models`, `--list-sessions`, `--doctor`):
