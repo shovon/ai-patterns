@@ -376,7 +376,6 @@ export type DoctorInfo = {
   readonly modelsFile: string;
   readonly xdgPaths: XdgPaths;
   readonly catalog: ResolvedCatalog;
-  readonly settingsDefaultModel?: string;
   readonly envModel?: string;
   readonly cliModel?: string;
   readonly baseEnv: NodeJS.ProcessEnv;
@@ -416,22 +415,12 @@ export function formatDoctorReport(info: DoctorInfo): string {
     `  models:   ${info.modelsFile} (${fileStatus(info.modelsFile)})`,
   );
   lines.push(
-    `  auth:     ${info.xdgPaths.authFile} (${fileStatus(info.xdgPaths.authFile)})`,
-  );
-  lines.push(
-    `  settings: ${info.xdgPaths.settingsFile} (${fileStatus(info.xdgPaths.settingsFile)})`,
-  );
-  lines.push(
-    `  history:  ${info.xdgPaths.historyFile} (${fileStatus(info.xdgPaths.historyFile)})`,
-  );
-  lines.push(
     `  sessions: ${sessionsDir} (${info.sessionCount} ${info.sessionCount === 1 ? "session" : "sessions"})`,
   );
   lines.push("");
 
   const cliModel = info.cliModel?.trim() || undefined;
   const envModel = info.envModel?.trim() || undefined;
-  const settingsDefault = info.settingsDefaultModel?.trim() || undefined;
   const catalogDefault = info.catalog.defaultId?.trim() || undefined;
 
   let effectiveModel: string;
@@ -446,9 +435,7 @@ export function formatDoctorReport(info: DoctorInfo): string {
     const picked = info.catalog.pickAvailableDefault();
     if (picked) {
       effectiveModel = picked;
-      if (settingsDefault && refsMatch(info.catalog, picked, settingsDefault)) {
-        modelSource = "settings.json";
-      } else if (
+      if (
         catalogDefault &&
         refsMatch(info.catalog, picked, catalogDefault)
       ) {
@@ -456,9 +443,6 @@ export function formatDoctorReport(info: DoctorInfo): string {
       } else {
         modelSource = "first available";
       }
-    } else if (settingsDefault) {
-      effectiveModel = settingsDefault;
-      modelSource = "settings.json, unavailable";
     } else if (catalogDefault) {
       effectiveModel = catalogDefault;
       modelSource = "catalog default, unavailable";

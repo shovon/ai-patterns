@@ -58,8 +58,16 @@ export type RpcRunEndEvent =
   | { readonly type: "run_end"; readonly status: "aborted"; readonly stats: MeterStats }
   | { readonly type: "run_end"; readonly status: "error"; readonly error: string; readonly stats: MeterStats };
 
+export type RpcRunStartEvent = {
+  readonly type: "run_start";
+  readonly model: string;
+  readonly sessionId: string;
+  readonly sessionFile?: string;
+  readonly cwd: string;
+};
+
 export type RpcEvent =
-  | { readonly type: "run_start" }
+  | RpcRunStartEvent
   | SerializedRunnerEvent
   | RpcRunEndEvent;
 
@@ -110,6 +118,7 @@ export type RpcModelData = {
 export type RpcOptions = {
   readonly cwd: string;
   readonly sessionFile: string;
+  readonly ephemeral?: boolean;
   readonly createSessionFile?: () => string;
   readonly tools?: RunnerTools;
   readonly initialModel?: string;
@@ -236,6 +245,7 @@ export function createRpcServer(
   let autoApprove = options.autoApprove ?? false;
   let sessionFile = resolve(options.sessionFile);
   let sessionId = basename(sessionFile, ".json");
+  let sessionEphemeral = options.ephemeral ?? false;
 
   const makeRunner = (file: string): Runner =>
     createRunner({
@@ -327,6 +337,7 @@ export function createRpcServer(
   const launchRun = (
     command: "prompt" | "resume",
     id: string | undefined,
+    modelId: string,
     startStream: (signal: AbortSignal) => AsyncIterable<RunnerEvent>,
   ): void => {
     const ac = new AbortController();
@@ -337,6 +348,14 @@ export function createRpcServer(
     const run: ActiveRun = { ac, done };
     activeRun = run;
 
+    const runStart: RpcRunStartEvent = {
+      type: "run_start",
+      model: modelId,
+      sessionId,
+      ...(!sessionEphemeral && { sessionFile }),
+      cwd,
+    };
+
     const ack = sendOk(command, id, undefined, ac.signal);
 
     void (async () => {
@@ -345,7 +364,7 @@ export function createRpcServer(
       let runError: unknown;
       let failed = false;
       await ack;
-      await writeRecord({ type: "run_start" }, ac.signal);
+      await writeRecord(runStart, ac.signal);
       try {
         for await (const ev of startStream(ac.signal)) {
           const serialized = serializeRunnerEvent(ev);
@@ -415,7 +434,7 @@ export function createRpcServer(
         if (!promptInput) return fail('prompt requires non-empty string or (TextPart | FilePart)[] "input"');
         const pending = await runner.pendingApproval();
         if (pending) return fail(`tool call "${pending.id}" is awaiting approval; call resume or cancel_pending first`);
-        launchRun("prompt", id, (signal) => runner.run(promptInput, signal));
+        launchRun("prompt", id, activeEntry.id, (signal) => runner.run(promptInput, signal));
         return;
       }
 
@@ -428,7 +447,7 @@ export function createRpcServer(
         const pending = await runner.pendingApproval();
         if (!pending || pending.id !== parsed.callId) return fail(`no pending approval for call "${parsed.callId}"`);
         const callId = parsed.callId;
-        launchRun("resume", id, (signal) => runner.resume(callId, reply, signal));
+        launchRun("resume", id, activeEntry.id, (signal) => runner.resume(callId, reply, signal));
         return;
       }
 
@@ -504,6 +523,7 @@ export function createRpcServer(
           ? options.createSessionFile()
           : newSessionFile(cwd, xdgPaths);
         sessionId = basename(sessionFile, ".json");
+        sessionEphemeral = options.ephemeral ?? false;
         runner = makeRunner(sessionFile);
         return sendOk("new_session", id, { sessionId, sessionFile });
       }
@@ -519,6 +539,7 @@ export function createRpcServer(
           const messages = readTranscript(targetFile);
           sessionFile = targetFile;
           sessionId = parsed.sessionId;
+          sessionEphemeral = false;
           runner = makeRunner(sessionFile);
           const pending = await runner.pendingApproval();
           return sendOk("load_session", id, {

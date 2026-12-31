@@ -527,7 +527,7 @@ export function createRunner(options: RunnerOptions): Runner {
     (req) => {
       if (!activeModel) {
         throw new Error(
-          "No model configured. Run /model (or Ctrl+L) to pick a model and enter an API key.",
+          "No model configured. Pass --model, set AI_PATTERNS_MODEL, or configure provider credentials via environment variables, ./.env, or models.json.",
         );
       }
       return activeModel.model(req);

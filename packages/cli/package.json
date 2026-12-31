@@ -1,7 +1,7 @@
 {
   "name": "@ai-patterns/cli",
   "version": "0.6.0",
-  "description": "Interactive terminal UI, headless CLI (-p), and JSONL RPC stdio server built on @ai-patterns/* and @earendil-works/pi-tui.",
+  "description": "Headless multi-provider CLI and bidirectional JSONL RPC stdio server built on @ai-patterns/*.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
   "repository": {
@@ -53,8 +53,6 @@
     "@ai-patterns/provider-openai": "^0.2.1",
     "@ai-patterns/resilience": "^0.1.1",
     "@anthropic-ai/sdk": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.10.0",
-    "chalk": "^5.4.1",
     "openai": "^7.69.0"
   },
   "devDependencies": {

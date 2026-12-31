@@ -1,7 +1,6 @@
 // CLI entry point for `@ai-patterns/cli`:
-// - `--mode rpc` starts the Pi-style JSONL stdio RPC server (`src/rpc.ts`, zero TUI imports)
-// - Interactive TTY mode lazily launches `startTui(...)` (`src/tui.ts`)
-// - `-p` / `--print` (or piped stdin) drives `createRunner()` directly
+// - Default one-shot mode drives `createRunner()` directly (positional prompt and/or piped stdin)
+// - `--mode rpc` starts the Pi-style JSONL stdio RPC server (`src/rpc.ts`)
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
@@ -61,8 +60,6 @@ import {
   createEphemeralSessionFile,
   latestSession,
   listSessions,
-  loadAuthStore,
-  loadSettings,
   newSessionFile,
   resolveXdgPaths,
 } from "./store.ts";
@@ -104,6 +101,7 @@ export type {
   RpcOutgoing,
   RpcResponse,
   RpcRunEndEvent,
+  RpcRunStartEvent,
   RpcSessionListItem,
   RpcStateData,
 } from "./rpc.ts";
@@ -122,7 +120,6 @@ export const CLI_VERSION = readPackageVersion();
 
 export type CliArgs = {
   mode?: string;
-  print: boolean;
   model?: string;
   system?: string;
   appendSystem?: string;
@@ -183,7 +180,6 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     allowPositionals: true,
     options: {
       mode: { type: "string" },
-      print: { type: "boolean", short: "p", default: false },
       model: { type: "string", short: "m" },
       system: { type: "string" },
       "append-system": { type: "string" },
@@ -231,7 +227,6 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 
   return {
     ...(values.mode !== undefined && { mode: values.mode }),
-    print: values.print,
     ...(values.model !== undefined && { model: values.model }),
     ...(values.system !== undefined && { system: values.system }),
     ...(values["append-system"] !== undefined && {
@@ -304,8 +299,8 @@ const USAGE = `Usage: aip [options] [--] [prompt]
        npx @ai-patterns/cli [options] [--] [prompt]
 
 Modes:
+  (default)                  One-shot headless mode (positional prompt and/or piped stdin)
       --mode rpc             Run as a bidirectional JSONL RPC server over stdin/stdout
-  -p, --print                Headless single-shot print mode (also auto-enabled on piped stdin)
 
 Options:
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
@@ -320,11 +315,11 @@ Options:
       --no-session           Run ephemerally without saving a persistent session transcript
       --max-turns <n>        Maximum model turns per prompt (default: 40)
       --max-dollars <usd>    Maximum cumulative session spend in USD (default: 20)
-  -q, --quiet                Suppress non-error status/tool output on stderr in -p mode
+  -q, --quiet                Suppress non-error status/tool output on stderr in one-shot mode
       --auto-approve, --yolo Auto-approve all tool calls without prompting
       --models-file <path>   Override models.json path (default: ~/.config/ai-patterns/models.json)
 
-Headless I/O (-p):
+Structured I/O (one-shot mode):
       --parts                Read stdin as JSON (TextPart | FilePart)[] for one user turn
       --messages             Read stdin as JSON AnyMessage[] history (ephemeral by default)
       --emit-messages        Write full updated portable AnyMessage[] to stdout
@@ -613,7 +608,7 @@ export async function runPrint(
   const printDenyReply = {
     kind: "deny" as const,
     reason:
-      "headless print mode; pass --auto-approve (or --yolo) to auto-approve mutating tool calls",
+      "one-shot mode; pass --auto-approve (or --yolo) to auto-approve tool calls",
   };
 
   const drainStream = async (initial: AsyncIterable<RunnerEvent>) => {
@@ -894,7 +889,6 @@ export async function main(
   if (inspectFlags.length === 1) {
     if (
       args.mode !== undefined ||
-      args.print ||
       args.parts ||
       args.messages ||
       args.emitMessages ||
@@ -922,8 +916,7 @@ export async function main(
   }
   if (
     args.mode === "rpc" &&
-    (args.print ||
-      args.parts ||
+    (args.parts ||
       args.messages ||
       args.emitMessages ||
       args.emitResult ||
@@ -931,7 +924,7 @@ export async function main(
       args.prompt.length > 0)
   ) {
     process.stderr.write(
-      "Error: --mode rpc cannot be combined with -p/--print, structured I/O flags, or a positional prompt.\n\n" +
+      "Error: --mode rpc cannot be combined with structured I/O flags or a positional prompt.\n\n" +
         USAGE,
     );
     process.exit(1);
@@ -1019,14 +1012,7 @@ export async function main(
     ? resolve(args.modelsFile)
     : xdgPaths.modelsFile;
   const { config, overlayError } = loadCatalogConfig(modelsFile);
-  const { store: authStore, error: authError } = loadAuthStore(xdgPaths.authFile);
-  const { settings, error: settingsError } = loadSettings(xdgPaths.settingsFile);
-  const catalog = buildCatalog(config, await defaultProtocols(), process.env, {
-    auth: authStore,
-    ...(settings.defaultModel !== undefined && {
-      defaultModel: settings.defaultModel,
-    }),
-  });
+  const catalog = buildCatalog(config, await defaultProtocols(), process.env);
 
   const configWarnings: string[] = [];
   if (dotEnv.error) {
@@ -1034,14 +1020,6 @@ export async function main(
   }
   if (overlayError) {
     configWarnings.push(`failed loading ${modelsFile}: ${overlayError}`);
-  }
-  if (authError) {
-    configWarnings.push(`failed loading ${xdgPaths.authFile}: ${authError}`);
-  }
-  if (settingsError) {
-    configWarnings.push(
-      `failed loading ${xdgPaths.settingsFile}: ${settingsError}`,
-    );
   }
 
   const envModel = process.env.AI_PATTERNS_MODEL?.trim() || undefined;
@@ -1068,9 +1046,6 @@ export async function main(
         modelsFile,
         xdgPaths,
         catalog,
-        ...(settings.defaultModel !== undefined && {
-          settingsDefaultModel: settings.defaultModel,
-        }),
         ...(envModel !== undefined && { envModel }),
         ...(args.model !== undefined && { cliModel: args.model }),
         baseEnv,
@@ -1156,6 +1131,7 @@ export async function main(
         cwd,
         sessionFile,
         ...(ephemeral !== undefined && {
+          ephemeral: true,
           createSessionFile: ephemeral.nextFile,
         }),
         tools: activeTools,
@@ -1187,14 +1163,6 @@ export async function main(
   }
 
   const rawPiped = await readRawPipedStdin();
-  const headless =
-    args.print ||
-    args.parts ||
-    args.messages ||
-    args.emitMessages ||
-    args.emitResult ||
-    args.emitEvents ||
-    !process.stdin.isTTY;
 
   let printPrompt: string | readonly (TextPart | FilePart)[];
   let seedMessages: readonly AnyMessage[] | undefined;
@@ -1223,60 +1191,10 @@ export async function main(
     printPrompt = [rawPiped.trim(), args.prompt].filter(Boolean).join("\n\n");
   }
 
-  if (!headless) {
-    const { tools: activeTools, dispose: disposeTools } =
-      await startConfiguredTools();
-    let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
-    let exitCode = 0;
-    try {
-      ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
-      const sessionFile = ephemeral
-        ? ephemeral.file
-        : resolvedResumeFile
-          ? resolvedResumeFile
-          : args.continueLast
-            ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-            : newSessionFile(cwd, xdgPaths);
-      const notices = configWarnings.map((w) => `Warning: ${w}`);
-      const { startTui } = await import("./tui.ts");
-      const exitSignal = await startTui(
-        cwd,
-        catalog,
-        xdgPaths,
-        sessionFile,
-        initialModel,
-        args.autoApprove,
-        typeof printPrompt === "string" && printPrompt.length > 0
-          ? printPrompt
-          : undefined,
-        notices,
-        undefined,
-        {
-          tools: activeTools,
-          ...(ephemeral !== undefined && {
-            createSessionFile: ephemeral.nextFile,
-          }),
-          ...(resolvedSystem !== undefined && { system: resolvedSystem }),
-          ...(resolvedAppendSystem !== undefined && {
-            appendSystem: resolvedAppendSystem,
-          }),
-          ...(postTurnCmd !== undefined && { postTurnCmd }),
-          ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
-          ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-          env: baseEnv,
-        },
-      );
-      exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
-    } finally {
-      await disposeTools();
-      ephemeral?.cleanup();
-    }
-    process.exit(exitCode);
-  }
-
   if (typeof printPrompt === "string" && !printPrompt) {
     process.stderr.write(
-      "Error: print mode requires a prompt argument or piped stdin.\n\n" + USAGE,
+      "Error: a prompt argument or piped stdin is required (or pass --mode rpc).\n\n" +
+        USAGE,
     );
     process.exit(1);
   }
