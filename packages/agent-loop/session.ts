@@ -100,6 +100,18 @@ export const memorySession = (
 
 const activeSessions = new WeakSet<Session>();
 
+/** Optional checkpointing configuration for `loopWith()`. */
+export type LoopWithOptions = {
+  /**
+   * Controls when `loopWith()` persists tool-turn progress to `session`:
+   * - `"batch"` (default): holds `reply` and `ToolResult`s in memory until the
+   *   tool batch finishes (or exits `finally`), then calls `session.commitTurn(reply, results)` once.
+   * - `"tool"`: WAL-flushes `reply` via `session.set()` before invoking `execute()`,
+   *   then commits each `ToolResult` via `session.commitTurn([], [result])` before yielding it.
+   */
+  readonly checkpoint?: "batch" | "tool";
+};
+
 /**
  * Invokes `model` repeatedly using `execute` for tool batches and `session` as
  * the authoritative history owner until no handled tool calls remain.
@@ -109,6 +121,7 @@ export const loopWith =
     model: (request: R) => AsyncIterable<C>,
     execute: Execute<R>,
     session: Session,
+    options?: LoopWithOptions,
   ): ((request: R) => AsyncIterable<C | ToolResult>) =>
   async function* (request) {
     if (activeSessions.has(session)) {
@@ -116,6 +129,7 @@ export const loopWith =
         "loopWith: concurrent call on the same session; create a separate session per concurrent run",
       );
     }
+    const checkpoint = options?.checkpoint ?? "batch";
     activeSessions.add(session);
     try {
       const { signal } = request;
@@ -127,8 +141,12 @@ export const loopWith =
 
       for (;;) {
         if (calls.length > 0) {
-          const results: ToolResult[] = [];
-          let committed = false;
+          if (checkpoint === "tool" && reply.length > 0) {
+            await session.set([...(await session.messages()), ...reply]);
+            reply = [];
+          }
+          const uncommitted: ToolResult[] = [];
+          let sawResult = false;
           try {
             const currentMessages = await session.messages();
             for await (const result of execute(calls, signal, {
@@ -138,28 +156,32 @@ export const loopWith =
                   ? [...currentMessages, ...reply]
                   : currentMessages,
             })) {
-              results.push(result);
+              sawResult = true;
+              if (checkpoint === "tool") {
+                await session.commitTurn([], [result]);
+              } else {
+                uncommitted.push(result);
+              }
               yield result;
             }
           } finally {
-            if (!committed && results.length > 0) {
-              committed = true;
-              await session.commitTurn(reply, results);
+            if (uncommitted.length > 0) {
+              const pending = uncommitted.splice(0, uncommitted.length);
+              await session.commitTurn(reply, pending);
+              reply = [];
             }
           }
 
           // Single source of truth for partial approval pauses, omitted calls,
           // and duplicate or mismatched ToolResult IDs.
-          let after: readonly AnyMessage[] =
-            reply.length > 0 ? reply : await session.messages();
-          for (const result of results) after = append(after, result);
-          const remaining = pendingToolCalls(after);
-
-          if (results.length === 0 && reply.length > 0) {
+          let after: readonly AnyMessage[] = await session.messages();
+          if (!sawResult && reply.length > 0) {
             // All calls deferred for caller approval: persist the model's tool_call turn.
-            await session.set([...(await session.messages()), ...reply]);
+            after = [...after, ...reply];
+            await session.set(after);
+            reply = [];
           }
-
+          const remaining = pendingToolCalls(after);
           if (remaining.length > 0) return;
           reply = [];
         }

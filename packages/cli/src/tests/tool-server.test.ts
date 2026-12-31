@@ -13,6 +13,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
   isText,
+  parseMessages,
+  pendingToolCalls,
   textPart,
   type AnyMessage,
   type End,
@@ -441,6 +443,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(body1.staleAip, null);
       assert.equal(body1.metaAip.sessionFile, sessionFile);
       assert.equal(body1.metaAip.cwd, dir);
+      assert.equal(body1.metaAip.callId, "c1");
       assert.equal(body1.metaAip.turn, 1);
       assert.equal(body1.metaAip.modelId, "test/m1");
 
@@ -1406,6 +1409,400 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(rAfter.text, "survived-overflow");
     } finally {
       await loaded.dispose();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #393: params._meta.aip.callId omits empty synthetic IDs, and SIGKILL during tool_1 or tool_2 recovers cleanly via --resume and RPC resume without orphans", async () => {
+  const dir = makeTempDir("aip-durable-sigkill-");
+  try {
+    const callsLog = join(dir, "calls.jsonl");
+    const t1Sentinel = join(dir, "t1.sentinel");
+    const t2Sentinel = join(dir, "t2.sentinel");
+    const serverPidFile = join(dir, "mcp.pid");
+
+    // Test MCP server:
+    // - Exits immediately on stdin EOF (so SIGKILL on parent aip never leaves an orphan).
+    // - Records every tools/call invocation { name, args, callId } to callsLog.
+    // - When args.stallSentinel is set and the sentinel does not yet exist, writes the
+    //   sentinel file (and server PID) and waits for stdin EOF so the test can SIGKILL aip cleanly.
+    const srvScript = writeExecutable(
+      dir,
+      "durable-sigkill-srv.mjs",
+      `#!/usr/bin/env node
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+process.stdin.on("end", () => process.exit(0));
+process.stdin.on("close", () => process.exit(0));
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "durable-sigkill", version: "1.0.0" },
+      },
+    });
+  } else if (msg.method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: "work",
+            description: "Do work step",
+            inputSchema: {
+              type: "object",
+              properties: {
+                step: { type: "string" },
+                stallSentinel: { type: "string" },
+              },
+              required: ["step"],
+            },
+          },
+        ],
+      },
+    });
+  } else if (msg.method === "tools/call") {
+    const args = msg.params?.arguments ?? {};
+    const aip = msg.params?._meta?.aip ?? {};
+    appendFileSync(
+      ${JSON.stringify(callsLog)},
+      JSON.stringify({
+        step: args.step,
+        hasCallId: Object.prototype.hasOwnProperty.call(aip, "callId"),
+        callId: aip.callId,
+      }) + "\\n",
+    );
+    if (args.stallSentinel && !existsSync(args.stallSentinel)) {
+      writeFileSync(${JSON.stringify(serverPidFile)}, String(process.pid) + "\\n");
+      writeFileSync(args.stallSentinel, "started\\n");
+      await new Promise(() => {}); // wait until stdin EOF exits process
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        content: [{ type: "text", text: "ok:" + args.step + ":" + String(aip.callId ?? "") }],
+      },
+    });
+  }
+}
+`,
+    );
+
+    const serverCmd = quoteCmd([process.execPath, srvScript]);
+
+    // 1. Empty synthetic call.id ("") via build() omits callId from params._meta.aip
+    const loadedEmpty = await loadToolServers([serverCmd], { cwd: dir });
+    try {
+      const workTool = loadedEmpty.getTools()[0]!;
+      const built = workTool.build({
+        emitOutput: () => {},
+        meterContext: () => ({
+          turn: 1,
+          promptTurn: 1,
+          maxTurns: 10,
+          context: 0,
+          in: 0,
+          cached: 0,
+          out: 0,
+          dollars: 0,
+          maxDollars: 20,
+          elapsedMs: 0,
+          sessionFile: join(dir, "empty.json"),
+          cwd: dir,
+        }),
+      });
+      assert.ok("answer" in built);
+      await built.answer({ step: "direct-no-call" } as never, {});
+    } finally {
+      await loadedEmpty.dispose();
+    }
+    const directRec = JSON.parse(readFileSync(callsLog, "utf8").trim()) as {
+      step: string;
+      hasCallId: boolean;
+    };
+    assert.equal(directRec.step, "direct-no-call");
+    assert.equal(directRec.hasCallId, false, "empty synthetic call.id must omit callId");
+    writeFileSync(callsLog, "");
+
+    const cliUrl = new URL("../cli.ts", import.meta.url).href;
+    const catalogUrl = import.meta.resolve("@ai-patterns/catalog");
+    const convUrl = import.meta.resolve("@ai-patterns/conversation");
+
+    const runSubprocess = (script: string) =>
+      spawn(
+        process.execPath,
+        ["-C", "@ai-patterns/source", "--input-type=module", "-e", script],
+        { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+      );
+
+    // 2. SIGKILL during tool_1 (single-tool turn) -> resumed run skips LLM turn and re-invokes tool_1 with SAME callId
+    const sess1 = join(dir, "sigkill-t1.json");
+    const t1CrashScript = `
+import { textPart } from ${JSON.stringify(convUrl)};
+import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { loadToolServers, runPrint } from ${JSON.stringify(cliUrl)};
+
+const loaded = await loadToolServers([${JSON.stringify(serverCmd)}], { cwd: ${JSON.stringify(dir)} });
+let llmCalls = 0;
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  {
+    anthropic: () => ({
+      cleaned: (m) => m,
+      provider: async function* ({ messages }) {
+        llmCalls++;
+        if (messages.at(-1)?.from === "user") {
+          yield { type: "tool_call", id: "call_durable_1", name: "work", input: { step: "only", stallSentinel: ${JSON.stringify(t1Sentinel)} } };
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        yield textPart("final:" + llmCalls);
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    }),
+  },
+  {},
+);
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(sess1)}, "do one tool", "test/m1", true, { tools: loaded.getTools, quiet: true });
+await loaded.dispose();
+process.exit(code);
+`;
+
+    const child1 = runSubprocess(t1CrashScript);
+    await waitForFileContent(t1Sentinel, (t) => t.includes("started"));
+    const mcpPid1 = Number(readFileSync(serverPidFile, "utf8").trim());
+    // Transcript on disk already has WAL-flushed model([call_durable_1])
+    const mid1 = parseMessages(JSON.parse(readFileSync(sess1, "utf8")));
+    assert.deepEqual(
+      pendingToolCalls(mid1).map((c) => c.id),
+      ["call_durable_1"],
+    );
+
+    child1.kill("SIGKILL");
+    await new Promise<void>((r) => child1.once("close", () => r()));
+    // Wait for detached MCP server to exit on stdin EOF (no orphan)
+    const eofDeadline1 = Date.now() + 2_000;
+    while (isPidAlive(mcpPid1) && Date.now() < eofDeadline1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(isPidAlive(mcpPid1), false, "detached MCP server must exit on stdin EOF after SIGKILL");
+
+    // Resume via runPrint(..., undefined, ...) — LLM only called ONCE (after tool_1 finishes, NOT to re-plan tool_1)
+    let resumeLlmCalls1 = 0;
+    const loadedResume1 = await loadToolServers([serverCmd], { cwd: dir });
+    try {
+      const resumeCatalog1 = makeCatalog(async function* ({ messages }) {
+        resumeLlmCalls1++;
+        assert.equal(messages.at(-1)?.from, "tool", "resumed LLM must only run after tool_1 completes");
+        yield textPart("resumed-t1-ok");
+        yield stopEnd(5, 5);
+      });
+      let out1 = "";
+      const rc1 = await runPrint(dir, resumeCatalog1, sess1, undefined, "test/m1", true, {
+        tools: loadedResume1.getTools,
+        quiet: true,
+        stdout: { write: (s: string) => ((out1 += s), true) },
+        stderr: { write: () => true },
+      });
+      assert.equal(rc1, 0);
+      assert.equal(out1.trim(), "resumed-t1-ok");
+      assert.equal(resumeLlmCalls1, 1);
+    } finally {
+      await loadedResume1.dispose();
+    }
+    const t1CallLogs = readFileSync(callsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { step: string; callId: string });
+    assert.deepEqual(t1CallLogs, [
+      { step: "only", hasCallId: true, callId: "call_durable_1" },
+      { step: "only", hasCallId: true, callId: "call_durable_1" },
+    ]);
+    writeFileSync(callsLog, "");
+
+    // 3. SIGKILL during tool_2 (2-tool batch [call_a, call_b]) -> tool_1 already on disk,
+    // one-shot resume skips LLM turn AND tool_1, running ONLY tool_2 (same callId).
+    const sess2 = join(dir, "sigkill-t2.json");
+    const t2CrashScript = `
+import { textPart } from ${JSON.stringify(convUrl)};
+import { buildCatalog } from ${JSON.stringify(catalogUrl)};
+import { loadToolServers, runPrint } from ${JSON.stringify(cliUrl)};
+
+const loaded = await loadToolServers([${JSON.stringify(serverCmd)}], { cwd: ${JSON.stringify(dir)} });
+const catalog = buildCatalog(
+  { default: "test/m1", providers: { test: { api: "anthropic", models: [{ id: "m1" }] } } },
+  {
+    anthropic: () => ({
+      cleaned: (m) => m,
+      provider: async function* ({ messages }) {
+        if (messages.at(-1)?.from === "user") {
+          yield { type: "tool_call", id: "call_a", name: "work", input: { step: "first" } };
+          yield { type: "tool_call", id: "call_b", name: "work", input: { step: "second", stallSentinel: ${JSON.stringify(t2Sentinel)} } };
+          yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+          return;
+        }
+        yield textPart("done");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    }),
+  },
+  {},
+);
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(sess2)}, "do two tools", "test/m1", true, { tools: loaded.getTools, quiet: true });
+await loaded.dispose();
+process.exit(code);
+`;
+
+    const child2 = runSubprocess(t2CrashScript);
+    await waitForFileContent(t2Sentinel, (t) => t.includes("started"));
+    const mcpPid2 = Number(readFileSync(serverPidFile, "utf8").trim());
+    // Strictly before tool_2 finishes, tool_1 is ALREADY persisted on disk!
+    const mid2 = parseMessages(JSON.parse(readFileSync(sess2, "utf8")));
+    assert.deepEqual(
+      mid2.map((m) => m.from),
+      ["user", "model", "tool"],
+    );
+    assert.deepEqual(
+      pendingToolCalls(mid2).map((c) => c.id),
+      ["call_b"],
+    );
+
+    child2.kill("SIGKILL");
+    await new Promise<void>((r) => child2.once("close", () => r()));
+    const eofDeadline2 = Date.now() + 2_000;
+    while (isPidAlive(mcpPid2) && Date.now() < eofDeadline2) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(isPidAlive(mcpPid2), false, "detached MCP server must exit on stdin EOF after SIGKILL");
+
+    // Copy mid-batch crashed transcript for RPC recovery verification too
+    const xdg = resolveXdgPaths({
+      XDG_CONFIG_HOME: join(dir, "cfg"),
+      XDG_DATA_HOME: join(dir, "data"),
+    });
+    const rpcSessionDir = resolve(
+      dir,
+      "data",
+      "ai-patterns",
+      "sessions",
+    );
+    void rpcSessionDir;
+
+    // 3a. One-shot resume: skips tool_1, runs ONLY tool_2 (call_b)
+    writeFileSync(callsLog, "");
+    const loadedResume2 = await loadToolServers([serverCmd], { cwd: dir });
+    try {
+      const resumeCatalog2 = makeCatalog(async function* ({ messages }) {
+        const lastTool = messages.at(-1);
+        assert.equal(lastTool?.from, "tool");
+        assert.deepEqual(
+          lastTool.content.map((r) => r.id),
+          ["call_a", "call_b"],
+        );
+        yield textPart("resumed-t2-ok");
+        yield stopEnd(5, 5);
+      });
+      let out2 = "";
+      const rc2 = await runPrint(dir, resumeCatalog2, sess2, undefined, "test/m1", true, {
+        tools: loadedResume2.getTools,
+        quiet: true,
+        stdout: { write: (s: string) => ((out2 += s), true) },
+        stderr: { write: () => true },
+      });
+      assert.equal(rc2, 0);
+      assert.equal(out2.trim(), "resumed-t2-ok");
+
+      const t2ResumeCalls = readFileSync(callsLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { step: string; callId: string });
+      assert.deepEqual(t2ResumeCalls, [
+        { step: "second", hasCallId: true, callId: "call_b" },
+      ]);
+
+      // 3b. RPC recovery of the same SIGKILLed mid-batch transcript:
+      // continue rejects pending tool call; resume(call_b, allow) completes only call_b
+      writeFileSync(callsLog, "");
+      const rpcCrashFile = join(dir, "rpc-crash.json");
+      writeFileSync(rpcCrashFile, JSON.stringify(mid2, null, 2));
+      const rpcIn = new PassThrough();
+      const rpcOut = new PassThrough();
+      const rpcRecs: RpcOutgoing[] = [];
+      let rpcBuf = "";
+      rpcOut.on("data", (chunk: Buffer) => {
+        rpcBuf += chunk.toString("utf8");
+        for (let nl = rpcBuf.indexOf("\n"); nl !== -1; nl = rpcBuf.indexOf("\n")) {
+          const ln = rpcBuf.slice(0, nl).trim();
+          rpcBuf = rpcBuf.slice(nl + 1);
+          if (ln) rpcRecs.push(JSON.parse(ln) as RpcOutgoing);
+        }
+      });
+      const waitRpc = async (pred: (r: RpcOutgoing) => boolean) => {
+        const deadline = Date.now() + 3_000;
+        while (Date.now() < deadline) {
+          const found = rpcRecs.find(pred);
+          if (found) return found;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        throw new Error("Timed out waiting for RPC record");
+      };
+      const rpcSrv = createRpcServer(
+        resumeCatalog2,
+        xdg,
+        {
+          cwd: dir,
+          sessionFile: rpcCrashFile,
+          tools: loadedResume2.getTools,
+          initialModel: "test/m1",
+          autoApprove: false,
+        },
+        rpcIn,
+        rpcOut,
+      );
+      rpcIn.write(`${JSON.stringify({ type: "get_state", id: "st" })}\n`);
+      const stRes = await waitRpc((r) => r.type === "response" && r.id === "st");
+      assert.equal(stRes.type === "response" && stRes.ok, true);
+      if (stRes.type === "response" && stRes.ok) {
+        const data = stRes.data as { pendingApproval: { id: string } | null };
+        assert.equal(data.pendingApproval?.id, "call_b");
+      }
+
+      // continue rejects pending tool call (must use resume)
+      rpcIn.write(`${JSON.stringify({ type: "continue", id: "cont" })}\n`);
+      const contRes = await waitRpc((r) => r.type === "response" && r.id === "cont");
+      assert.equal(contRes.type === "response" && contRes.ok, false);
+
+      // resume(call_b, allow) executes ONLY call_b and finishes
+      rpcIn.write(
+        `${JSON.stringify({ type: "resume", id: "res", callId: "call_b", reply: { kind: "allow" } })}\n`,
+      );
+      const endRec = await waitRpc((r) => r.type === "run_end" && r.status === "done");
+      assert.equal(endRec.type, "run_end");
+      assert.ok(rpcRecs.some((r) => r.type === "text_delta" && r.text === "resumed-t2-ok"));
+      rpcIn.end();
+      await rpcSrv.closed;
+
+      const rpcCalls = readFileSync(callsLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { step: string; callId: string });
+      assert.deepEqual(rpcCalls, [
+        { step: "second", hasCallId: true, callId: "call_b" },
+      ]);
+    } finally {
+      await loadedResume2.dispose();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -12,10 +12,13 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
+  answerToolCalls,
   parseMessages,
+  pendingToolCalls,
   restoreNative,
   stripForStorage,
   textPart,
+  toolResult,
   type AnyMessage,
   type Part,
   type ToolResult,
@@ -174,31 +177,55 @@ export function diskSession(
     const beforeDisk = disk;
     const beforeLive = live;
     const footerLine = opts?.footer ?? footer?.();
-    const committed = footerLine ? withFooter(results, footerLine) : results;
+
+    const maybeAttachFooter = (
+      messages: readonly AnyMessage[],
+    ): readonly AnyMessage[] =>
+      footerLine && pendingToolCalls(messages).length === 0
+        ? appendFooterToMessages(messages, footerLine)
+        : messages;
+
+    const advanceFallback = (
+      baseFallback: readonly AnyMessage[],
+    ): readonly AnyMessage[] =>
+      maybeAttachFooter(attachTurn(baseFallback, reply, results));
 
     try {
-      const edited = readTranscript(file, check, true);
+      const edited = readTranscript(file, undefined, true);
       const changed = JSON.stringify(edited) !== JSON.stringify(beforeDisk);
       const base = changed ? restoreNative(edited, beforeLive) : beforeLive;
-      const next = attachTurn(base, reply, committed);
+      const next = maybeAttachFooter(attachTurn(base, reply, results));
       if (changed) {
         parseMessages(next);
-        check?.(next);
+        if (check) {
+          const checkable =
+            pendingToolCalls(next).length > 0
+              ? answerToolCalls(next, (call) =>
+                  toolResult(call, [textPart("")]),
+                )
+              : next;
+          check(checkable);
+        }
         emitEdit(beforeDisk.length, edited.length);
       }
-      fallback = changed ? attachTurn(beforeLive, reply, committed) : undefined;
-      fallbackFromHook = false;
+      if (fallback !== undefined) {
+        fallback = advanceFallback(fallback);
+      } else if (changed) {
+        fallback = advanceFallback(beforeLive);
+        fallbackFromHook = false;
+      }
       project(next);
       return changed
         ? { kind: "edited", before: beforeDisk.length, after: edited.length }
         : { kind: "ok" };
     } catch (err) {
-      fallback = undefined;
-      fallbackFromHook = false;
+      if (fallback !== undefined) {
+        fallback = advanceFallback(fallback);
+      }
       emitRevert(err);
       project(
         appendRevertNotice(
-          attachTurn(beforeLive, reply, committed),
+          maybeAttachFooter(attachTurn(beforeLive, reply, results)),
           file,
           err,
         ),
