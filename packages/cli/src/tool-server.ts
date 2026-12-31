@@ -877,6 +877,7 @@ const startSingleToolServer = async (
         const aipMeta = {
           sessionFile: ctx.sessionFile,
           cwd: ctx.cwd,
+          ...(call.id !== "" && { callId: call.id }),
           turn: ctx.promptTurn,
           sessionTurn: ctx.turn,
           maxTurns: ctx.maxTurns,

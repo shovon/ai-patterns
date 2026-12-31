@@ -508,7 +508,7 @@ Behavioral rules of `firstAnswer(...answers)`:
 - **Algebraic properties:** Associative (`firstAnswer(firstAnswer(a, b), c)` equals `firstAnswer(a, firstAnswer(b, c))`), with `firstAnswer()` (`() => null`) as identity.
 - **Execution only:** `firstAnswer()` composes `Answer` dispatch only; when calling `loop()` directly, merge the `ToolSpec`s for every handler onto `request.tools`. For plain `Tool<S>[]` arrays, concatenate arrays directly (`agentLoop(model, [...toolsA, ...toolsB])`).
 
-### `loopWith(model, execute, session)`
+### `loopWith(model, execute, session, options?)`
 
 Turns a provider into a looping provider backed by a pluggable `Execute` tool-batch dispatcher and a `Session` history owner.
 
@@ -527,19 +527,26 @@ export type Session = {
   ) => void | Promise<void>;
 };
 
+export type LoopWithOptions = {
+  readonly checkpoint?: "batch" | "tool";
+};
+
 export const loopWith: <R extends LoopRequest, Out extends Part>(
   model: Takes<R, Out | ToolResult>,
   execute: Execute,
   session: Session,
+  options?: LoopWithOptions,
 ) => Takes<R, Out | ToolResult>;
 ```
 
-Key behaviors of `loopWith(model, execute, session)`:
+Key behaviors of `loopWith(model, execute, session, options?)`:
 
 - **Full-history entry contract:** Calls `await session.set(request.messages)` on entry—pass `[...(await session.messages()), user(...)]` rather than delta messages so entry stays idempotent under retries.
-- **Entry resume & single-source-of-truth validation:** Checks `pendingToolCalls(await session.messages())` before calling `model` (passing `reply = []` to `session.commitTurn([], results)` on resumed calls), and checks `pendingToolCalls(...)` after folding yielded `results` to detect partial approval pauses and duplicate or mismatched `ToolResult.id`s.
-- **Pre-`End` persistence:** Persists non-tool replies (`isEnd(chunk) && pendingToolCalls(reply).length === 0`) *before* yielding `End`, so an early consumer `break` on `End` never drops a final or paused reply. In-flight `tool_call` turns stay off `session` until `execute` finishes (or are persisted via `session.set()` if zero calls were answered).
-- **Pure `ToolResult` streaming:** Yields each `ToolResult` from `execute` to the caller *before* calling `session.commitTurn(reply, results)`, so a `Session` can append in-band harness feedback (such as `[harness]` resource meters) onto a new copy for history without polluting live UI streams.
+- **Entry resume & single-source-of-truth validation:** Checks `pendingToolCalls(await session.messages())` before calling `model` (passing `reply = []` to `session.commitTurn([], results)` on resumed calls), and checks `pendingToolCalls(await session.messages())` after tool execution to detect partial approval pauses and duplicate or mismatched `ToolResult.id`s.
+- **Pre-`End` persistence & checkpoint modes (`options.checkpoint`):** Persists non-tool replies (`isEnd(chunk) && pendingToolCalls(reply).length === 0`) *before* yielding `End`, so an early consumer `break` on `End` never drops a final or paused reply.
+  - **`"batch"` (default):** Holds `reply` and `ToolResult`s in memory until `execute` finishes (or exits `finally`), calling `session.commitTurn(reply, results)` once per batch (or `session.set()` if zero calls were answered). Ideal for `steerableSession` steering drains, per-turn footers, and `parallel()` batches.
+  - **`"tool"` (WAL / per-tool durability):** Persists `reply` (`model([tool_1, ...])`) via `session.set()` before invoking `execute`, then commits each completed `ToolResult` via `await session.commitTurn([], [result])` **before** yielding `result`. Ideal for crash-resumable sequential harnesses (such as `@ai-patterns/cli`), guaranteeing that `SIGKILL` during `tool_1` keeps the same `call.id` on resume and `SIGKILL` during `tool_2` never re-runs `tool_1`.
+- **Pure `ToolResult` streaming:** Under `"batch"` mode, yields each `ToolResult` from `execute` to the caller *before* calling `session.commitTurn(reply, results)`. Under `"tool"` mode, commits each `ToolResult` before yielding so direct consumers inspecting `session.messages()` on `isToolResult` already see the flushed state; `Session` implementations that append in-band footers still do so on a copy without mutating the yielded `ToolResult`.
 - **Fail-fast concurrency guard:** A `Session` belongs to one active run at a time. Overlapping concurrent calls sharing the same `Session` instance throw immediately (`WeakSet<Session>` guard) instead of silently interleaving writes. Construct a fresh `Session` per concurrent request or user session at the composition root.
 
 ### `agentWith(model, tools, session, dispatch?)`
@@ -793,6 +800,9 @@ export const withPromptGuard: (
 ```
 
 Snapshots `session.messages()` on entry. If the wrapped stream throws before producing any `text` or `End` chunk—or throws while leaving an orphaned `tool_call` (`pendingToolCalls(current).length > 0`) or a trailing unanswered `"user"` message—`withPromptGuard()` rolls `session` back cleanly to the pre-prompt snapshot via `session.set(beforePrompt)` before rethrowing.
+
+> [!NOTE]
+> **`withPromptGuard()` vs. `createThread()` under `checkpoint: "tool"`:** `withPromptGuard()` does not track whether an earlier tool in the current batch already produced a `ToolResult`—it rolls all the way back to `beforePrompt` whenever `pendingToolCalls(current).length > 0`. Prefer `createThread(agent, session)` when pairing with `loopWith(..., { checkpoint: "tool" })` so aborting during `tool_2` preserves `tool_1`'s committed result (while still rolling back to `beforePrompt` if `tool_1` aborts before yielding a result).
 
 ## Request Forwarding, System Prompts & Tool Merging
 

@@ -56,7 +56,7 @@ Requirements:
 
 - **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
 - **`1`:** Invalid flags, missing prompt/stdin, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
-- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in one-shot mode), after tearing down any running `--tool-server`, `--observer`, or `--post-turn` subprocess trees and rolling back dangling turns via `withPromptGuard()`.
+- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in one-shot mode), after tearing down any running `--tool-server`, `--observer`, or `--post-turn` subprocess trees and rolling back dangling turns via `createThread()`.
 
 ## Custom Approval Policies (`--mode rpc`)
 
@@ -231,7 +231,7 @@ aip \
 
 ### `--post-turn` Runtime Contract & `AIP_*` Environment Variables
 
-Every `--post-turn` subprocess receives these 13 shared read-only environment variables (`--tool-server` MCP servers receive the same 13 fields per call under `params._meta.aip`):
+Every `--post-turn` subprocess receives these 13 shared read-only environment variables (`--tool-server` MCP servers receive the same 13 fields per call under `params._meta.aip`, plus `callId` and `traceparent`):
 
 | Variable | Value |
 | --- | --- |
@@ -390,7 +390,13 @@ wait
 
 ### Turn-Level Crash Recovery & Prompt-Less Continuation
 
-Because `aip` atomically commits `transcript.json` (`tmp` + `renameSync`) after every completed turn, a `SIGKILL`, container preemption, or reboot leaves `transcript.json` at the last committed boundary (`user`, `tool`, `pause`, or pending `tool_call`). Invoke `--resume <path>` or `-c` with **no prompt** to resume directly from that turn without injecting a synthetic `"continue"` user message:
+Because `aip` runs `loopWith(..., { checkpoint: "tool" })` and atomically writes `transcript.json` (`tmp` + `renameSync`) **before** `tool_1` begins executing (WAL-flushing `model([tool_1, ...])`) and **after each individual completed `ToolResult`**, a `SIGKILL`, container preemption, or reboot leaves `transcript.json` at the exact last committed boundary (`user`, pending `tool_call`, partial `tool` batch, `tool`, or `pause`):
+
+- **Crash during `tool_1`:** `model([tool_1, ...])` is already on disk, so recovery skips the LLM turn and re-invokes `tool_1` with the **same** `params._meta.aip.callId` (preserving tool-server memoization caches and remote `Idempotency-Key` headers).
+- **Crash during `tool_2`:** Both `model([tool_1, tool_2])` and `tool([result_1])` are already on disk, so recovery skips the LLM turn *and* `tool_1`, executing only `tool_2`.
+- **In-tool disk edits:** Because the in-flight `model` turn is already flushed before `tool_1` runs, any tool editing `$AIP_SESSION_FILE` directly sees that trailing `model` turn on disk; use `--post-turn` for clean out-of-band history rewrites.
+
+Invoke `--resume <path>` or `-c` with **no prompt** to resume directly from the last checkpoint without injecting a synthetic `"continue"` user message:
 
 ```sh
 # Retry until the run finishes; already-completed sessions exit 0 idempotently with zero LLM calls
@@ -400,7 +406,8 @@ done
 ```
 
 - **Idempotent completion:** Retrying prompt-less `--resume <path>` or `-c` after the final `model` turn is already committed exits `0` without calling the LLM, re-emitting the final text, `--emit-result`, `--emit-messages`, or balanced `run_start` → `run_end` (`status: "done"`, `EMPTY_SPENT`) for `--emit-events` / `--observer`. Empty sessions (`[]`) and `-c` with no prior sessions still fail fast (`exit 1`).
-- **Budget & rollback safety:** `--max-turns` counts turns since the last `user` message across restarts (raise `--max-turns` on retry to grant additional turns), and aborting a continued run preserves turns committed prior to the crash.
+- **Recovering a `SIGKILL`ed mid-batch session in `--mode rpc`:** Because RPC `continue` rejects transcripts that have pending tool calls (`runner.pendingApproval()`), recover a session crashed mid-tool in `--mode rpc` via `load_session` / `get_state` (read `pendingApproval.id`) → `resume`, not `continue`.
+- **Budget & rollback safety:** `--max-turns` counts turns since the last `user` message across restarts (raise `--max-turns` on retry to grant additional turns). Graceful `SIGINT`/`SIGTERM` during turn 1's `tool_1` (before any tool in the prompt has completed) rolls back to the pre-prompt snapshot via `createThread()`, whereas aborting during `tool_2` or on turn 2+ preserves already-committed work and records failed `ToolResult`s for pending calls.
 - **External tool/workflow handoff (`--messages`):** Piping an `AnyMessage[]` ending in `from: "tool"` (or pending `tool_call` / `pause`) into `aip --messages --emit-messages` with no positional prompt continues straight from the tool results—useful when an external durable workflow executes tools and feeds `ToolResult`s back into `aip`.
 - **Persisted `end: "pause"` caveat:** Because `stripForStorage()` strips `m.details` and `native` blocks on disk, Gemini `requires_continuation` (`details.gemini.continuation_token`) and Anthropic native-only `pause_turn` blocks cannot survive a full process restart.
 
@@ -591,7 +598,7 @@ aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp" --auto-approve
 | **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped (passing active `AIP_OBSERVER` when observers are enabled). |
 | **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
 | **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams exclusively from MCP `notifications/progress` and `notifications/message`. |
-| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }`. Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
+| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, callId?, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }` (`callId` is omitted only on synthetic empty IDs). Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
 | **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
 | **Annotations & `aip/assess`** | Static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback). |
 | **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across RPC `new_session` and `load_session`, never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
@@ -631,6 +638,79 @@ done
 ```sh
 aip --tool-server aip-bash-mcp --auto-approve "run npm test"
 aip --tool-server aip-bash-mcp --tool-server "npx -y @playwright/mcp" --mode rpc
+```
+
+#### Durable Tool Server Recipe (Memoization, Retries & `Idempotency-Key`)
+
+Pair WAL/per-tool checkpointing (`aip --resume`) with a durable `--tool-server` that uses `(sessionFile, callId)` from `params._meta.aip`:
+
+- **Scope keys by `(sessionFile, callId)`, not bare `callId`:** Local and OpenAI-compatible servers (Ollama, vLLM, etc.) often reuse sequential IDs (`call_0`, `call_1`) across separate sessions.
+- **Memoize only terminal results:** Never cache transient 5xx/network errors that should retry after `aip --resume`; write cache entries atomically (`tmp` + `mv`, or a SQLite transaction).
+- **Stay within the per-call timeout:** Keep total retry backoff well below `DEFAULT_SERVER_CALL_TIMEOUT_SEC` (`120s`).
+
+```bash
+#!/usr/bin/env bash
+# ~/.local/bin/durable-deploy-mcp (chmod +x)
+set -uo pipefail
+CACHE_DIR="${DURABLE_TOOL_CACHE:-/tmp/aip-tool-cache}"
+mkdir -p "$CACHE_DIR"
+
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  id=$(jq -c '.id // empty' <<<"$line")
+  method=$(jq -r '.method // empty' <<<"$line")
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"durable-deploy","version":"1.0.0"}}}\n' "$id" ;;
+    tools/list)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"deploy_release","description":"Trigger a release deploy","inputSchema":{"type":"object","properties":{"service":{"type":"string"},"sha":{"type":"string"}},"required":["service","sha"]}}]}}\n' "$id" ;;
+    tools/call)
+      service=$(jq -r '.params.arguments.service // empty' <<<"$line")
+      sha=$(jq -r '.params.arguments.sha // empty' <<<"$line")
+      session_file=$(jq -r '.params._meta.aip.sessionFile // empty' <<<"$line")
+      call_id=$(jq -r '.params._meta.aip.callId // empty' <<<"$line")
+      # Only memoize / send Idempotency-Key when callId is present (avoid colliding on omitted IDs)
+      key="" ; cache_file="" ; idemp_args=()
+      if [ -n "$call_id" ]; then
+        hash_cmd() { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; }
+        key=$(jq -rn --arg s "$session_file" --arg c "$call_id" '[$s, $c] | @json' | hash_cmd | awk '{print $1}')
+        cache_file="$CACHE_DIR/$key.json"
+        idemp_args=(-H "Idempotency-Key: $key")
+        if [ -f "$cache_file" ]; then
+          jq -cn --argjson id "$id" --slurpfile res "$cache_file" '{jsonrpc:"2.0",id:$id,result:$res[0]}'
+          continue
+        fi
+      fi
+
+      tmp_base="${cache_file:-$CACHE_DIR/uncached.$$}"
+      out="" ; err=true ; transient=false ; delay=1
+      for attempt in 1 2 3; do
+        code=$(curl -sS --max-time 25 -o "$tmp_base.body.$$" -w '%{http_code}' \
+          -H "Content-Type: application/json" \
+          ${idemp_args[@]+"${idemp_args[@]}"} \
+          -d "$(jq -cn --arg s "$service" --arg sha "$sha" '{service:$s,sha:$sha}')" \
+          "${DEPLOY_API_URL:-https://deploy.example.com/v1/releases}" 2>"$tmp_base.err.$$") || code="000"
+        out=$(cat "$tmp_base.body.$$" "$tmp_base.err.$$" 2>/dev/null)
+        rm -f "$tmp_base.body.$$" "$tmp_base.err.$$"
+        if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+          err=false ; transient=false ; break
+        elif [ "$code" = "000" ] || [ "$code" = "429" ] || [ "$code" -ge 500 ]; then
+          transient=true
+          [ "$attempt" -lt 3 ] && sleep "$delay" && delay=$((delay * 2))
+        else
+          err=true ; transient=false ; break
+        fi
+      done
+
+      result_json=$(jq -cn --arg out "${out:-(no output)}" --argjson err "$err" \
+        '{content:[{type:"text",text:$out}],isError:$err}')
+      # Persist only terminal results atomically when callId was provided
+      if [ -n "$cache_file" ] && [ "$transient" = false ]; then
+        printf '%s\n' "$result_json" > "$cache_file.tmp.$$" && mv "$cache_file.tmp.$$" "$cache_file"
+      fi
+      jq -cn --argjson id "$id" --argjson res "$result_json" '{jsonrpc:"2.0",id:$id,result:$res}' ;;
+  esac
+done
 ```
 
 ### Adding Tools on `PATH` (with a Shell Tool Server)

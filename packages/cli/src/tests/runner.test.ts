@@ -432,8 +432,9 @@ test("FreehandRunner handles empty retries, HTTP 400 disk-edit rollback, unknown
         return;
       }
       if (calls === 2) {
-        // Edit transcript on disk with a message that triggers API 400 next turn
-        const cmd = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file)},"utf8"));m.push({from:"user",content:[{type:"text",text:"injected-bad"}]});fs.writeFileSync(${JSON.stringify(file)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file)}+".tmp",${JSON.stringify(file)});'`;
+        // Edit an earlier message on disk to trigger API 400 next turn (with pre-tool_1
+        // WAL flush, the in-flight model([c_edit]) turn is already persisted at the tail).
+        const cmd = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file)},"utf8"));m[0].content[0].text="edited-triggers-400";fs.writeFileSync(${JSON.stringify(file)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file)}+".tmp",${JSON.stringify(file)});'`;
         yield bashCall("c_edit", cmd);
         yield stopEnd(100, 20);
         return;
@@ -1425,6 +1426,283 @@ test("issue #369: Runner is tool-agnostic across assessed, unassessed, and auto-
       "ping:example.com",
       "sql:DROP TABLE t",
     ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #393: diskSession.commit handles strict makeCheck on partial batches, preserves fallback across multi-tool commits, gates footer, and keeps --post-turn once per turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aip-durable-commit-"));
+  try {
+    // 1. Strict makeCheck (rejects unanswered tool_calls & forbidden text) does NOT falsely
+    // revert unedited partial turns, but DOES catch provider-invalid edits by tool_1 immediately.
+    const strictCheck = (msgs: readonly AnyMessage[]) => {
+      if (pendingToolCalls(msgs).length > 0) {
+        throw new Error("strict provider check: unanswered tool_call");
+      }
+      if (
+        msgs.some(
+          (m) =>
+            m.from === "user" &&
+            m.content.some(
+              (p) => isText(p) && p.text.includes("FORBIDDEN_PROVIDER_EDIT"),
+            ),
+        )
+      ) {
+        throw new Error("strict provider check: forbidden edit");
+      }
+    };
+
+    const file1 = join(dir, "strict-check.json");
+    let turn1 = 0;
+    let t1DiskHasPending = false;
+    let t2DiskHasR1 = false;
+    const model1: Provider<AnyMessage, Part> = async function* () {
+      turn1++;
+      if (turn1 === 1) {
+        yield bashCall("c_s1", "echo first");
+        yield bashCall("c_s2", "echo second");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("strict ok");
+      yield stopEnd();
+    };
+    const inspectTool = (name: string): HarnessTool => ({
+      name,
+      build: () =>
+        tool(
+          {
+            name,
+            description: "inspect",
+            schema: { type: "object", properties: { command: { type: "string" } } },
+          },
+          async ({ command }) => {
+            const onDisk = parseMessages(JSON.parse(readFileSync(file1, "utf8")));
+            if (command === "echo first") {
+              t1DiskHasPending = pendingToolCalls(onDisk).length === 2;
+            } else {
+              const last = onDisk.at(-1);
+              t2DiskHasR1 =
+                last?.from === "tool" &&
+                last.content.length === 1 &&
+                last.content[0]!.id === "c_s1";
+            }
+            return [textPart(`ran:${String(command)}`)];
+          },
+        ),
+    });
+
+    const postTurnLog = join(dir, "post-turn.log");
+    const runner1 = createRunner({
+      cwd: dir,
+      session: diskSession(file1),
+      tools: [inspectTool("bash")],
+      model: {
+        ...makeModel(model1),
+        makeCheck: () => strictCheck,
+      },
+      postTurnCmd: `cat >> ${JSON.stringify(postTurnLog)}`,
+      autoApprove: true,
+    });
+    const ev1 = await drain(runner1.run("check strict"));
+    assert.equal(t1DiskHasPending, true, "model([c_s1, c_s2]) WAL-flushed before tool_1");
+    assert.equal(t2DiskHasR1, true, "tool_1 flushed before tool_2 began");
+    assert.equal(
+      ev1.some((e) => e.type === "notice" && e.notice.type === "transcript_reverted"),
+      false,
+      "unedited partial batch must not falsely revert under strict makeCheck",
+    );
+    const postTurnLines = readFileSync(postTurnLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { toolCount: number; willContinue: boolean });
+    assert.equal(postTurnLines.length, 2, "one --post-turn for completed tool batch + one for final turn");
+    assert.equal(postTurnLines[0]!.toolCount, 2);
+    assert.equal(postTurnLines[0]!.willContinue, true);
+    assert.equal(postTurnLines[1]!.toolCount, 0);
+
+    // 2. Provider-invalid edit on tool_1 is caught IMMEDIATELY on tool_1's commit via answerToolCalls view
+    const file2 = join(dir, "invalid-edit-t1.json");
+    let turn2 = 0;
+    const model2: Provider<AnyMessage, Part> = async function* () {
+      turn2++;
+      if (turn2 === 1) {
+        const badEdit = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file2)},"utf8"));m[0].content[0].text="FORBIDDEN_PROVIDER_EDIT";fs.writeFileSync(${JSON.stringify(file2)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file2)}+".tmp",${JSON.stringify(file2)});'`;
+        yield bashCall("c_bad1", badEdit);
+        yield bashCall("c_ok2", "echo unchanged");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("done");
+      yield stopEnd();
+    };
+    const runner2 = createRunner({
+      cwd: dir,
+      session: diskSession(file2),
+      tools: bashTools(dir),
+      model: { ...makeModel(model2), makeCheck: () => strictCheck },
+      autoApprove: true,
+    });
+    const ev2 = await drain(runner2.run("trigger immediate check"));
+    assert.ok(
+      ev2.some(
+        (e) =>
+          e.type === "notice" &&
+          e.notice.type === "transcript_reverted" &&
+          String(e.notice.error).includes("FORBIDDEN_PROVIDER_EDIT") === false &&
+          String(e.notice.error).includes("forbidden edit"),
+      ),
+      "provider-invalid edit by tool_1 must revert immediately on tool_1 commit",
+    );
+    const saved2 = parseMessages(JSON.parse(readFileSync(file2, "utf8")));
+    assert.equal(
+      saved2[0]?.from === "user" &&
+        saved2[0].content.some((p) => isText(p) && p.text === "trigger immediate check"),
+      true,
+      "user prompt must be restored after tool_1's provider-invalid edit reverted",
+    );
+
+    // 2b. Deleting an earlier turn's ToolMessage during tool_1 must NOT be masked when completing trailing pending calls
+    const file2b = join(dir, "orphan-earlier-turn.json");
+    let turn2b = 0;
+    const model2b: Provider<AnyMessage, Part> = async function* () {
+      turn2b++;
+      if (turn2b === 1) {
+        yield bashCall("c_prev", "echo prev");
+        yield stopEnd();
+        return;
+      }
+      if (turn2b === 2) {
+        // Delete index 2 (the earlier turn's ToolMessage), leaving c_prev orphaned on turn 1
+        const orphanEdit = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file2b)},"utf8"));m.splice(2,1);fs.writeFileSync(${JSON.stringify(file2b)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file2b)}+".tmp",${JSON.stringify(file2b)});'`;
+        yield bashCall("c_del1", orphanEdit);
+        yield bashCall("c_ok2", "echo unchanged");
+        yield stopEnd();
+        return;
+      }
+      yield textPart("orphan reverted");
+      yield stopEnd();
+    };
+    const runner2b = createRunner({
+      cwd: dir,
+      session: diskSession(file2b),
+      tools: bashTools(dir),
+      model: { ...makeModel(model2b), makeCheck: () => strictCheck },
+      autoApprove: true,
+    });
+    const ev2b = await drain(runner2b.run("preserve earlier tool turn"));
+    assert.ok(
+      ev2b.some((e) => e.type === "notice" && e.notice.type === "transcript_reverted"),
+      "deleting an earlier turn's ToolMessage during tool_1 must revert immediately",
+    );
+    const saved2b = parseMessages(JSON.parse(readFileSync(file2b, "utf8")));
+    assert.equal(saved2b[2]?.from, "tool", "earlier turn's ToolMessage must be restored");
+
+    // 3. Multi-tool fallback preservation:
+    // Case A: tool_1 edits earlier message validly, tool_2 does NOT edit disk -> HTTP 400 still rolls back tool_1's edit
+    // Case B: tool_1 edits earlier message validly, tool_2 writes corrupt JSON (local revert) -> HTTP 400 STILL rolls back tool_1's edit
+    for (const tool2Corrupt of [false, true] as const) {
+      const file3 = join(dir, `fallback-${tool2Corrupt ? "corrupt" : "clean"}.json`);
+      let calls = 0;
+      const seenBefore400: (readonly AnyMessage[])[] = [];
+      const model3: Provider<AnyMessage, Part> = async function* ({ messages }) {
+        calls++;
+        if (calls === 1) {
+          const editCmd = `node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(${JSON.stringify(file3)},"utf8"));m[0].content[0].text="edited-by-t1";fs.writeFileSync(${JSON.stringify(file3)}+".tmp",JSON.stringify(m));fs.renameSync(${JSON.stringify(file3)}+".tmp",${JSON.stringify(file3)});'`;
+          const t2Cmd = tool2Corrupt
+            ? `printf '{not-json' > ${JSON.stringify(file3)}`
+            : "echo clean-t2";
+          yield bashCall("fb_1", editCmd);
+          yield bashCall("fb_2", t2Cmd);
+          yield stopEnd();
+          return;
+        }
+        seenBefore400.push(messages);
+        if (calls === 2) {
+          throw Object.assign(new Error("bad request after t1 edit"), { status: 400 });
+        }
+        yield textPart("rolled back");
+        yield stopEnd();
+      };
+      const runner3 = createRunner({
+        cwd: dir,
+        session: diskSession(file3),
+        tools: bashTools(dir),
+        model: makeModel(model3),
+        autoApprove: true,
+      });
+      const ev3 = await drain(runner3.run("original-prompt"));
+      assert.ok(ev3.some((e) => e.type === "text_delta" && e.text === "rolled back"));
+      const userText = (msgs: readonly AnyMessage[]) => {
+        const first = msgs[0];
+        if (first?.from !== "user") return "";
+        const part = first.content[0];
+        return part && isText(part) ? part.text : "";
+      };
+      assert.equal(userText(seenBefore400[0]!), "edited-by-t1");
+      assert.equal(userText(seenBefore400[1]!), "original-prompt", "HTTP 400 rollback must undo tool_1 edit");
+      const lastTool = seenBefore400[1]!.at(-1);
+      assert.equal(lastTool?.from, "tool");
+      if (lastTool?.from === "tool") {
+        assert.deepEqual(
+          lastTool.content.map((r) => r.id),
+          ["fb_1", "fb_2"],
+        );
+      }
+    }
+
+    // 4. Direct diskSession(file, { footer }) evaluates and attaches footer ONLY once when pendingToolCalls === 0
+    const file4 = join(dir, "direct-footer.json");
+    let footerCalls = 0;
+    const sess4 = diskSession(file4, {
+      footer: () => {
+        footerCalls++;
+        return "[direct-footer]";
+      },
+    });
+    sess4.set([
+      { from: "user", content: [textPart("go")] },
+      {
+        from: "model",
+        content: [
+          bashCall("f1", "echo 1"),
+          bashCall("f2", "echo 2"),
+        ],
+        end: "stop",
+      },
+    ]);
+    sess4.commit!([], [{ type: "tool_result", id: "f1", content: [textPart("one")] }]);
+    const mid4 = parseMessages(JSON.parse(readFileSync(file4, "utf8")));
+    assert.equal(footerCalls, 0, "footer hook must not be evaluated on partial commits");
+    assert.equal(JSON.stringify(mid4).includes("[direct-footer]"), false, "no footer on partial batch");
+    sess4.commit!([], [{ type: "tool_result", id: "f2", content: [textPart("two")] }]);
+    const done4 = parseMessages(JSON.parse(readFileSync(file4, "utf8")));
+    assert.equal(footerCalls, 1, "footer hook must be evaluated once when batch completes");
+    const footerMatches = JSON.stringify(done4).match(/\[direct-footer\]/g) ?? [];
+    assert.equal(footerMatches.length, 1, "footer attached exactly once on final tool");
+
+    // 5. --post-turn exit 2 (HookStopError) on final tool (committed before yield result) preserves committed turn
+    const file5 = join(dir, "hook-stop-tool.json");
+    const model5: Provider<AnyMessage, Part> = async function* () {
+      yield bashCall("hs_1", "echo ok");
+      yield stopEnd();
+    };
+    const runner5 = createRunner({
+      cwd: dir,
+      session: diskSession(file5),
+      tools: bashTools(dir),
+      model: makeModel(model5),
+      postTurnCmd: 'echo "stop after tool" >&2; exit 2',
+      autoApprove: true,
+    });
+    await assert.rejects(() => drain(runner5.run("stop me")), /stop after tool/);
+    const saved5 = parseMessages(JSON.parse(readFileSync(file5, "utf8")));
+    assert.deepEqual(
+      saved5.map((m) => m.from),
+      ["user", "model", "tool"],
+      "committed tool turn must be preserved when --post-turn throws HookStopError",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

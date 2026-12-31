@@ -780,3 +780,161 @@ test("withPromptGuard rolls back trailing user message or orphaned tool_call on 
   );
   assert.deepEqual(await session.messages(), seed);
 });
+
+// ── Issue #393: loopWith({ checkpoint: "tool" }) ─────────────────────────────
+
+test("issue #393: loopWith({ checkpoint: 'tool' }) WAL-flushes reply pre-tool_1, commits each result before yielding, and never double-commits", async () => {
+  const ops: string[] = [];
+  let history: AnyMessage[] = [];
+  const spySession: Session = {
+    messages: () => history,
+    set: (next) => {
+      ops.push(`set:${next.map((m) => m.from).join(",")}`);
+      history = [...next];
+    },
+    commitTurn: (reply, results) => {
+      ops.push(
+        `commit:reply=${reply.length}:ids=${results.map((r) => r.id).join(",")}`,
+      );
+      history = attachTurn(history, reply, results);
+    },
+  };
+
+  let seenPendingInTool1 = -1;
+  let seenTool1CommittedInTool2 = false;
+  const t1 = tool(
+    { name: "x", description: "x", schema: none },
+    async () => {
+      seenPendingInTool1 = pendingToolCalls(history).length;
+      return [textPart("r1")];
+    },
+  );
+  const t2 = tool(
+    { name: "y", description: "y", schema: none },
+    async () => {
+      const last = history.at(-1);
+      seenTool1CommittedInTool2 =
+        last?.from === "tool" &&
+        last.content.length === 1 &&
+        last.content[0]!.id === x.id;
+      return [textPart("r2")];
+    },
+  );
+
+  const looped = loopWith(
+    calling([x, y]),
+    sequential(answerWith([t1, t2])),
+    spySession,
+    { checkpoint: "tool" },
+  );
+
+  const seenInSessionOnYield: number[] = [];
+  for await (const chunk of looped({ messages: question })) {
+    if (isToolResult(chunk)) {
+      const last = history.at(-1);
+      seenInSessionOnYield.push(
+        last?.from === "tool" ? last.content.length : 0,
+      );
+    }
+  }
+
+  // 1. WAL pre-tool_1 flush persisted model([x, y]) before t1 ran
+  assert.equal(seenPendingInTool1, 2);
+  // 2. t1 result was flushed strictly before t2 began
+  assert.equal(seenTool1CommittedInTool2, true);
+  // 3. Commit happened BEFORE yield result for both tools
+  assert.deepEqual(seenInSessionOnYield, [1, 2]);
+  // 4. Each tool committed once with reply=[], no double commit in finally
+  assert.deepEqual(ops, [
+    "set:user",
+    "set:user,model",
+    `commit:reply=0:ids=${x.id}`,
+    `commit:reply=0:ids=${y.id}`,
+    "set:user,model,tool,model",
+  ]);
+  assert.deepEqual(
+    history.map((m) => m.from),
+    ["user", "model", "tool", "model"],
+  );
+});
+
+test("issue #393: loopWith({ checkpoint: 'tool' }) handles mid-batch abort, approval pauses, and resumed partial batches cleanly", async () => {
+  // 1. Mid-batch throw after tool_1 preserves tool_1 without double-committing
+  let commitCalls = 0;
+  let history: AnyMessage[] = [];
+  const abortSession: Session = {
+    messages: () => history,
+    set: (next) => {
+      history = [...next];
+    },
+    commitTurn: (reply, results) => {
+      commitCalls++;
+      history = attachTurn(history, reply, results);
+    },
+  };
+  const abortAfterFirst: Execute = async function* (calls) {
+    yield toolResult(calls[0]!, [textPart("first-ok")]);
+    throw new Error("mid-batch-crash");
+  };
+  const abortLooped = loopWith(
+    calling([x, y]),
+    abortAfterFirst,
+    abortSession,
+    { checkpoint: "tool" },
+  );
+  await assert.rejects(
+    async () => {
+      for await (const _ of abortLooped({ messages: question })) {
+        // drain
+      }
+    },
+    /mid-batch-crash/,
+  );
+  assert.equal(commitCalls, 1, "tool_1 must be committed once, not re-committed in finally");
+  assert.deepEqual(
+    pendingToolCalls(history).map((c) => c.id),
+    [y.id],
+  );
+
+  // 2. Resuming from the persisted partial batch executes only y and does not duplicate model reply
+  const resumeLooped = loopWith(
+    calling([x, y]),
+    sequential(answerWith([named("x", "should-not-run"), named("y", "second-ok")])),
+    abortSession,
+    { checkpoint: "tool" },
+  );
+  const finalAnswer = await text(resumeLooped({ messages: history }));
+  assert.equal(finalAnswer, "first-ok and second-ok");
+  assert.deepEqual(
+    history.map((m) => m.from),
+    ["user", "model", "tool", "model"],
+  );
+
+  // 3. Approval pause on tool_1 (0 results) persists model reply once and returns cleanly
+  let setCalls = 0;
+  let pauseHist: AnyMessage[] = [];
+  const pauseSession: Session = {
+    messages: () => pauseHist,
+    set: (next) => {
+      setCalls++;
+      pauseHist = [...next];
+    },
+    commitTurn: (reply, results) => {
+      pauseHist = attachTurn(pauseHist, reply, results);
+    },
+  };
+  const deferAll: Execute = async function* () {
+    // Pause before running any tool
+  };
+  const pauseLooped = loopWith(calling([x, y]), deferAll, pauseSession, {
+    checkpoint: "tool",
+  });
+  for await (const _ of pauseLooped({ messages: question })) {
+    // drain
+  }
+  assert.equal(setCalls, 2, "entry user set + single pre-tool_1 WAL set");
+  assert.deepEqual(
+    pendingToolCalls(pauseHist).map((c) => c.id),
+    [x.id, y.id],
+  );
+});

@@ -32,6 +32,7 @@ import {
   loopWith,
   memorySession,
   withPromptGuard,
+  type LoopWithOptions,
   type Session,
 } from "./session.ts";
 import {
@@ -54,6 +55,7 @@ export {
   type Answer,
   type Execute,
   type LoopRequest,
+  type LoopWithOptions,
   type Session,
   type Thread,
   type ThreadInput,

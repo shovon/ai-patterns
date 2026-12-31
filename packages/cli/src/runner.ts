@@ -700,6 +700,7 @@ export function createRunner(options: RunnerOptions): Runner {
     dynamicModel,
     execute(combinedAnswer),
     boundSession,
+    { checkpoint: "tool" },
   );
   const thread = createThread(agent, boundSession);
 
