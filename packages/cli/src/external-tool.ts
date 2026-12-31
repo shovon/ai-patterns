@@ -10,7 +10,7 @@
 //   `stdout` on exit 0: `"text"` streams live and clips at 250k chars; `"parts"` buffers up to 16 MiB,
 //   parses/validates `(TextPart | FilePart)[]`, and clips only `TextPart`s while leaving `FilePart`s intact.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import {
   textPart,
@@ -162,33 +162,35 @@ export function parseToolCommand(
   return tokens;
 }
 
-const terminateProcessTree = (
+/**
+ * Terminates a spawned subprocess and its descendants.
+ * - On POSIX: sends `sig` to the detached process group (`-pid`), falling back to `pid`.
+ * - On Windows: invokes `taskkill /pid <pid> /t /f` directly (with async `error` listener
+ *   falling back to `process.kill(pid)`) so descendant trees are never orphaned.
+ */
+export const terminateProcessTree = (
   pid: number | undefined,
   sig: NodeJS.Signals,
   platform: NodeJS.Platform = process.platform,
 ): void => {
   if (!pid) return;
   if (platform === "win32") {
-    if (sig === "SIGKILL") {
+    const fallbackKill = () => {
       try {
-        const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.unref();
-      } catch {
-        try {
-          process.kill(pid);
-        } catch {
-          // Process already exited.
-        }
-      }
-    } else {
-      try {
-        process.kill(pid, sig);
+        process.kill(pid);
       } catch {
         // Process already exited.
       }
+    };
+    try {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", fallbackKill);
+      killer.unref();
+    } catch {
+      fallbackKill();
     }
     return;
   }
@@ -333,13 +335,13 @@ export function parseToolAssessmentResponse(raw: unknown): ToolAssessment {
   let scope: ToolScope | undefined;
   if (isPlainObject(raw.scope)) {
     const s = raw.scope;
+    const trimmedKey = typeof s.key === "string" ? s.key.trim() : "";
     if (
-      typeof s.key === "string" &&
-      s.key.trim().length > 0 &&
+      trimmedKey.length > 0 &&
       (s.label === undefined || typeof s.label === "string")
     ) {
       scope = {
-        key: s.key,
+        key: trimmedKey,
         ...(s.label !== undefined && { label: s.label }),
       };
     }
@@ -378,10 +380,11 @@ export function clipTextParts(
     if (part.text.length <= remaining) {
       result.push(part);
       remaining -= part.text.length;
-    } else if (remaining > 0) {
+    } else if (remaining >= 2) {
       result.push({ ...part, text: clipOutput(part.text, remaining) });
       remaining = 0;
     } else {
+      remaining = 0;
       droppedChars += part.text.length;
     }
   }
@@ -433,7 +436,234 @@ export function parseToolPartsStdout(
   return { ok: true, content: clipTextParts(parsed, maxTextChars) };
 }
 
-const runSpecCommand = (
+type SubprocessOptions = {
+  readonly bin: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly stdinText?: string;
+  readonly captureStderr: "none" | "snippet" | "full";
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly escalationMs: number;
+  readonly signal?: AbortSignal;
+  readonly streamStdout?: boolean;
+  readonly onOutput?: (chunk: ToolOutputChunk) => void;
+  readonly platform: NodeJS.Platform;
+};
+
+type SubprocessResult =
+  | { readonly kind: "aborted"; readonly reason: unknown }
+  | { readonly kind: "spawn_error"; readonly error: Error }
+  | {
+      readonly kind: "closed";
+      readonly code: number | null;
+      readonly signal: NodeJS.Signals | null;
+      readonly timedOut: boolean;
+      readonly overflowed: boolean;
+      readonly stdout: Buffer;
+      readonly stderr: Buffer;
+      readonly combined: Buffer;
+    };
+
+/**
+ * Shared bounded subprocess runner for `--spec`, `--assess`, and execution:
+ * - Catches synchronous and asynchronous `spawn()` errors uniformly.
+ * - Enforces a single shared byte cap (clearing the timeout timer on overflow so
+ *   `timedOut` and `overflowed` never race).
+ * - Cleans up process trees on POSIX (PGID SIGTERM -> SIGKILL) and Windows (`taskkill /t /f`).
+ */
+const runSubprocess = (opts: SubprocessOptions): Promise<SubprocessResult> => {
+  const {
+    bin,
+    args,
+    cwd,
+    env,
+    stdinText,
+    captureStderr,
+    maxBytes,
+    timeoutMs,
+    escalationMs,
+    signal,
+    streamStdout = false,
+    onOutput,
+    platform,
+  } = opts;
+
+  if (signal?.aborted) {
+    return Promise.resolve({
+      kind: "aborted",
+      reason: signal.reason ?? new DOMException("Aborted", "AbortError"),
+    });
+  }
+
+  return new Promise((resolveProc) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(bin, [...args], {
+        cwd,
+        env,
+        detached: platform !== "win32",
+        windowsHide: true,
+        stdio: [
+          stdinText !== undefined ? "pipe" : "ignore",
+          "pipe",
+          captureStderr === "none" ? "ignore" : "pipe",
+        ],
+      });
+    } catch (err) {
+      resolveProc({
+        kind: "spawn_error",
+        error: err instanceof Error ? err : new Error(String(err)),
+      });
+      return;
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const combinedChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let snippetStderrBytes = 0;
+    let timedOut = false;
+    let overflowed = false;
+    let settled = false;
+    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+    const outDec = streamStdout ? new StringDecoder("utf8") : undefined;
+    const errDec =
+      captureStderr === "full" && onOutput
+        ? new StringDecoder("utf8")
+        : undefined;
+
+    const terminate = () => {
+      if (platform === "win32") {
+        terminateProcessTree(child.pid, "SIGKILL", platform);
+        return;
+      }
+      terminateProcessTree(child.pid, "SIGTERM", platform);
+      killEscalation ??= setTimeout(
+        () => terminateProcessTree(child.pid, "SIGKILL", platform),
+        escalationMs,
+      );
+      killEscalation.unref();
+    };
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      terminate();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killEscalation) clearTimeout(killEscalation);
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const finish = (res: SubprocessResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveProc(res);
+    };
+
+    const timer = setTimeout(() => {
+      if (overflowed || signal?.aborted) return;
+      timedOut = true;
+      terminate();
+    }, timeoutMs);
+    timer.unref();
+
+    child.stdout?.on("data", (buf: Buffer) => {
+      if (overflowed) return;
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        overflowed = true;
+        clearTimeout(timer);
+        terminate();
+        return;
+      }
+      stdoutChunks.push(buf);
+      if (captureStderr === "full") combinedChunks.push(buf);
+      if (outDec) {
+        const decoded = outDec.write(buf);
+        if (decoded) onOutput?.({ stream: "stdout", text: decoded });
+      }
+    });
+
+    child.stderr?.on("data", (buf: Buffer) => {
+      if (captureStderr === "snippet") {
+        if (snippetStderrBytes >= 8 * 1024) return;
+        const remaining = 8 * 1024 - snippetStderrBytes;
+        const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+        snippetStderrBytes += slice.length;
+        stderrChunks.push(slice);
+        return;
+      }
+      if (overflowed) return;
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        overflowed = true;
+        clearTimeout(timer);
+        terminate();
+        return;
+      }
+      stderrChunks.push(buf);
+      combinedChunks.push(buf);
+      if (errDec) {
+        const decoded = errDec.write(buf);
+        if (decoded) onOutput?.({ stream: "stderr", text: decoded });
+      }
+    });
+
+    if (stdinText !== undefined && child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE when the child exits before reading stdin.
+      });
+      child.stdin.end(stdinText);
+    }
+
+    child.on("error", (err) => {
+      if (signal?.aborted) {
+        finish({
+          kind: "aborted",
+          reason: signal.reason ?? new DOMException("Aborted", "AbortError"),
+        });
+        return;
+      }
+      finish({ kind: "spawn_error", error: err });
+    });
+
+    child.on("close", (code, sig) => {
+      if (outDec) {
+        const tailOut = outDec.end();
+        if (tailOut) onOutput?.({ stream: "stdout", text: tailOut });
+      }
+      if (errDec) {
+        const tailErr = errDec.end();
+        if (tailErr) onOutput?.({ stream: "stderr", text: tailErr });
+      }
+      if (signal?.aborted) {
+        finish({
+          kind: "aborted",
+          reason: signal.reason ?? new DOMException("Aborted", "AbortError"),
+        });
+        return;
+      }
+      finish({
+        kind: "closed",
+        code,
+        signal: sig,
+        timedOut,
+        overflowed,
+        stdout: Buffer.concat(stdoutChunks),
+        stderr: Buffer.concat(stderrChunks),
+        combined: Buffer.concat(combinedChunks),
+      });
+    });
+  });
+};
+
+const runSpecCommand = async (
   argv: readonly string[],
   rawCmd: string,
   options: {
@@ -446,157 +676,66 @@ const runSpecCommand = (
 ): Promise<ExternalToolEnvelope> => {
   const { cwd, baseEnv, timeoutMs, signal, platform } = options;
   const label = `--tool "${rawCmd}"`;
-  if (signal?.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException("Aborted", "AbortError"),
+  const res = await runSubprocess({
+    bin: argv[0]!,
+    args: [...argv.slice(1), "--spec"],
+    cwd,
+    env: stripAipEnv(baseEnv),
+    captureStderr: "snippet",
+    maxBytes: MAX_SPEC_STDOUT_BYTES,
+    timeoutMs,
+    escalationMs: 250,
+    ...(signal !== undefined && { signal }),
+    platform,
+  });
+
+  if (res.kind === "aborted") throw res.reason;
+  if (res.kind === "spawn_error") {
+    throw new Error(`${label}: failed to run --spec: ${res.error.message}`);
+  }
+
+  const stderrText = res.stderr.toString("utf8").trim();
+  const stderrClip =
+    stderrText.length > MAX_STDERR_ERROR_CHARS
+      ? `${stderrText.slice(0, MAX_STDERR_ERROR_CHARS)}…`
+      : stderrText;
+
+  if (res.overflowed) {
+    throw new Error(`${label}: --spec stdout exceeded 2 MiB.`);
+  }
+  if (res.timedOut) {
+    throw new Error(
+      `${label}: --spec timed out after ${timeoutMs}ms${stderrClip ? `: ${stderrClip}` : ""}`,
+    );
+  }
+  if (res.code !== 0) {
+    const status =
+      res.code !== null
+        ? `exit ${res.code}`
+        : `signal ${res.signal ?? "unknown"}`;
+    throw new Error(
+      `${label}: --spec failed (${status})${stderrClip ? `: ${stderrClip}` : ""}`,
     );
   }
 
-  return new Promise((resolveSpec, rejectSpec) => {
-    const child = spawn(argv[0]!, [...argv.slice(1), "--spec"], {
-      cwd,
-      env: stripAipEnv(baseEnv),
-      detached: platform !== "win32",
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  const rawStdout = res.stdout.toString("utf8").trim();
+  if (!rawStdout) {
+    throw new Error(`${label}: --spec produced empty stdout.`);
+  }
 
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let timedOut = false;
-    let overflowed = false;
-    let settled = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawStdout);
+  } catch (err) {
+    throw new Error(
+      `${label}: --spec returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 
-    const terminate = () => {
-      terminateProcessTree(child.pid, "SIGTERM", platform);
-      killEscalation ??= setTimeout(
-        () => terminateProcessTree(child.pid, "SIGKILL", platform),
-        250,
-      );
-      killEscalation.unref();
-    };
-
-    const onAbort = () => terminate();
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
-      signal?.removeEventListener("abort", onAbort);
-    };
-
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      rejectSpec(err);
-    };
-
-    const succeed = (envlp: ExternalToolEnvelope) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveSpec(envlp);
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, timeoutMs);
-    timer.unref();
-
-    child.stdout.on("data", (buf: Buffer) => {
-      if (overflowed) return;
-      stdoutBytes += buf.length;
-      if (stdoutBytes > MAX_SPEC_STDOUT_BYTES) {
-        overflowed = true;
-        terminate();
-        return;
-      }
-      stdoutChunks.push(buf);
-    });
-
-    child.stderr.on("data", (buf: Buffer) => {
-      if (stderrBytes >= 8 * 1024) return;
-      const remaining = 8 * 1024 - stderrBytes;
-      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
-      stderrBytes += slice.length;
-      stderrChunks.push(slice);
-    });
-
-    child.on("error", (err) => {
-      if (signal?.aborted) {
-        fail(signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      fail(new Error(`${label}: failed to run --spec: ${err.message}`));
-    });
-
-    child.on("close", (code, sig) => {
-      if (signal?.aborted) {
-        fail(signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
-      const stderrClip =
-        stderrText.length > MAX_STDERR_ERROR_CHARS
-          ? `${stderrText.slice(0, MAX_STDERR_ERROR_CHARS)}…`
-          : stderrText;
-
-      if (timedOut) {
-        fail(
-          new Error(
-            `${label}: --spec timed out after ${timeoutMs}ms${stderrClip ? `: ${stderrClip}` : ""}`,
-          ),
-        );
-        return;
-      }
-      if (overflowed) {
-        fail(new Error(`${label}: --spec stdout exceeded 2 MiB.`));
-        return;
-      }
-      if (code !== 0) {
-        const status =
-          code !== null ? `exit ${code}` : `signal ${sig ?? "unknown"}`;
-        fail(
-          new Error(
-            `${label}: --spec failed (${status})${stderrClip ? `: ${stderrClip}` : ""}`,
-          ),
-        );
-        return;
-      }
-
-      const rawStdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
-      if (!rawStdout) {
-        fail(new Error(`${label}: --spec produced empty stdout.`));
-        return;
-      }
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawStdout);
-      } catch (err) {
-        fail(
-          new Error(
-            `${label}: --spec returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-        return;
-      }
-
-      try {
-        succeed(parseToolSpecResponse(parsed, label));
-      } catch (err) {
-        fail(err);
-      }
-    });
-  });
+  return parseToolSpecResponse(parsed, label);
 };
 
-const runAssessCommand = (
+const runAssessCommand = async (
   argv: readonly string[],
   call: ToolCall,
   options: {
@@ -609,124 +748,43 @@ const runAssessCommand = (
   },
 ): Promise<ToolAssessment> => {
   const { cwd, baseEnv, sessionFile, timeoutMs, signal, platform } = options;
-  if (signal?.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException("Aborted", "AbortError"),
-    );
+  const res = await runSubprocess({
+    bin: argv[0]!,
+    args: [...argv.slice(1), "--assess"],
+    cwd,
+    env: {
+      ...stripAipEnv(baseEnv),
+      ...(sessionFile !== undefined && { AIP_SESSION_FILE: sessionFile }),
+    },
+    stdinText: `${JSON.stringify({ id: call.id, name: call.name, input: call.input })}\n`,
+    captureStderr: "none",
+    maxBytes: MAX_ASSESS_STDOUT_BYTES,
+    timeoutMs,
+    escalationMs: 250,
+    ...(signal !== undefined && { signal }),
+    platform,
+  });
+
+  if (res.kind === "aborted") throw res.reason;
+  if (res.kind === "spawn_error") {
+    return { concern: { level: "confirm" } };
+  }
+  if (res.code !== 0 || res.timedOut || res.overflowed) {
+    return { concern: { level: "confirm" } };
   }
 
-  return new Promise((resolveAssess, rejectAssess) => {
-    const child = spawn(argv[0]!, [...argv.slice(1), "--assess"], {
-      cwd,
-      env: {
-        ...stripAipEnv(baseEnv),
-        ...(sessionFile !== undefined && { AIP_SESSION_FILE: sessionFile }),
-      },
-      detached: platform !== "win32",
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-
-    const stdoutChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let timedOut = false;
-    let overflowed = false;
-    let settled = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
-
-    const terminate = () => {
-      terminateProcessTree(child.pid, "SIGTERM", platform);
-      killEscalation ??= setTimeout(
-        () => terminateProcessTree(child.pid, "SIGKILL", platform),
-        250,
-      );
-      killEscalation.unref();
-    };
-
-    const onAbort = () => terminate();
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
-      signal?.removeEventListener("abort", onAbort);
-    };
-
-    const failSafe = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveAssess({ concern: { level: "confirm" } });
-    };
-
-    const abortReject = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      rejectAssess(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, timeoutMs);
-    timer.unref();
-
-    child.stdout.on("data", (buf: Buffer) => {
-      if (overflowed) return;
-      stdoutBytes += buf.length;
-      if (stdoutBytes > MAX_ASSESS_STDOUT_BYTES) {
-        overflowed = true;
-        terminate();
-        return;
-      }
-      stdoutChunks.push(buf);
-    });
-
-    child.stdin.on("error", () => {
-      // Ignore EPIPE when --assess exits before reading stdin.
-    });
-    child.stdin.end(
-      `${JSON.stringify({ id: call.id, name: call.name, input: call.input })}\n`,
-    );
-
-    child.on("error", () => {
-      if (signal?.aborted) {
-        abortReject();
-        return;
-      }
-      failSafe();
-    });
-
-    child.on("close", (code) => {
-      if (signal?.aborted) {
-        abortReject();
-        return;
-      }
-      if (code !== 0 || timedOut || overflowed) {
-        failSafe();
-        return;
-      }
-      const rawStdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
-      if (!rawStdout) {
-        failSafe();
-        return;
-      }
-      try {
-        const parsed = JSON.parse(rawStdout);
-        const assessment = parseToolAssessmentResponse(parsed);
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolveAssess(assessment);
-      } catch {
-        failSafe();
-      }
-    });
-  });
+  const rawStdout = res.stdout.toString("utf8").trim();
+  if (!rawStdout) {
+    return { concern: { level: "confirm" } };
+  }
+  try {
+    return parseToolAssessmentResponse(JSON.parse(rawStdout));
+  } catch {
+    return { concern: { level: "confirm" } };
+  }
 };
 
-const runExternalCall = (
+const runExternalCall = async (
   argv: readonly string[],
   call: ToolCall,
   options: {
@@ -742,166 +800,53 @@ const runExternalCall = (
   const { cwd, env, outputMode, timeoutSec, signal, onOutput, platform } =
     options;
 
-  if (signal?.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException("Aborted", "AbortError"),
-    );
+  const res = await runSubprocess({
+    bin: argv[0]!,
+    args: argv.slice(1),
+    cwd,
+    env,
+    stdinText: `${JSON.stringify({ id: call.id, name: call.name, input: call.input })}\n`,
+    captureStderr: "full",
+    maxBytes: MAX_EXTERNAL_BUFFER_BYTES,
+    timeoutMs: timeoutSec * 1000,
+    escalationMs: 1000,
+    ...(signal !== undefined && { signal }),
+    streamStdout: outputMode === "text",
+    ...(onOutput !== undefined && { onOutput }),
+    platform,
+  });
+
+  if (res.kind === "aborted") throw res.reason;
+  if (res.kind === "spawn_error") {
+    return toolResult(call, [textPart(res.error.message)], { error: true });
   }
 
-  return new Promise((resolveCall, rejectCall) => {
-    const child = spawn(argv[0]!, argv.slice(1), {
-      cwd,
-      env,
-      detached: platform !== "win32",
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
+  if (res.overflowed || res.timedOut || res.code !== 0) {
+    const errorBuf =
+      outputMode === "parts" && res.overflowed ? res.stderr : res.combined;
+    const combined = clipOutput(errorBuf.toString("utf8"));
+    const status = res.overflowed
+      ? "output exceeded 16 MiB"
+      : res.timedOut
+        ? `stopped after ${timeoutSec}s`
+        : res.code !== null
+          ? `exit ${res.code}`
+          : `signal ${res.signal ?? "unknown"}`;
+    return toolResult(call, [textPart(`${combined}\n(${status})`.trim())], {
+      error: true,
     });
+  }
 
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    const combinedChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let timedOut = false;
-    let stdoutOverflowed = false;
-    let stderrOverflowed = false;
-    let settled = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
-    const outDec = new StringDecoder("utf8");
-    const errDec = new StringDecoder("utf8");
+  if (outputMode === "parts") {
+    const parsed = parseToolPartsStdout(res.stdout.toString("utf8"));
+    if (!parsed.ok) {
+      return toolResult(call, [textPart(parsed.error)], { error: true });
+    }
+    return toolResult(call, parsed.content);
+  }
 
-    const terminate = () => {
-      terminateProcessTree(child.pid, "SIGTERM", platform);
-      killEscalation ??= setTimeout(
-        () => terminateProcessTree(child.pid, "SIGKILL", platform),
-        1000,
-      );
-      killEscalation.unref();
-    };
-
-    const onAbort = () => terminate();
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
-      signal?.removeEventListener("abort", onAbort);
-    };
-
-    const done = (res: ToolResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveCall(res);
-    };
-
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      rejectCall(err);
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, timeoutSec * 1000);
-    timer.unref();
-
-    child.stdout.on("data", (buf: Buffer) => {
-      if (stdoutOverflowed || stderrOverflowed) return;
-      stdoutBytes += buf.length;
-      if (stdoutBytes > MAX_EXTERNAL_BUFFER_BYTES) {
-        stdoutOverflowed = true;
-        terminate();
-        return;
-      }
-      stdoutChunks.push(buf);
-      combinedChunks.push(buf);
-      if (outputMode === "text") {
-        const decoded = outDec.write(buf);
-        if (decoded) onOutput?.({ stream: "stdout", text: decoded });
-      }
-    });
-
-    child.stderr.on("data", (buf: Buffer) => {
-      if (stdoutOverflowed || stderrOverflowed) return;
-      stderrBytes += buf.length;
-      if (stderrBytes > MAX_EXTERNAL_BUFFER_BYTES) {
-        stderrOverflowed = true;
-        terminate();
-        return;
-      }
-      stderrChunks.push(buf);
-      combinedChunks.push(buf);
-      const decoded = errDec.write(buf);
-      if (decoded) onOutput?.({ stream: "stderr", text: decoded });
-    });
-
-    child.stdin.on("error", () => {
-      // Ignore EPIPE when the tool exits before reading stdin.
-    });
-    child.stdin.end(
-      `${JSON.stringify({ id: call.id, name: call.name, input: call.input })}\n`,
-    );
-
-    child.on("error", (err) => {
-      if (signal?.aborted) {
-        fail(signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      done(toolResult(call, [textPart(err.message)], { error: true }));
-    });
-
-    child.on("close", (code, sig) => {
-      if (outputMode === "text") {
-        const tailOut = outDec.end();
-        if (tailOut) onOutput?.({ stream: "stdout", text: tailOut });
-      }
-      const tailErr = errDec.end();
-      if (tailErr) onOutput?.({ stream: "stderr", text: tailErr });
-
-      if (signal?.aborted) {
-        fail(signal.reason ?? new DOMException("Aborted", "AbortError"));
-        return;
-      }
-
-      if (timedOut || stdoutOverflowed || stderrOverflowed || code !== 0) {
-        const errorBuf =
-          outputMode === "parts" && stdoutOverflowed
-            ? Buffer.concat(stderrChunks)
-            : Buffer.concat(combinedChunks);
-        const combined = clipOutput(errorBuf.toString("utf8"));
-        const status = timedOut
-          ? `stopped after ${timeoutSec}s`
-          : stdoutOverflowed || stderrOverflowed
-            ? "output exceeded 16 MiB"
-            : code !== null
-              ? `exit ${code}`
-              : `signal ${sig ?? "unknown"}`;
-        done(
-          toolResult(call, [textPart(`${combined}\n(${status})`.trim())], {
-            error: true,
-          }),
-        );
-        return;
-      }
-
-      if (outputMode === "parts") {
-        const rawStdout = Buffer.concat(stdoutChunks).toString("utf8");
-        const parsed = parseToolPartsStdout(rawStdout);
-        if (!parsed.ok) {
-          done(toolResult(call, [textPart(parsed.error)], { error: true }));
-          return;
-        }
-        done(toolResult(call, parsed.content));
-        return;
-      }
-
-      const out = clipOutput(Buffer.concat(stdoutChunks).toString("utf8"));
-      done(toolResult(call, [textPart(out.trim() || "(no output)")]));
-    });
-  });
+  const out = clipOutput(res.stdout.toString("utf8"));
+  return toolResult(call, [textPart(out.trim() || "(no output)")]);
 };
 
 /**

@@ -597,6 +597,9 @@ const rpc = async (method, params = {}) => {
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} ${res.statusText}: ${await res.text()}`);
+  }
   const body = await res.json();
   if (body.error) throw new Error(body.error.message ?? JSON.stringify(body.error));
   return body.result;

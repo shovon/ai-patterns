@@ -686,13 +686,13 @@ export function createRunner(options: RunnerOptions): Runner {
   return {
     run(input, signal) {
       return drive(async (combinedSignal) => {
-        callAssessments.clear();
         const existing = await thread.messages();
         if (pendingToolCalls(existing).length > 0) {
           throw new Error(
             "Cannot start a new prompt while a tool call is awaiting approval. Call resume() or cancelPending() first.",
           );
         }
+        callAssessments.clear();
         return {
           stream: thread.send(input, { system, signal: combinedSignal }),
           initialTurns: 0,

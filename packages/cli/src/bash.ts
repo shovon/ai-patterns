@@ -17,8 +17,14 @@ export const clipOutput = (
   maxChars = MAX_OUTPUT_CHARS,
 ): string => {
   if (out.length <= maxChars) return out;
+  if (maxChars <= 0) return `... [truncated ${out.length} chars] ...`;
   const half = Math.floor(maxChars / 2);
-  return `${out.slice(0, half)}\n... [truncated ${out.length - half * 2} chars] ...\n${out.slice(-half)}`;
+  const head = half > 0 ? out.slice(0, half) : out.slice(0, maxChars);
+  const tail = half > 0 ? out.slice(-half) : "";
+  const dropped = out.length - head.length - tail.length;
+  return tail
+    ? `${head}\n... [truncated ${dropped} chars] ...\n${tail}`
+    : `${head}\n... [truncated ${dropped} chars] ...`;
 };
 
 export const killProcessGroup = (

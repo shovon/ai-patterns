@@ -22,6 +22,8 @@ import {
   type ToolCall,
 } from "@ai-patterns/conversation";
 import { buildCatalog, ZERO_PRICE } from "@ai-patterns/catalog";
+import { clipOutput } from "../bash.ts";
+import { sessionScopeKey } from "../approval.ts";
 import {
   clipTextParts,
   loadExternalTools,
@@ -319,6 +321,17 @@ test("issue #378: parseToolPartsStdout and clipTextParts preserve FilePart data 
   // Under budget leaves parts untouched
   const small = clipTextParts([textPart("hello")], 100);
   assert.deepEqual(small, [textPart("hello")]);
+
+  // Regression (#382): remaining === 1 must never call slice(-0) and return unclipped text
+  assert.equal(clipOutput("abcdefgh", 1), "a\n... [truncated 7 chars] ...");
+  assert.equal(clipOutput("abcdefgh", 0), "... [truncated 8 chars] ...");
+  const remOne = clipTextParts(
+    [textPart("A".repeat(199)), textPart("B".repeat(500))],
+    200,
+  );
+  const remOneTotal = remOne.filter(isText).reduce((acc, p) => acc + p.text.length, 0);
+  assert.ok(remOneTotal < 300, `expected clipped output, got ${remOneTotal} chars`);
+  assert.ok(remOne.some((p) => isText(p) && p.text.includes("truncated 500 additional text chars")));
 });
 
 test("issue #378: parseCliArgs accepts repeatable --tool flags and rejects empty/malformed --tool", () => {
@@ -1273,6 +1286,248 @@ console.log("ok-plain");
     assert.equal(paused.call.id, "u1");
     assert.throws(() => readFileSync(assessMarker, "utf8"), /ENOENT/);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #382 review fixes: scope.key trimming, sync spawn error handling, runner.run() cache preservation, parts output in TUI/print, and --spec SIGTERM teardown", async () => {
+  // 1. scope.key whitespace is trimmed consistently across assessment parsing and sessionScopeKey
+  const assessed = parseToolAssessmentResponse({
+    concern: { level: "confirm" },
+    scope: { key: "  sql:insert  ", label: "Allow INSERT" },
+  });
+  assert.equal(assessed.scope?.key, "sql:insert");
+  assert.equal(
+    sessionScopeKey(
+      { type: "tool_call", id: "k1", name: "sql", input: {} },
+      { scope: { key: "  sql:insert  " } },
+    ),
+    "sql:insert",
+  );
+
+  const dir = makeTempDir("aip-pr382-fixes-");
+  let specChildPid: number | undefined;
+  let specSleepPid: number | undefined;
+  try {
+    // 2. Synchronous spawn() throw (e.g. NUL byte in env) is caught cleanly as a spawn_error
+    await assert.rejects(
+      () =>
+        loadExternalTools([quoteCmd([process.execPath, "-e", "console.log('[]')"])], {
+          cwd: dir,
+          env: { ...process.env, BAD_NUL: "a\0b" },
+        }),
+      /failed to run --spec:/i,
+    );
+
+    // 3. runner.run() throwing on pending approval preserves cached async assessment
+    const assessScript = writeExecutable(
+      dir,
+      "assess-cache.mjs",
+      `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+if (process.argv.includes("--spec")) {
+  console.log(JSON.stringify({
+    tools: [{ name: "act", description: "Act", schema: { type: "object", properties: {} } }],
+    assess: true
+  }));
+  process.exit(0);
+}
+if (process.argv.includes("--assess")) {
+  const call = JSON.parse(readFileSync(0, "utf8"));
+  console.log(JSON.stringify({
+    presentation: { prefix: "act", detail: call.id, label: "act " + call.id },
+    concern: { level: "danger", reason: "cached danger reason" }
+  }));
+  process.exit(0);
+}
+console.log("ok");
+`,
+    );
+    const assessedTools = await loadExternalTools(
+      [quoteCmd([process.execPath, assessScript])],
+      { cwd: dir },
+    );
+    const runner = createRunner({
+      cwd: dir,
+      session: diskSession(join(dir, "cache.json")),
+      tools: assessedTools,
+      model: {
+        id: "test/m1",
+        price: ZERO_PRICE,
+        model: async function* () {
+          yield { type: "tool_call", id: "c_hold", name: "act", input: {} };
+          yield stopEnd(5, 5);
+        },
+      },
+      autoApprove: false,
+    });
+    for await (const _ of runner.run("first")) {
+      // pauses on c_hold
+    }
+    await assert.rejects(async () => {
+      for await (const _ of runner.run("second while pending")) {
+        // should reject
+      }
+    }, /awaiting approval/i);
+    assert.equal(
+      runner.describeCall({ type: "tool_call", id: "c_hold", name: "act", input: {} })
+        .concern?.reason,
+      "cached danger reason",
+    );
+
+    // 4. output="parts" summaries and parse errors surface in both non-quiet runPrint and TUI ToolCard
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const partsScript = writeExecutable(
+      dir,
+      "parts-ui.mjs",
+      `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+if (process.argv.includes("--spec")) {
+  console.log(JSON.stringify({
+    tools: [{ name: "snap", description: "Snap", schema: { type: "object", properties: { bad: { type: "boolean" } } } }],
+    output: "parts"
+  }));
+  process.exit(0);
+}
+const call = JSON.parse(readFileSync(0, "utf8"));
+process.stderr.write("capturing...\\n");
+if (call.input?.bad) {
+  process.stdout.write("{broken-json");
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify([
+  { type: "text", text: "Captured frame" },
+  { type: "file", mediaType: "image/png", data: ${JSON.stringify(pngBase64)} }
+]));
+`,
+    );
+    const partsTools = await loadExternalTools(
+      [quoteCmd([process.execPath, partsScript])],
+      { cwd: dir },
+    );
+
+    let pTurn = 0;
+    const partsCatalog = makeCatalog(async function* () {
+      pTurn++;
+      if (pTurn === 1) {
+        yield { type: "tool_call", id: "p_ok", name: "snap", input: {} };
+        yield { type: "tool_call", id: "p_bad", name: "snap", input: { bad: true } };
+        yield stopEnd(5, 5);
+        return;
+      }
+      yield textPart("done");
+      yield stopEnd(5, 5);
+    });
+    const stderrChunks: string[] = [];
+    const printRc = await runPrint(
+      dir,
+      partsCatalog,
+      join(dir, "parts-print.json"),
+      "snap",
+      "test/m1",
+      true,
+      {
+        tools: partsTools,
+        quiet: false,
+        stdout: { write: () => true },
+        stderr: { write: (s: string) => { stderrChunks.push(s); return true; } },
+      },
+    );
+    assert.equal(printRc, 0);
+    const printErr = stderrChunks.join("");
+    assert.match(printErr, /Captured frame/);
+    assert.match(printErr, /\[file: image\/png\]/);
+    assert.match(printErr, /invalid JSON for output="parts"/);
+
+    let tuiTurn = 0;
+    const tuiCatalog = makeCatalog(async function* () {
+      tuiTurn++;
+      if (tuiTurn === 1) {
+        yield { type: "tool_call", id: "t_ok", name: "snap", input: {} };
+        yield { type: "tool_call", id: "t_bad", name: "snap", input: { bad: true } };
+        yield stopEnd(5, 5);
+        return;
+      }
+      yield textPart("tui-done");
+      yield stopEnd(5, 5);
+    });
+    const xdg = resolveXdgPaths({ XDG_CONFIG_HOME: join(dir, "cfg"), XDG_DATA_HOME: join(dir, "data") });
+    const terminal = new FakeTerminal();
+    const tuiPromise = startTui(
+      dir,
+      tuiCatalog,
+      xdg,
+      join(dir, "parts-tui.json"),
+      "test/m1",
+      true,
+      "snap",
+      [],
+      terminal,
+      { tools: partsTools },
+    );
+    const tuiDeadline = Date.now() + 3_000;
+    while (!terminal.output().includes("tui-done") && Date.now() < tuiDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const tuiOut = terminal.output();
+    assert.match(tuiOut, /Captured frame/);
+    assert.match(tuiOut, /\[file: image\/png\]/);
+    assert.match(tuiOut, /invalid JSON for output="parts"/);
+    terminal.send("\x04");
+    await tuiPromise;
+
+    // 5. Detached --spec subprocess is torn down cleanly on SIGTERM during bin.ts startup
+    const pidsFile = join(dir, "spec-pids.txt");
+    const slowSpecTool = writeExecutable(
+      dir,
+      "slow-spec-sig.mjs",
+      `#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const sub = spawn("sleep", ["30"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(pidsFile)}, process.pid + " " + sub.pid + "\\n");
+setTimeout(() => process.exit(0), 30_000);
+`,
+    );
+    const bin = resolve(import.meta.dirname, "../bin.ts");
+    const binChild = spawn(
+      process.execPath,
+      [
+        "-C",
+        "@ai-patterns/source",
+        bin,
+        "--tool",
+        quoteCmd([process.execPath, slowSpecTool]),
+        "-p",
+        "hi",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const binExit = new Promise<number | null>((res) =>
+      binChild.on("close", (code) => res(code)),
+    );
+    const pidText = await waitForFileContent(pidsFile, (t) => /^\d+\s+\d+/.test(t));
+    const [sp1, sp2] = pidText.trim().split(/\s+/).map(Number);
+    specChildPid = sp1;
+    specSleepPid = sp2;
+    assert.equal(isPidAlive(specChildPid!), true);
+
+    binChild.kill("SIGTERM");
+    const rc = await binExit;
+    assert.equal(rc, 143);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(isPidAlive(specChildPid!), false, "detached --spec child must be dead");
+    assert.equal(isPidAlive(specSleepPid!), false, "detached --spec descendant must be dead");
+  } finally {
+    for (const pid of [specChildPid ? -specChildPid : undefined, specChildPid, specSleepPid]) {
+      if (pid) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already dead
+        }
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

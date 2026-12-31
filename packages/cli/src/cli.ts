@@ -613,6 +613,8 @@ export async function runPrint(
   let currentTurnText = "";
   let finalText = "";
   let continueTextAfterPause = false;
+  let toolStreamed = "";
+  let toolHasStdout = false;
 
   const printDenyReply = {
     kind: "deny" as const,
@@ -689,6 +691,8 @@ export async function runPrint(
             }
             break;
           case "tool_start": {
+            toolStreamed = "";
+            toolHasStdout = false;
             const label = resolvePresentation(
               ev.call,
               ev.assessment ?? runner.describeCall(ev.call),
@@ -697,9 +701,19 @@ export async function runPrint(
             break;
           }
           case "tool_output":
+            toolStreamed += ev.text;
+            if (ev.stream === "stdout") toolHasStdout = true;
             log(ev.text);
             break;
-          case "tool_done":
+          case "tool_done": {
+            const streamedTrimmed = toolStreamed.trim();
+            const hasUnstreamedOutput =
+              ev.output.length > 0 &&
+              ev.output !== "(no output)" &&
+              (streamedTrimmed.length === 0 ||
+                (!toolHasStdout && !ev.output.startsWith(streamedTrimmed)));
+            toolStreamed = "";
+            toolHasStdout = false;
             if (ev.denied) {
               const label = resolvePresentation(
                 ev.call,
@@ -719,15 +733,19 @@ export async function runPrint(
                 );
               } else {
                 stderr.write(
-                  `[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                  `${hasUnstreamedOutput ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
                 );
               }
             } else {
+              if (hasUnstreamedOutput) {
+                log(`${ev.output}\n`);
+              }
               log(
                 `[${ev.call.name} ok · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
             break;
+          }
           case "approval_needed":
             pending = ev.call;
             break;
@@ -1074,16 +1092,37 @@ export async function main(
 
   let defaultTools: readonly HarnessTool[];
   if (args.tools && args.tools.length > 0) {
+    const specAc = new AbortController();
+    let specSignal: NodeJS.Signals | undefined;
+    const onSpecSignal = (sig: NodeJS.Signals) => {
+      if (specSignal) return;
+      specSignal = sig;
+      specAc.abort(new DOMException(`Received ${sig}`, "AbortError"));
+    };
+    const onSigint = () => onSpecSignal("SIGINT");
+    const onSigterm = () => onSpecSignal("SIGTERM");
+    const onSighup = () => onSpecSignal("SIGHUP");
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    process.on("SIGHUP", onSighup);
     try {
       defaultTools = await loadExternalTools(args.tools, {
         cwd,
         env: baseEnv,
+        signal: specAc.signal,
       });
     } catch (err) {
+      if (specSignal) {
+        process.exit(signalExitCode(specSignal));
+      }
       process.stderr.write(
         `Error: ${err instanceof Error ? err.message : String(err)}\n`,
       );
       process.exit(1);
+    } finally {
+      process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGTERM", onSigterm);
+      process.removeListener("SIGHUP", onSighup);
     }
   } else {
     defaultTools = [createBashTool({ cwd, env: baseEnv })];

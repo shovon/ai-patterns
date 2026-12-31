@@ -58,7 +58,7 @@ aip --doctor
 - `--tool <cmd>` — attach an external Unix stdio tool executable (repeatable; replaces default `bash` when passed). `<cmd> --spec` prints `ToolSpec[]` or `{ tools, assess?, output?, timeoutSec? }`; execution receives full `ToolCall` JSON on `stdin` and streams `stderr` live to `tool_output`.
 - `--post-turn <cmd>` — run an external hook after every completed model turn (tool turns, final non-tool turns, and `pause` turns; skipped on partial approval pauses). `aip` flushes `transcript.json` first, passes turn context JSON on `stdin` plus `AIP_*` env vars (including `AIP_WILL_CONTINUE`, `AIP_END_REASON`, `AIP_TOOL_COUNT`), and reconciles disk edits after exit `0` or `2`. Trimmed `stdout` is appended to the trailing `ToolResult` when `willContinue` is `true`, exit `2` stops the run cleanly (`HookStopError`), and other failures fail soft with a visible `stderr`/TUI/RPC notice.
 
-Every `bash` invocation also receives the 13 shared read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
+Every `bash` and `--tool` invocation also receives the 13 shared read-only `AIP_*` metadata env vars (`AIP_SESSION_FILE`, `AIP_TURN`, `AIP_SESSION_TURN`, `AIP_MAX_TURNS`, `AIP_CONTEXT_TOKENS`, `AIP_CONTEXT_WINDOW`, `AIP_IN_TOKENS`, `AIP_CACHED_TOKENS`, `AIP_OUT_TOKENS`, `AIP_DOLLARS`, `AIP_MAX_DOLLARS`, `AIP_ELAPSED_MS`, `AIP_MODEL`).
 
 ### Recreating Freehand Out-of-Band
 
@@ -146,7 +146,7 @@ npx @ai-patterns/cli --mode rpc --continue --auto-approve
 - **Models overlay:** `~/.config/ai-patterns/models.json` (merged over built-in Anthropic, OpenAI, and Gemini defaults using the [model catalog pattern](https://shovon.github.io/ai-patterns/patterns/model-catalog) — add Ollama, OpenRouter, or custom OpenAI-compatible gateways here).
 - **Sessions:** `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` (target repositories stay clean; pass `--no-session` for ephemeral runs).
 - **Prompt history:** `~/.local/share/ai-patterns/history.json` (mode `0600`, Up-arrow TUI input history across runs).
-- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `bash` and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
+- **Environment:** Reads `./.env` from `--cwd` for provider credentials only; `bash`, `--tool`, and `--post-turn` subprocesses inherit the pre-`./.env` host environment (with any inherited parent `AIP_*` vars stripped) so project `.env` files cannot alter XDG paths or child subprocesses. Use `/login` (`auth.json`) if you prefer not to export LLM keys in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation.
 
 ## Build Your Own Harness
 
