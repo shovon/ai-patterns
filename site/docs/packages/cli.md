@@ -583,8 +583,14 @@ while IFS= read -r line; do
     tools/list)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"bash","description":"Run a bash command","inputSchema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]}}\n' "$id" ;;
     tools/call)
-      cmd=$(jq -r '.params.arguments.command' <<<"$line")
-      if out=$(bash -c "$cmd" 2>&1); then err=false; else err=true; fi
+      cmd=$(jq -r '.params.arguments.command // empty' <<<"$line")
+      if [ -z "$cmd" ]; then
+        out="missing command"; err=true
+      elif out=$(bash -c "$cmd" </dev/null 2>&1); then
+        err=false
+      else
+        err=true
+      fi
       jq -cn --argjson id "$id" --arg out "${out:-(no output)}" --argjson err "$err" \
         '{jsonrpc:"2.0",id:$id,result:{content:[{type:"text",text:$out}],isError:$err}}' ;;
   esac
@@ -650,7 +656,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
 | `~/.local/share/ai-patterns/history.json` | Persistent TUI Up-arrow prompt input history (`0600`) |
 
-`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash` or `--post-turn` subprocesses. Both `bash` and `--post-turn` inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
+`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash`, `--tool-server`, or `--post-turn` subprocesses. All three inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
 
 ## Composition Boundaries & Building Your Own Harness
 

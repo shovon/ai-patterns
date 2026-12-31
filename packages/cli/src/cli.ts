@@ -1126,7 +1126,7 @@ export async function main(
         signal: startupAc.signal,
       });
       return {
-        tools: loaded.getTools,
+        tools: loaded,
         dispose: loaded.dispose,
       };
     } catch (err) {
@@ -1151,16 +1151,17 @@ export async function main(
     }
     const { tools: activeTools, dispose: disposeTools } =
       await startConfiguredTools();
-    const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
-    const sessionFile = ephemeral
-      ? ephemeral.file
-      : resolvedResumeFile
-        ? resolvedResumeFile
-        : args.continueLast
-          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-          : newSessionFile(cwd, xdgPaths);
+    let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
     let exitCode = 0;
     try {
+      ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
+      const sessionFile = ephemeral
+        ? ephemeral.file
+        : resolvedResumeFile
+          ? resolvedResumeFile
+          : args.continueLast
+            ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+            : newSessionFile(cwd, xdgPaths);
       const { startRpc } = await import("./rpc.ts");
       const exitSignal = await startRpc(catalog, xdgPaths, {
         cwd,
@@ -1236,16 +1237,17 @@ export async function main(
   if (!headless) {
     const { tools: activeTools, dispose: disposeTools } =
       await startConfiguredTools();
-    const ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
-    const sessionFile = ephemeral
-      ? ephemeral.file
-      : resolvedResumeFile
-        ? resolvedResumeFile
-        : args.continueLast
-          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-          : newSessionFile(cwd, xdgPaths);
+    let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
     let exitCode = 0;
     try {
+      ephemeral = args.noSession ? createEphemeralSessionFile() : undefined;
+      const sessionFile = ephemeral
+        ? ephemeral.file
+        : resolvedResumeFile
+          ? resolvedResumeFile
+          : args.continueLast
+            ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+            : newSessionFile(cwd, xdgPaths);
       const notices = configWarnings.map((w) => `Warning: ${w}`);
       const { startTui } = await import("./tui.ts");
       const exitSignal = await startTui(
@@ -1297,18 +1299,18 @@ export async function main(
 
   const { tools: activeTools, dispose: disposeTools } =
     await startConfiguredTools();
-  const ephemeral =
-    args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
-  const sessionFile = ephemeral
-    ? ephemeral.file
-    : resolvedResumeFile
-      ? resolvedResumeFile
-      : args.continueLast
-        ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
-        : newSessionFile(cwd, xdgPaths);
-
+  let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
   let exitCode = 0;
   try {
+    ephemeral =
+      args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
+    const sessionFile = ephemeral
+      ? ephemeral.file
+      : resolvedResumeFile
+        ? resolvedResumeFile
+        : args.continueLast
+          ? (latestSession(cwd, xdgPaths)?.file ?? newSessionFile(cwd, xdgPaths))
+          : newSessionFile(cwd, xdgPaths);
     if (seedMessages !== undefined) {
       writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
     }

@@ -122,9 +122,15 @@ export type RunnerSnapshot = {
   readonly autoApprove: boolean;
 };
 
+export type DynamicTools = {
+  readonly getTools: () => readonly HarnessTool[];
+  readonly waitForRefresh?: (signal?: AbortSignal) => Promise<void>;
+};
+
 export type RunnerTools =
   | readonly HarnessTool[]
-  | (() => readonly HarnessTool[]);
+  | (() => readonly HarnessTool[])
+  | DynamicTools;
 
 export type RunnerOptions = {
   readonly cwd: string;
@@ -250,8 +256,19 @@ export function createRunner(options: RunnerOptions): Runner {
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
   const triage = createTriage(options.autoApprove ?? false);
   const toolsInput = options.tools ?? [];
+  const isDynamicTools = (v: RunnerTools): v is DynamicTools =>
+    typeof v === "object" && !Array.isArray(v) && "getTools" in v;
   const getHarnessTools = (): readonly HarnessTool[] =>
-    typeof toolsInput === "function" ? toolsInput() : toolsInput;
+    typeof toolsInput === "function"
+      ? toolsInput()
+      : isDynamicTools(toolsInput)
+        ? toolsInput.getTools()
+        : toolsInput;
+  const waitForToolRefresh = async (signal?: AbortSignal): Promise<void> => {
+    if (isDynamicTools(toolsInput) && toolsInput.waitForRefresh) {
+      await toolsInput.waitForRefresh(signal);
+    }
+  };
   const findTool = (name: string): HarnessTool | undefined =>
     getHarnessTools().find((t) => t.name === name);
   const postTurnCmd = options.postTurnCmd;
@@ -337,6 +354,9 @@ export function createRunner(options: RunnerOptions): Runner {
     return firstAnswer(...entries)(call, signal);
   };
 
+  // Keep the system prompt immutable from `initialSpecs` so provider prompt-cache
+  // prefixes remain stable across turns even if `notifications/tools/list_changed`
+  // dynamically updates `request.tools`.
   const system = composeSystemPrompt({
     cwd,
     tools: initialSpecs,
@@ -608,6 +628,7 @@ export function createRunner(options: RunnerOptions): Runner {
     };
 
   const dynamicModel = async function* (req: RunnerRequest) {
+    await waitForToolRefresh(req.signal);
     const specs = currentSpecs();
     checkUniqueSpecs(specs);
     const own = new Set(specs.map((s) => s.name));

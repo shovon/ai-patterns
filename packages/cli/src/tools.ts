@@ -51,10 +51,10 @@ export type HarnessTool = {
   readonly build: (runtime: HarnessToolRuntime) => AnyTool;
   /**
    * Optional raw `Answer` factory that bypasses `answerWith()`'s strict
-   * `@ai-patterns/conversation` `parse()` validation (used by external `--tool`
-   * executables whose JSON Schemas may use third-party keywords like `format`,
+   * `@ai-patterns/conversation` `parse()` validation (used by `--tool-server`
+   * MCP tools whose JSON Schemas may use third-party keywords like `format`,
    * `pattern`, `oneOf`, or `$ref`). When present, `spec` is still read from
-   * `build(runtime).spec` and forwarded to the model.
+   * `spec` / `build(runtime).spec` and forwarded to the model.
    */
   readonly answer?: (runtime: HarnessToolRuntime) => Answer;
   readonly spec?: ToolSpec;
@@ -63,9 +63,9 @@ export type HarnessTool = {
     context?: ToolAssessContext,
   ) => ToolAssessment | Promise<ToolAssessment>;
   /**
-   * When `true`, `assess()` is asynchronous (e.g., spawns an external `--assess`
-   * subprocess) and must only be invoked in async runner paths, never from
-   * synchronous history-replay fallbacks like `describeCall()`.
+   * When `true`, `assess()` is asynchronous (e.g., invokes `aip/assess` over
+   * `--tool-server` JSON-RPC) and must only be invoked in async runner paths,
+   * never from synchronous history-replay fallbacks like `describeCall()`.
    */
   readonly assessAsync?: boolean;
 };

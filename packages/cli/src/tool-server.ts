@@ -83,6 +83,8 @@ export type LoadedToolServers = {
   readonly tools: readonly HarnessTool[];
   /** Live tool list reflecting any `notifications/tools/list_changed` updates. */
   readonly getTools: () => readonly HarnessTool[];
+  /** Awaits any in-flight `notifications/tools/list_changed` refresh across servers. */
+  readonly waitForRefresh: (signal?: AbortSignal) => Promise<void>;
   /** Gracefully closes all spawned servers (`stdin` EOF -> `SIGTERM` -> `SIGKILL`). */
   readonly dispose: () => Promise<void>;
 };
@@ -463,7 +465,7 @@ export function mapMcpContentBlocks(
     parts.push(textPart(JSON.stringify(block)));
   }
 
-  if (parts.length === 0) {
+  if (parts.every((p) => p.type === "text" && p.text.trim().length === 0)) {
     return [textPart("(no output)")];
   }
   return clipTextParts(parts, maxTextChars);
@@ -598,6 +600,7 @@ const formatLogNotification = (params: unknown): string | undefined => {
 type McpServerHandle = {
   readonly rawCmd: string;
   readonly getHarnessTools: () => readonly HarnessTool[];
+  readonly waitForRefresh: (signal?: AbortSignal) => Promise<void>;
   readonly dispose: () => Promise<void>;
 };
 
@@ -1067,6 +1070,31 @@ const startSingleToolServer = async (
     })();
   };
 
+  const waitForRefresh = async (signal?: AbortSignal): Promise<void> => {
+    while (refreshInFlight) {
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      const current = refreshInFlight;
+      if (!signal) {
+        await current;
+        continue;
+      }
+      await new Promise<void>((resolveWait, rejectWait) => {
+        const onAbort = () => {
+          rejectWait(
+            signal.reason ?? new DOMException("Aborted", "AbortError"),
+          );
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        void current.finally(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolveWait();
+        });
+      });
+    }
+  };
+
   const handleJsonLine = (rawLine: string): void => {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (line.trim().length === 0) return;
@@ -1091,16 +1119,32 @@ const startSingleToolServer = async (
     if (hasId && !hasMethod && ("result" in parsed || "error" in parsed)) {
       const entry = pending.get(parsed.id as JsonRpcId);
       if (!entry) return;
-      if ("error" in parsed && isPlainObject(parsed.error)) {
-        const code =
-          typeof parsed.error.code === "number" ? parsed.error.code : -32000;
-        const message =
-          typeof parsed.error.message === "string"
-            ? parsed.error.message
-            : "unknown MCP error";
-        entry.reject(
-          new McpRpcError({ code, message, data: parsed.error.data }),
-        );
+      if (
+        "error" in parsed &&
+        parsed.error !== undefined &&
+        parsed.error !== null
+      ) {
+        if (isPlainObject(parsed.error)) {
+          const code =
+            typeof parsed.error.code === "number" ? parsed.error.code : -32000;
+          const message =
+            typeof parsed.error.message === "string"
+              ? parsed.error.message
+              : JSON.stringify(parsed.error);
+          entry.reject(
+            new McpRpcError({ code, message, data: parsed.error.data }),
+          );
+        } else {
+          entry.reject(
+            new McpRpcError({
+              code: -32000,
+              message:
+                typeof parsed.error === "string"
+                  ? parsed.error
+                  : JSON.stringify(parsed.error),
+            }),
+          );
+        }
       } else {
         entry.resolve(parsed.result);
       }
@@ -1171,17 +1215,14 @@ const startSingleToolServer = async (
           lineBytes += slice.length;
           if (lineBytes > MAX_MCP_MESSAGE_BYTES) {
             lineOverflowed = true;
+            failAllPending(
+              new Error(`${label}: MCP message exceeded 16 MiB frame limit`),
+            );
           } else {
             lineChunks.push(slice);
+            const line = Buffer.concat(lineChunks).toString("utf8");
+            handleJsonLine(line);
           }
-        }
-        if (lineOverflowed) {
-          failAllPending(
-            new Error(`${label}: MCP message exceeded 16 MiB frame limit`),
-          );
-        } else {
-          const line = Buffer.concat(lineChunks).toString("utf8");
-          handleJsonLine(line);
         }
         lineChunks = [];
         lineBytes = 0;
@@ -1352,6 +1393,7 @@ const startSingleToolServer = async (
     return {
       rawCmd,
       getHarnessTools: () => harnessTools,
+      waitForRefresh,
       dispose,
     };
   } catch (err) {
@@ -1401,8 +1443,6 @@ export async function loadToolServers(
   };
 
   try {
-    const claimed = new Set<string>();
-
     for (const rawCmd of commands) {
       const argv = parseToolCommand(rawCmd, platform);
       const serverIndex = handles.length;
@@ -1425,24 +1465,34 @@ export async function loadToolServers(
           ),
       });
 
-      handles.push(handle);
-
+      // Check against live tool sets of previously started servers (covering any
+      // tools added via `notifications/tools/list_changed` during startup).
       for (const tool of handle.getHarnessTools()) {
-        if (claimed.has(tool.name)) {
+        const collision = handles.some((other) =>
+          other.getHarnessTools().some((t) => t.name === tool.name),
+        );
+        if (collision) {
+          handles.push(handle);
           throw new Error(
             `Duplicate tool name "${tool.name}" declared by --tool-server "${rawCmd}". Each tool must have a unique name.`,
           );
         }
-        claimed.add(tool.name);
       }
+
+      handles.push(handle);
     }
 
     const getTools = (): readonly HarnessTool[] =>
       handles.flatMap((h) => h.getHarnessTools());
 
+    const waitForRefresh = async (waitSignal?: AbortSignal): Promise<void> => {
+      await Promise.all(handles.map((h) => h.waitForRefresh(waitSignal)));
+    };
+
     return {
       tools: getTools(),
       getTools,
+      waitForRefresh,
       dispose: disposeAll,
     };
   } catch (err) {

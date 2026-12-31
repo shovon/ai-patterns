@@ -209,8 +209,14 @@ test("issue #383: parseToolCommand, RollingByteBuffer, staticAssessmentForMcpToo
     { concern: { level: "danger", reason: "fallback" } },
   );
 
-  // mapMcpContentBlocks & clipTextParts (including remaining === 1 regression)
+  // mapMcpContentBlocks & clipTextParts (including remaining === 1 and empty text block regressions)
   assert.deepEqual(mapMcpContentBlocks([]), [textPart("(no output)")]);
+  assert.deepEqual(mapMcpContentBlocks([{ type: "text", text: "" }]), [
+    textPart("(no output)"),
+  ]);
+  assert.deepEqual(mapMcpContentBlocks([{ type: "text", text: "   \n" }]), [
+    textPart("(no output)"),
+  ]);
   const bigBase64 = "A".repeat(20_000);
   const mapped = mapMcpContentBlocks(
     [
@@ -764,7 +770,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       })();
       await assert.rejects(() => abortRun);
 
-      // 2. Same server PID is still alive, recorded cancellation, unlocks secret via list_changed, and next turn calls secret!
+      // 2. Same server PID is still alive, recorded cancellation, unlocks secret via list_changed,
+      // and Turn 2 IMMEDIATELY sees `secret` in req.tools (no polling!) because runner awaits waitForRefresh.
       let turn = 0;
       const seenToolsPerTurn: string[][] = [];
       let statusText = "";
@@ -772,7 +779,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const rDyn = createRunner({
         cwd: dir,
         session: diskSession(join(dir, "s2.json")),
-        tools: loaded.getTools,
+        tools: loaded,
         model: {
           id: "test/m1",
           price: ZERO_PRICE,
@@ -788,11 +795,6 @@ for await (const line of createInterface({ input: process.stdin })) {
               const tm = req.messages.at(-1);
               if (tm?.from === "tool") {
                 statusText = tm.content[0]!.content.filter(isText).map((p) => p.text).join("");
-              }
-              // Give background tools/list refresh a brief tick if still in flight
-              const deadline = Date.now() + 1000;
-              while (!loaded.getTools().some((t) => t.name === "secret") && Date.now() < deadline) {
-                await new Promise((r) => setTimeout(r, 15));
               }
               yield { type: "tool_call", id: "c_sec", name: "secret", input: {} };
               yield stopEnd(5, 5);
@@ -815,7 +817,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const status = JSON.parse(statusText) as { pid: number; cancelledCount: number };
       assert.equal(status.cancelledCount, 1);
       assert.equal(secretText, `SECRET_OK:${status.pid}`);
-      assert.ok(seenToolsPerTurn[2]!.includes("secret"));
+      assert.equal(seenToolsPerTurn[0]!.includes("secret"), false);
+      assert.equal(seenToolsPerTurn[1]!.includes("secret"), true, "Turn 2 must advertise newly unlocked tool immediately");
     } finally {
       await loaded.dispose();
     }
@@ -1307,8 +1310,14 @@ while IFS= read -r line; do
     tools/list)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"bash","description":"Run a bash command","inputSchema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]}}\\n' "$id" ;;
     tools/call)
-      cmd=$(jq -r '.params.arguments.command' <<<"$line")
-      if out=$(bash -c "$cmd" 2>&1); then err=false; else err=true; fi
+      cmd=$(jq -r '.params.arguments.command // empty' <<<"$line")
+      if [ -z "$cmd" ]; then
+        out="missing command"; err=true
+      elif out=$(bash -c "$cmd" </dev/null 2>&1); then
+        err=false
+      else
+        err=true
+      fi
       jq -cn --argjson id "$id" --arg out "\${out:-(no output)}" --argjson err "$err" \\
         '{jsonrpc:"2.0",id:$id,result:{content:[{type:"text",text:$out}],isError:$err}}' ;;
   esac
@@ -1319,24 +1328,35 @@ done
     const loaded = await loadToolServers([quoteCmd([bashMcp])], { cwd: dir });
     try {
       let turn = 0;
-      let observed = "";
+      const results: Array<{ id: string; text: string; error?: boolean }> = [];
       const runner = createRunner({
         cwd: dir,
         session: diskSession(join(dir, "bash.json")),
-        tools: loaded.getTools,
+        tools: loaded,
         model: {
           id: "test/m1",
           price: ZERO_PRICE,
           model: async function* (req) {
             turn++;
             if (turn === 1) {
-              yield { type: "tool_call", id: "b1", name: "bash", input: { command: "echo hello-from-bash-mcp" } };
+              // 1) cat reads stdin (must return immediately due to </dev/null without eating next frame)
+              // 2) missing command returns isError: true rather than executing literal "null"
+              // 3) normal command still succeeds over the same persistent pipe
+              yield { type: "tool_call", id: "b_cat", name: "bash", input: { command: "cat" } };
+              yield { type: "tool_call", id: "b_missing", name: "bash", input: {} };
+              yield { type: "tool_call", id: "b_ok", name: "bash", input: { command: "echo hello-from-bash-mcp" } };
               yield stopEnd(5, 5);
               return;
             }
             const tm = req.messages.at(-1);
             if (tm?.from === "tool") {
-              observed = tm.content[0]!.content.filter(isText).map((p) => p.text).join("");
+              for (const tr of tm.content) {
+                results.push({
+                  id: tr.id,
+                  text: tr.content.filter(isText).map((p) => p.text).join(""),
+                  error: tr.error,
+                });
+              }
             }
             yield textPart("ok");
             yield stopEnd(5, 5);
@@ -1348,7 +1368,119 @@ done
       for await (const _ of runner.run("say hello")) {
         // drain
       }
-      assert.equal(observed.trim(), "hello-from-bash-mcp");
+      assert.equal(results.find((r) => r.id === "b_cat")?.error, undefined);
+      assert.equal(results.find((r) => r.id === "b_cat")?.text, "(no output)");
+      assert.equal(results.find((r) => r.id === "b_missing")?.error, true);
+      assert.match(results.find((r) => r.id === "b_missing")!.text, /missing command/);
+      assert.equal(results.find((r) => r.id === "b_ok")?.error, undefined);
+      assert.equal(results.find((r) => r.id === "b_ok")?.text.trim(), "hello-from-bash-mcp");
+    } finally {
+      await loaded.dispose();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PR #384 review fixes: multi-chunk >16 MiB frame does not double-fail subsequent calls, and non-object JSON-RPC error rejects cleanly", async () => {
+  const dir = makeTempDir("aip-pr384-fixes-");
+  try {
+    const edgeSrv = writeExecutable(
+      dir,
+      "edge-srv.mjs",
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const m = JSON.parse(line);
+  if (m.method === "initialize") {
+    send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } } });
+  } else if (m.method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id: m.id,
+      result: {
+        tools: [{ name: "edge", description: "Edge cases", inputSchema: { type: "object", properties: { mode: { type: "string" } } } }]
+      }
+    });
+  } else if (m.method === "tools/call") {
+    const mode = m.params.arguments?.mode;
+    if (mode === "strError") {
+      // Non-object JSON-RPC error string
+      send({ jsonrpc: "2.0", id: m.id, error: "boom-string" });
+    } else if (mode === "overflow") {
+      // Write >16 MiB without newline first, then delay the terminating newline slightly
+      // so the client already starts the next call before the trailing newline arrives.
+      const big = Buffer.alloc(17 * 1024 * 1024, 0x61); // 'a' * 17 MiB
+      process.stdout.write(big);
+      setTimeout(() => {
+        process.stdout.write("\\n");
+      }, 60);
+    } else if (mode === "afterOverflow") {
+      // Respond after the delayed newline from the oversized frame has been flushed
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "survived-overflow" }] } });
+      }, 140);
+    }
+  }
+}
+`,
+    );
+
+    const loaded = await loadToolServers([quoteCmd([process.execPath, edgeSrv])], { cwd: dir });
+    try {
+      let turn = 0;
+      const results: Array<{ id: string; text: string; error?: boolean }> = [];
+      const runner = createRunner({
+        cwd: dir,
+        session: diskSession(join(dir, "edge.json")),
+        tools: loaded,
+        model: {
+          id: "test/m1",
+          price: ZERO_PRICE,
+          model: async function* (req) {
+            turn++;
+            if (turn === 1) {
+              yield { type: "tool_call", id: "e_str", name: "edge", input: { mode: "strError" } };
+              yield { type: "tool_call", id: "e_ovf", name: "edge", input: { mode: "overflow" } };
+              yield { type: "tool_call", id: "e_after", name: "edge", input: { mode: "afterOverflow" } };
+              yield stopEnd(5, 5);
+              return;
+            }
+            const tm = req.messages.at(-1);
+            if (tm?.from === "tool") {
+              for (const tr of tm.content) {
+                results.push({
+                  id: tr.id,
+                  text: tr.content.filter(isText).map((p) => p.text).join(""),
+                  error: tr.error,
+                });
+              }
+            }
+            yield textPart("done");
+            yield stopEnd(5, 5);
+          },
+        },
+        autoApprove: true,
+      });
+
+      for await (const _ of runner.run("test edge cases")) {
+        // drain
+      }
+
+      const rStr = results.find((r) => r.id === "e_str")!;
+      assert.equal(rStr.error, true);
+      assert.match(rStr.text, /MCP error \(-32000\): boom-string/);
+
+      const rOvf = results.find((r) => r.id === "e_ovf")!;
+      assert.equal(rOvf.error, true);
+      assert.match(rOvf.text, /exceeded 16 MiB frame limit/);
+
+      const rAfter = results.find((r) => r.id === "e_after")!;
+      assert.equal(rAfter.error, undefined);
+      assert.equal(rAfter.text, "survived-overflow");
     } finally {
       await loaded.dispose();
     }
