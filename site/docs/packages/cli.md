@@ -38,7 +38,8 @@ Requirements:
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
-| `-C`, `--cwd <dir>` | Working directory for `bash`, `./.env` credential loading, and XDG session scoping. |
+| `--tool <cmd>` | Attach an external Unix stdio tool executable (repeatable; replaces the default `bash` tool when passed). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
+| `-C`, `--cwd <dir>` | Working directory for `bash`, `--tool`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
 | `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
@@ -542,6 +543,97 @@ echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.d
 - Add `--emit-messages` alongside `--emit-result` to embed the full `messages: AnyMessage[]` array in the same JSON document, or omit it to keep CI logs compact (`sessionFile` is included when persisted and omitted under `--no-session` / `--messages`).
 
 ## Custom Tools & Shell Orchestration
+
+### External Unix Stdio Tools (`--tool <cmd>`)
+
+Pass repeatable `--tool <cmd>` flags to attach arbitrary external executables (shell scripts, Node/Python/Go/Rust binaries, or HTTP-MCP shims) as first-class tools across **TUI**, **`-p`**, and **`--mode rpc`**. When one or more `--tool` flags are passed, they replace the default built-in `bash` tool.
+
+`<cmd>` is tokenized with quote-aware argv splitting and spawned directly without a shell wrapper (e.g., `--tool 'aip-mcp-http http://127.0.0.1:8931/mcp'`). All `--tool` subprocesses run in `--cwd` and inherit the pre-`./.env` host environment with any parent `AIP_*` variables stripped.
+
+#### Subprocess Contract
+
+| Phase | Invocation | Timeout | `stdin` / `env` | `stdout` / `stderr` |
+| --- | --- | --- | --- | --- |
+| **Discovery** | `<cmd> --spec` | `5s` | `stdin` ignored; pre-`./.env` `baseEnv` (inherited `AIP_*` stripped) | `stdout`: `ToolSpec[]` or `{ tools: ToolSpec[], assess?: boolean, output?: "text" \| "parts", timeoutSec?: number }` (`1..86400`, default `120`). Fails fast at startup on invalid JSON/specs or duplicate names. |
+| **Assessment** *(opt-in: `assess: true`)* | `<cmd> --assess` | `2s` | `stdin`: full `ToolCall` JSON (`{ id, name, input }`); `env`: adds `AIP_SESSION_FILE` | `stdout`: `ToolAssessment` JSON (`presentation`, `concern: { level, reason? }`, `scope: { key, label? }`). Any error, timeout, or invalid JSON fails safe to `confirm`. |
+| **Execution** | `<cmd>` | `timeoutSec` (default `120s`; `AbortSignal` always wins) | `stdin`: full `ToolCall` JSON (`{ id, name, input }`); `env`: adds all 13 `AIP_*` turn/meter vars | `stderr` always streams live to `tool_output` and is excluded from exit-`0` `ToolResult` (included on non-zero exit). On exit `0`, `output: "text"` streams `stdout` live (clipped at `250_000` chars; empty → `"(no output)"`); `output: "parts"` buffers up to `16 MiB`, validates `(TextPart \| FilePart)[]`, and clips only `TextPart`s while leaving `FilePart`s intact. |
+
+External `--tool` executables bypass `@ai-patterns/conversation`’s strict `parse()` validator at execution time so third-party or MCP JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through without throwing `SchemaError`; return a non-zero exit code to surface argument errors to the model.
+
+#### Reference `bash` Tool (`aip-bash`)
+
+Opt into merged `stderr` in model output with `2>&1`:
+
+```sh
+#!/usr/bin/env bash
+# ~/.local/bin/aip-bash (chmod +x)
+if [[ "${1:-}" == "--spec" ]]; then
+  cat <<'EOF'
+[{"name":"bash","description":"Run a bash command","schema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]
+EOF
+  exit 0
+fi
+exec bash -c "$(jq -r '.input.command')" 2>&1
+```
+
+```sh
+aip --tool aip-bash
+aip -p --tool aip-bash --auto-approve "run npm test"
+```
+
+#### Thin HTTP-MCP Wrapper (`aip-mcp-http`)
+
+Because `--spec` accepts `ToolSpec[]` and `output: "parts"` preserves `FilePart`s, a single ~40-line executable can expose an entire Streamable HTTP MCP server (or a stdio MCP server behind a localhost HTTP proxy):
+
+```js
+#!/usr/bin/env node
+// ~/.local/bin/aip-mcp-http (chmod +x)
+import { readFileSync } from "node:fs";
+
+const [url, flag] = process.argv.slice(2);
+const rpc = async (method, params = {}) => {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = await res.json();
+  if (body.error) throw new Error(body.error.message ?? JSON.stringify(body.error));
+  return body.result;
+};
+
+if (flag === "--spec") {
+  const { tools } = await rpc("tools/list");
+  console.log(
+    JSON.stringify({
+      tools: tools.map((t) => ({
+        name: t.name,
+        description: t.description ?? "",
+        schema: t.inputSchema ?? { type: "object" },
+      })),
+      output: "parts",
+    }),
+  );
+  process.exit(0);
+}
+
+const call = JSON.parse(readFileSync(0, "utf8"));
+const result = await rpc("tools/call", { name: call.name, arguments: call.input });
+const parts = (result.content ?? []).map((block) =>
+  block.type === "image"
+    ? { type: "file", mediaType: block.mimeType, data: block.data }
+    : { type: "text", text: block.type === "text" ? block.text : JSON.stringify(block) },
+);
+if (result.isError) {
+  console.error(parts.map((p) => (p.type === "text" ? p.text : `[${p.mediaType}]`)).join("\n"));
+  process.exit(1);
+}
+console.log(JSON.stringify(parts));
+```
+
+```sh
+aip --tool aip-bash --tool "aip-mcp-http http://127.0.0.1:8931/mcp"
+```
 
 ### Adding Tools on `PATH`
 

@@ -23,6 +23,17 @@ import {
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { createBashTool } from "./bash.ts";
 import {
+  clipTextParts,
+  loadExternalTools,
+  parseToolAssessmentResponse,
+  parseToolCommand,
+  parseToolPartsStdout,
+  parseToolSpecResponse,
+  type ExternalToolEnvelope,
+  type ExternalToolOutputMode,
+  type LoadExternalToolsOptions,
+} from "./external-tool.ts";
+import {
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
@@ -56,13 +67,22 @@ import {
 import { resolvePresentation, type HarnessTool } from "./tools.ts";
 
 export {
+  clipTextParts,
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
+  loadExternalTools,
   parseMessagesStdin,
   parsePartsStdin,
+  parseToolAssessmentResponse,
+  parseToolCommand,
+  parseToolPartsStdout,
+  parseToolSpecResponse,
   serializeRunnerEvent,
   type DoctorInfo,
+  type ExternalToolEnvelope,
+  type ExternalToolOutputMode,
+  type LoadExternalToolsOptions,
   type ParsedMessagesInput,
   type PrintEvent,
   type PrintResult,
@@ -103,6 +123,7 @@ export type CliArgs = {
   system?: string;
   appendSystem?: string;
   postTurn?: string;
+  tools?: readonly string[];
   continueLast: boolean;
   resumeFile?: string;
   noSession: boolean;
@@ -163,6 +184,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       system: { type: "string" },
       "append-system": { type: "string" },
       "post-turn": { type: "string" },
+      tool: { type: "string", multiple: true },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
       "no-session": { type: "boolean", default: false },
@@ -195,6 +217,14 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       ? parsePositiveNumberFlag("--max-dollars", values["max-dollars"])
       : undefined;
 
+  const tools =
+    values.tool !== undefined && values.tool.length > 0
+      ? values.tool.map((raw) => {
+          parseToolCommand(raw);
+          return raw;
+        })
+      : undefined;
+
   return {
     ...(values.mode !== undefined && { mode: values.mode }),
     print: values.print,
@@ -206,6 +236,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values["post-turn"] !== undefined && {
       postTurn: values["post-turn"],
     }),
+    ...(tools !== undefined && { tools }),
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
     noSession: values["no-session"],
@@ -278,6 +309,7 @@ Options:
       --append-system <text|@file>
                              Append to the system prompt (inline text or file path)
       --post-turn <cmd>      Run hook after each completed turn (JSON on stdin + AIP_* env; stdout footer, exit 2 stops)
+      --tool <cmd>           Attach external Unix stdio tool executable (repeatable; replaces default bash)
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
@@ -1040,9 +1072,22 @@ export async function main(
     process.exit(0);
   }
 
-  const defaultTools: readonly HarnessTool[] = [
-    createBashTool({ cwd, env: baseEnv }),
-  ];
+  let defaultTools: readonly HarnessTool[];
+  if (args.tools && args.tools.length > 0) {
+    try {
+      defaultTools = await loadExternalTools(args.tools, {
+        cwd,
+        env: baseEnv,
+      });
+    } catch (err) {
+      process.stderr.write(
+        `Error: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  } else {
+    defaultTools = [createBashTool({ cwd, env: baseEnv })];
+  }
 
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
   if (args.mode === "rpc") {
