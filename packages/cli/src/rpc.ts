@@ -28,6 +28,7 @@ import {
   type SerializedNotice,
   type SerializedRunnerEvent,
 } from "./io.ts";
+import type { ObserverSink } from "./observer.ts";
 import {
   createRunner,
   type Runner,
@@ -38,6 +39,13 @@ import {
 import { diskSession, readTranscript } from "./session.ts";
 import { listSessions, newSessionFile, sessionsDirForCwd, type XdgPaths } from "./store.ts";
 import type { HarnessTool, ToolAssessment } from "./tools.ts";
+import {
+  createRunTrace,
+  sanitizePromptInput,
+  type RunTrace,
+  type SanitizedPromptInput,
+  type TraceFields,
+} from "./trace.ts";
 
 const VALID_SESSION_ID = /^[A-Za-z0-9._-]+$/;
 
@@ -47,23 +55,37 @@ export const isValidSessionId = (id: string): boolean =>
 export type RpcNotice = SerializedNotice;
 
 export type RpcRunEndEvent =
-  | { readonly type: "run_end"; readonly status: "done"; readonly stats: MeterStats }
-  | {
+  | (TraceFields & {
+      readonly type: "run_end";
+      readonly status: "done";
+      readonly stats: MeterStats;
+    })
+  | (TraceFields & {
       readonly type: "run_end";
       readonly status: "approval_needed";
       readonly call: ToolCall;
       readonly assessment?: ToolAssessment;
       readonly stats: MeterStats;
-    }
-  | { readonly type: "run_end"; readonly status: "aborted"; readonly stats: MeterStats }
-  | { readonly type: "run_end"; readonly status: "error"; readonly error: string; readonly stats: MeterStats };
+    })
+  | (TraceFields & {
+      readonly type: "run_end";
+      readonly status: "aborted";
+      readonly stats: MeterStats;
+    })
+  | (TraceFields & {
+      readonly type: "run_end";
+      readonly status: "error";
+      readonly error: string;
+      readonly stats: MeterStats;
+    });
 
-export type RpcRunStartEvent = {
+export type RpcRunStartEvent = TraceFields & {
   readonly type: "run_start";
   readonly model: string;
   readonly sessionId: string;
   readonly sessionFile?: string;
   readonly cwd: string;
+  readonly input?: SanitizedPromptInput;
 };
 
 export type RpcEvent =
@@ -72,7 +94,12 @@ export type RpcEvent =
   | RpcRunEndEvent;
 
 export type RpcCommand =
-  | { readonly type: "prompt"; readonly id?: string; readonly input: string | readonly (TextPart | FilePart)[] }
+  | {
+      readonly type: "prompt";
+      readonly id?: string;
+      readonly input: string | readonly (TextPart | FilePart)[];
+      readonly traceparent?: string;
+    }
   | { readonly type: "resume"; readonly id?: string; readonly callId: string; readonly reply: ApprovalReply }
   | { readonly type: "cancel_pending"; readonly id?: string }
   | { readonly type: "abort"; readonly id?: string }
@@ -131,6 +158,11 @@ export type RpcOptions = {
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
+  readonly observer?: ObserverSink;
+  readonly observerEnv?: string;
+  readonly now?: () => number;
+  readonly makeTraceId?: () => string;
+  readonly makeSpanId?: () => string;
   readonly log?: (line: string) => void;
 };
 
@@ -268,12 +300,35 @@ export function createRpcServer(
       maxDollars,
       ...(options.resilient !== undefined && { resilient: options.resilient }),
       ...(options.env !== undefined && { env: options.env }),
+      ...(options.observerEnv !== undefined && {
+        observerEnv: options.observerEnv,
+      }),
     });
 
   let runner = makeRunner(sessionFile);
   let activeRun: ActiveRun | undefined;
+  let pausedTrace: RunTrace | undefined;
   let disposed = false;
   const serverAc = new AbortController();
+  const observer = options.observer;
+
+  const makeTrace = (traceparent?: string): RunTrace => {
+    const envTp = (options.env ?? process.env).TRACEPARENT;
+    return createRunTrace({
+      ...(traceparent !== undefined
+        ? { traceparent }
+        : envTp !== undefined
+          ? { traceparent: envTp }
+          : {}),
+      ...(options.now !== undefined && { now: options.now }),
+      ...(options.makeTraceId !== undefined && {
+        makeTraceId: options.makeTraceId,
+      }),
+      ...(options.makeSpanId !== undefined && {
+        makeSpanId: options.makeSpanId,
+      }),
+    });
+  };
 
   const waitForDrain = (signal?: AbortSignal): Promise<void> => {
     if (
@@ -334,11 +389,18 @@ export function createRpcServer(
       error,
     });
 
+  const emitEvent = (ev: RpcEvent, signal?: AbortSignal): Promise<void> => {
+    observer?.emit(ev);
+    return writeRecord(ev, signal);
+  };
+
   const launchRun = (
     command: "prompt" | "resume",
     id: string | undefined,
     modelId: string,
-    startStream: (signal: AbortSignal) => AsyncIterable<RunnerEvent>,
+    trace: RunTrace,
+    sanitizedInput: SanitizedPromptInput | undefined,
+    startStream: (signal: AbortSignal, trace: RunTrace) => AsyncIterable<RunnerEvent>,
   ): void => {
     const ac = new AbortController();
     let resolveDone!: () => void;
@@ -350,10 +412,12 @@ export function createRpcServer(
 
     const runStart: RpcRunStartEvent = {
       type: "run_start",
+      ...trace.startRun(),
       model: modelId,
       sessionId,
       ...(!sessionEphemeral && { sessionFile }),
       cwd,
+      ...(sanitizedInput !== undefined && { input: sanitizedInput }),
     };
 
     const ack = sendOk(command, id, undefined, ac.signal);
@@ -364,16 +428,16 @@ export function createRpcServer(
       let runError: unknown;
       let failed = false;
       await ack;
-      await writeRecord(runStart, ac.signal);
+      await emitEvent(runStart, ac.signal);
       try {
-        for await (const ev of startStream(ac.signal)) {
+        for await (const ev of startStream(ac.signal, trace)) {
           const serialized = serializeRunnerEvent(ev);
           if (!serialized) continue;
           if (serialized.type === "approval_needed") {
             approvalCall = serialized.call;
             approvalAssessment = serialized.assessment;
           }
-          await writeRecord(serialized, ac.signal);
+          await emitEvent(serialized, ac.signal);
         }
       } catch (err) {
         failed = true;
@@ -382,14 +446,31 @@ export function createRpcServer(
         // Clear `activeRun` BEFORE emitting `run_end` so immediate client follow-ups never race.
         if (activeRun === run) activeRun = undefined;
         const stats = runner.snapshot().stats;
+        const endTrace = trace.endRun();
         if (ac.signal.aborted) {
-          await writeRecord({ type: "run_end", status: "aborted", stats }, ac.signal);
+          pausedTrace = undefined;
+          await emitEvent(
+            { type: "run_end", ...endTrace, status: "aborted", stats },
+            ac.signal,
+          );
         } else if (failed) {
-          await writeRecord({ type: "run_end", status: "error", error: errorMessage(runError), stats }, ac.signal);
-        } else if (approvalCall) {
-          await writeRecord(
+          pausedTrace = undefined;
+          await emitEvent(
             {
               type: "run_end",
+              ...endTrace,
+              status: "error",
+              error: errorMessage(runError),
+              stats,
+            },
+            ac.signal,
+          );
+        } else if (approvalCall) {
+          pausedTrace = trace;
+          await emitEvent(
+            {
+              type: "run_end",
+              ...endTrace,
               status: "approval_needed",
               call: approvalCall,
               ...(approvalAssessment !== undefined && {
@@ -400,7 +481,11 @@ export function createRpcServer(
             ac.signal,
           );
         } else {
-          await writeRecord({ type: "run_end", status: "done", stats }, ac.signal);
+          pausedTrace = undefined;
+          await emitEvent(
+            { type: "run_end", ...endTrace, status: "done", stats },
+            ac.signal,
+          );
         }
         resolveDone();
       }
@@ -430,11 +515,23 @@ export function createRpcServer(
       case "prompt": {
         if (activeRun) return fail("a run is already active");
         if (!activeEntry) return fail("no model configured; call set_model or configure an API key first");
+        if (parsed.traceparent !== undefined && typeof parsed.traceparent !== "string") {
+          return fail('optional "traceparent" field must be a string');
+        }
         const promptInput = parsePromptInput(parsed.input);
         if (!promptInput) return fail('prompt requires non-empty string or (TextPart | FilePart)[] "input"');
         const pending = await runner.pendingApproval();
         if (pending) return fail(`tool call "${pending.id}" is awaiting approval; call resume or cancel_pending first`);
-        launchRun("prompt", id, activeEntry.id, (signal) => runner.run(promptInput, signal));
+        pausedTrace = undefined;
+        const trace = makeTrace(parsed.traceparent);
+        launchRun(
+          "prompt",
+          id,
+          activeEntry.id,
+          trace,
+          sanitizePromptInput(promptInput),
+          (signal, t) => runner.run(promptInput, signal, { trace: t }),
+        );
         return;
       }
 
@@ -447,12 +544,17 @@ export function createRpcServer(
         const pending = await runner.pendingApproval();
         if (!pending || pending.id !== parsed.callId) return fail(`no pending approval for call "${parsed.callId}"`);
         const callId = parsed.callId;
-        launchRun("resume", id, activeEntry.id, (signal) => runner.resume(callId, reply, signal));
+        const trace = pausedTrace ?? makeTrace();
+        pausedTrace = undefined;
+        launchRun("resume", id, activeEntry.id, trace, undefined, (signal, t) =>
+          runner.resume(callId, reply, signal, { trace: t }),
+        );
         return;
       }
 
       case "cancel_pending": {
         if (activeRun) return fail("cannot cancel pending approval while a run is active");
+        pausedTrace = undefined;
         await runner.cancelPending();
         return sendOk("cancel_pending", id);
       }
@@ -519,6 +621,7 @@ export function createRpcServer(
 
       case "new_session": {
         if (activeRun) return fail("cannot switch session while a run is active");
+        pausedTrace = undefined;
         const hasCustomFactory = options.createSessionFile !== undefined;
         sessionFile = resolve(
           hasCustomFactory
@@ -543,6 +646,7 @@ export function createRpcServer(
           sessionFile = targetFile;
           sessionId = parsed.sessionId;
           sessionEphemeral = false;
+          pausedTrace = undefined;
           runner = makeRunner(sessionFile);
           const pending = await runner.pendingApproval();
           return sendOk("load_session", id, {

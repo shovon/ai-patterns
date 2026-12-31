@@ -66,6 +66,11 @@ import {
   type HarnessToolRuntime,
   type ToolAssessment,
 } from "./tools.ts";
+import {
+  createRunTrace,
+  type RunTrace,
+  type TraceFields,
+} from "./trace.ts";
 
 export type RunnerModel = {
   readonly id: string;
@@ -78,7 +83,7 @@ export type RunnerModel = {
   ) => HistoryCheck;
 };
 
-export type RunnerEvent =
+type RunnerEventBody =
   | { readonly type: "turn_start"; readonly turn: number }
   | { readonly type: "reasoning_delta"; readonly text: string }
   | { readonly type: "text_delta"; readonly text: string }
@@ -115,6 +120,8 @@ export type RunnerEvent =
   | { readonly type: "notice"; readonly notice: HarnessNotice }
   | { readonly type: "turn_end"; readonly end: End };
 
+export type RunnerEvent = RunnerEventBody & Partial<TraceFields>;
+
 export type RunnerSnapshot = {
   readonly modelId?: string;
   readonly contextWindow?: number;
@@ -146,17 +153,25 @@ export type RunnerOptions = {
   readonly maxDollars?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
+  /** Propagated `AIP_OBSERVER` value for `--post-turn` hooks when observers are active. */
+  readonly observerEnv?: string;
+};
+
+export type RunnerRunOptions = {
+  readonly trace?: RunTrace;
 };
 
 export type Runner = {
   readonly run: (
     input: string | readonly (TextPart | FilePart)[],
     signal?: AbortSignal,
+    options?: RunnerRunOptions,
   ) => AsyncIterable<RunnerEvent>;
   readonly resume: (
     callId: string,
     reply: ApprovalReply,
     signal?: AbortSignal,
+    options?: RunnerRunOptions,
   ) => AsyncIterable<RunnerEvent>;
   readonly cancelPending: () => Promise<void>;
   readonly pendingApproval: () => Promise<ToolCall | undefined>;
@@ -274,26 +289,34 @@ export function createRunner(options: RunnerOptions): Runner {
   const postTurnCmd = options.postTurnCmd;
   const postTurnTimeoutMs = options.postTurnTimeoutMs;
   const baseHookEnv = options.env ?? process.env;
+  const observerEnv = options.observerEnv;
   let currentPromptTurns = 0;
 
-  const meterContext = (): MeterContext => ({
-    ...meter.stats(),
-    promptTurn: currentPromptTurns,
-    maxTurns,
-    maxDollars,
-    ...(activeModel?.meta?.contextWindow !== undefined && {
-      contextWindow: activeModel.meta.contextWindow,
-    }),
-    ...(activeModel !== undefined && { modelId: activeModel.id }),
-    sessionFile: session.file,
-    cwd,
-  });
-
-  // Per-stream event sink & signal bound only while a single run/resume is in flight.
-  let activeEmit: ((ev: RunnerEvent) => void) | undefined;
+  // Per-stream event sink, signal & trace bound only while a single run/resume is in flight.
+  let activeEmit: ((ev: RunnerEventBody) => void) | undefined;
   let activeSignal: AbortSignal | undefined;
+  let activeTrace: RunTrace | undefined;
 
-  const emit = (ev: RunnerEvent) => {
+  const meterContext = (forTool = true): MeterContext => {
+    const traceparent = forTool
+      ? activeTrace?.activeToolTraceparent()
+      : activeTrace?.runTraceparent();
+    return {
+      ...meter.stats(),
+      promptTurn: currentPromptTurns,
+      maxTurns,
+      maxDollars,
+      ...(activeModel?.meta?.contextWindow !== undefined && {
+        contextWindow: activeModel.meta.contextWindow,
+      }),
+      ...(activeModel !== undefined && { modelId: activeModel.id }),
+      sessionFile: session.file,
+      cwd,
+      ...(traceparent !== undefined && { traceparent }),
+    };
+  };
+
+  const emit = (ev: RunnerEventBody) => {
     activeEmit?.(ev);
   };
 
@@ -306,7 +329,7 @@ export function createRunner(options: RunnerOptions): Runner {
         text: chunk.text,
       });
     },
-    meterContext,
+    meterContext: () => meterContext(true),
   };
 
   const builtCache = new WeakMap<
@@ -428,7 +451,7 @@ export function createRunner(options: RunnerOptions): Runner {
     if (!postTurnCmd || activeSignal?.aborted) return;
     const msgs = await session.messages();
     const { endReason, toolCount } = deriveTurnOutcome(msgs, fallbackEndReason);
-    const hookCtx = toPostTurnContext(meterContext(), {
+    const hookCtx = toPostTurnContext(meterContext(false), {
       willContinue,
       ...(endReason !== undefined && { endReason }),
       toolCount,
@@ -436,6 +459,7 @@ export function createRunner(options: RunnerOptions): Runner {
     const outcome = await runPostTurnHook(postTurnCmd, hookCtx, baseHookEnv, {
       ...(postTurnTimeoutMs !== undefined && { timeoutMs: postTurnTimeoutMs }),
       ...(activeSignal !== undefined && { signal: activeSignal }),
+      ...(observerEnv !== undefined && { observerEnv }),
     });
     if (outcome.kind === "aborted" || activeSignal?.aborted) {
       session.restoreDiskIfChanged?.();
@@ -598,8 +622,14 @@ export function createRunner(options: RunnerOptions): Runner {
         }
 
         const startedAt = Date.now();
+        activeTrace?.beginTool(call.id);
         emit({ type: "tool_start", call, assessment });
-        const res = await answer(call, signal);
+        let res;
+        try {
+          res = await answer(call, signal);
+        } finally {
+          activeTrace?.endTool(call.id);
+        }
         const elapsedMs = Date.now() - startedAt;
         if (res !== null) {
           const output = res.content
@@ -657,6 +687,7 @@ export function createRunner(options: RunnerOptions): Runner {
       readonly approvedCallId?: string;
     }>,
     externalSignal?: AbortSignal,
+    runOptions?: RunnerRunOptions,
   ): AsyncIterable<RunnerEvent> => ({
     async *[Symbol.asyncIterator]() {
       if (activeEmit) {
@@ -667,9 +698,14 @@ export function createRunner(options: RunnerOptions): Runner {
       const signal = externalSignal
         ? AbortSignal.any([localAc.signal, externalSignal])
         : localAc.signal;
+      const trace = runOptions?.trace ?? createRunTrace();
       const ch = createChannel<RunnerEvent>();
-      activeEmit = (ev) => ch.push(ev);
+      const push = (ev: RunnerEventBody) => {
+        ch.push({ ...ev, ...trace.stampEvent(ev) });
+      };
+      activeEmit = push;
       activeSignal = signal;
+      activeTrace = trace;
 
       const pump = (async () => {
         try {
@@ -681,23 +717,23 @@ export function createRunner(options: RunnerOptions): Runner {
 
           for await (const chunk of stream) {
             if (isReasoning(chunk)) {
-              ch.push({ type: "reasoning_delta", text: chunk.text });
+              push({ type: "reasoning_delta", text: chunk.text });
             } else if (isText(chunk)) {
-              ch.push({ type: "text_delta", text: chunk.text });
+              push({ type: "text_delta", text: chunk.text });
             } else if (isToolCall(chunk)) {
               turnHadToolCalls = true;
               const assessment = await assessCall(chunk, signal);
               const needsApproval =
                 triage.decide(chunk, assessment) === "ask" &&
                 approvedCallId !== chunk.id;
-              ch.push({
+              push({
                 type: "tool_call",
                 call: chunk,
                 needsApproval,
                 assessment,
               });
             } else if (isEnd(chunk)) {
-              ch.push({ type: "turn_end", end: chunk });
+              push({ type: "turn_end", end: chunk });
               completedTurns++;
               currentPromptTurns = completedTurns;
               const hadTools = turnHadToolCalls;
@@ -720,7 +756,7 @@ export function createRunner(options: RunnerOptions): Runner {
           const remaining = pendingToolCalls(await thread.messages());
           if (remaining.length > 0) {
             const nextPending = remaining[0]!;
-            ch.push({
+            push({
               type: "approval_needed",
               call: nextPending,
               assessment: await assessCall(nextPending, signal),
@@ -743,12 +779,13 @@ export function createRunner(options: RunnerOptions): Runner {
         await pump.catch(() => {});
         activeEmit = undefined;
         activeSignal = undefined;
+        activeTrace = undefined;
       }
     },
   });
 
   return {
-    run(input, signal) {
+    run(input, signal, runOptions) {
       return drive(async (combinedSignal) => {
         const existing = await thread.messages();
         if (pendingToolCalls(existing).length > 0) {
@@ -761,10 +798,10 @@ export function createRunner(options: RunnerOptions): Runner {
           stream: thread.send(input, { system, signal: combinedSignal }),
           initialTurns: 0,
         };
-      }, signal);
+      }, signal, runOptions);
     },
 
-    resume(callId, reply, signal) {
+    resume(callId, reply, signal, runOptions) {
       return drive(async (combinedSignal) => {
         const existing = await thread.messages();
         const pending = pendingToolCalls(existing);
@@ -781,7 +818,7 @@ export function createRunner(options: RunnerOptions): Runner {
           initialTurns: turnsSinceLastUser(existing),
           approvedCallId: callId,
         };
-      }, signal);
+      }, signal, runOptions);
     },
 
     async cancelPending() {

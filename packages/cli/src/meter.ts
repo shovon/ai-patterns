@@ -30,6 +30,7 @@ export type MeterContext = MeterStats & {
   readonly modelId?: string;
   readonly sessionFile: string;
   readonly cwd: string;
+  readonly traceparent?: string;
 };
 
 /** JSON payload piped to `--post-turn <cmd>` on `stdin`. */
@@ -53,6 +54,7 @@ export type PostTurnContext = {
   readonly modelId?: string;
   readonly sessionFile: string;
   readonly cwd: string;
+  readonly traceparent?: string;
 };
 
 export const toPostTurnContext = (
@@ -80,6 +82,7 @@ export const toPostTurnContext = (
   ...(ctx.modelId !== undefined && { modelId: ctx.modelId }),
   sessionFile: ctx.sessionFile,
   cwd: ctx.cwd,
+  ...(ctx.traceparent !== undefined && { traceparent: ctx.traceparent }),
 });
 
 /**
@@ -144,6 +147,7 @@ export const postTurnEnvVars = (
   AIP_WILL_CONTINUE: ctx.willContinue ? "1" : "0",
   ...(ctx.endReason !== undefined && { AIP_END_REASON: ctx.endReason }),
   AIP_TOOL_COUNT: String(ctx.toolCount),
+  ...(ctx.traceparent !== undefined && { TRACEPARENT: ctx.traceparent }),
 });
 
 export const MAX_POST_TURN_STDOUT_BYTES = 16 * 1024;
@@ -161,6 +165,8 @@ export type PostTurnHookOutcome =
 export type RunPostTurnHookOptions = {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Propagated `AIP_OBSERVER` value when observers are active. */
+  readonly observerEnv?: string;
 };
 
 const clipStderr = (raw: string): string => {
@@ -197,7 +203,13 @@ export const runPostTurnHook = (
     const isWin = process.platform === "win32";
     const child = spawn(command, {
       cwd: ctx.cwd,
-      env: { ...stripAipEnv(baseEnv), ...postTurnEnvVars(ctx) },
+      env: {
+        ...stripAipEnv(baseEnv),
+        ...(options.observerEnv !== undefined && {
+          AIP_OBSERVER: options.observerEnv,
+        }),
+        ...postTurnEnvVars(ctx),
+      },
       shell: true,
       detached: !isWin,
       windowsHide: true,

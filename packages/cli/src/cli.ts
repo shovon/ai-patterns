@@ -51,6 +51,17 @@ import {
 } from "./io.ts";
 import { defaultLine } from "./meter.ts";
 import {
+  encodeObserverEnv,
+  NOOP_OBSERVER,
+  parseObserverCommand,
+  parseObserverEnv,
+  resolveObserverCommands,
+  startObservers,
+  type ObserverSink,
+  type ResolveObserversOptions,
+  type StartObserversOptions,
+} from "./observer.ts";
+import {
   createRunner,
   type RunnerEvent,
   type RunnerTools,
@@ -64,33 +75,68 @@ import {
   resolveXdgPaths,
 } from "./store.ts";
 import { resolvePresentation, type HarnessTool } from "./tools.ts";
+import {
+  createRunTrace,
+  formatTraceparent,
+  generateSpanId,
+  generateTraceId,
+  parseTraceparent,
+  sanitizePromptInput,
+  type ParsedTraceparent,
+  type RunTrace,
+  type RunTraceOptions,
+  type SanitizedPromptInput,
+  type SanitizedPromptPart,
+  type TraceFields,
+} from "./trace.ts";
 
 export {
   clipTextParts,
+  createRunTrace,
+  encodeObserverEnv,
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
+  formatTraceparent,
+  generateSpanId,
+  generateTraceId,
   loadToolServers,
   mapMcpContentBlocks,
+  NOOP_OBSERVER,
   parseMessagesStdin,
+  parseObserverCommand,
+  parseObserverEnv,
   parsePartsStdin,
   parseToolAssessmentResponse,
   parseToolCommand,
+  parseTraceparent,
+  resolveObserverCommands,
   RollingByteBuffer,
+  sanitizePromptInput,
   serializeRunnerEvent,
+  startObservers,
   staticAssessmentForMcpTool,
   type DoctorInfo,
   type LoadedToolServers,
   type LoadToolServersOptions,
   type McpToolAnnotations,
   type McpToolDefinition,
+  type ObserverSink,
   type ParsedMessagesInput,
+  type ParsedTraceparent,
   type PrintEvent,
   type PrintResult,
   type PrintRunEndEvent,
   type PrintRunStartEvent,
+  type ResolveObserversOptions,
+  type RunTrace,
+  type RunTraceOptions,
+  type SanitizedPromptInput,
+  type SanitizedPromptPart,
   type SerializedNotice,
   type SerializedRunnerEvent,
+  type StartObserversOptions,
+  type TraceFields,
 };
 
 export type {
@@ -125,6 +171,8 @@ export type CliArgs = {
   appendSystem?: string;
   postTurn?: string;
   toolServers?: readonly string[];
+  observers?: readonly string[];
+  noObserver: boolean;
   continueLast: boolean;
   resumeFile?: string;
   noSession: boolean;
@@ -185,6 +233,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       "append-system": { type: "string" },
       "post-turn": { type: "string" },
       "tool-server": { type: "string", multiple: true },
+      observer: { type: "string", multiple: true },
+      "no-observer": { type: "boolean", default: false },
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "string" },
       "no-session": { type: "boolean", default: false },
@@ -225,6 +275,14 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
         })
       : undefined;
 
+  const observers =
+    values.observer !== undefined && values.observer.length > 0
+      ? values.observer.map((raw) => {
+          parseObserverCommand(raw);
+          return raw;
+        })
+      : undefined;
+
   return {
     ...(values.mode !== undefined && { mode: values.mode }),
     ...(values.model !== undefined && { model: values.model }),
@@ -236,6 +294,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       postTurn: values["post-turn"],
     }),
     ...(toolServers !== undefined && { toolServers }),
+    ...(observers !== undefined && { observers }),
+    noObserver: values["no-observer"],
     continueLast: values.continue,
     ...(values.resume !== undefined && { resumeFile: values.resume }),
     noSession: values["no-session"],
@@ -309,6 +369,8 @@ Options:
                              Append to the system prompt (inline text or file path)
       --post-turn <cmd>      Run hook after each completed turn (JSON on stdin + AIP_* env; stdout footer, exit 2 stops)
       --tool-server <cmd>    Persistent stdio MCP tool server (repeatable; wrap remote HTTP MCP servers with a stdio bridge)
+      --observer <cmd>       Persistent stdio NDJSON monitor (repeatable; falls back to AIP_OBSERVER)
+      --no-observer          Disable inherited AIP_OBSERVER / --observer monitors
   -C, --cwd <dir>            Working directory for commands, .env, and session scoping
   -c, --continue             Resume the most recent session for the working directory
       --resume <path>        Resume a specific transcript.json file
@@ -400,6 +462,11 @@ export type RunPrintOptions = {
   readonly emitResult?: boolean;
   readonly emitEvents?: boolean;
   readonly env?: NodeJS.ProcessEnv;
+  readonly observer?: ObserverSink;
+  readonly observerEnv?: string;
+  readonly now?: () => number;
+  readonly makeTraceId?: () => string;
+  readonly makeSpanId?: () => string;
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
@@ -515,13 +582,29 @@ export async function runPrint(
   const writeEvent = (ev: PrintEvent, signal?: AbortSignal, flush = false): Promise<void> =>
     writeStdout(`${JSON.stringify(ev)}\n`, signal, flush);
 
+  const observer = options.observer;
+  const traceEnv = options.env ?? process.env;
+  const runTrace = createRunTrace({
+    ...(traceEnv.TRACEPARENT !== undefined && {
+      traceparent: traceEnv.TRACEPARENT,
+    }),
+    ...(options.now !== undefined && { now: options.now }),
+    ...(options.makeTraceId !== undefined && {
+      makeTraceId: options.makeTraceId,
+    }),
+    ...(options.makeSpanId !== undefined && {
+      makeSpanId: options.makeSpanId,
+    }),
+  });
+
   let entry;
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     stderr.write(`[harness] error: ${errMsg}\n`);
-    if (emitResult || emitEvents) {
+    const endTrace = runTrace.endRun();
+    if (emitResult || emitEvents || observer) {
       let existingMessages: readonly AnyMessage[] | undefined;
       if (emitMessages) {
         try {
@@ -538,9 +621,15 @@ export async function runPrint(
         error: errMsg,
         ...(emitMessages && { messages: existingMessages ?? [] }),
       };
+      const runEndEv: PrintRunEndEvent = {
+        type: "run_end",
+        ...endTrace,
+        ...outcome,
+      };
+      observer?.emit(runEndEv);
       if (emitEvents) {
-        await writeEvent({ type: "run_end", ...outcome }, undefined, true);
-      } else {
+        await writeEvent(runEndEv, undefined, true);
+      } else if (emitResult) {
         await writeResult(outcome);
       }
     }
@@ -567,6 +656,9 @@ export async function runPrint(
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
     ...(options.env !== undefined && { env: options.env }),
+    ...(options.observerEnv !== undefined && {
+      observerEnv: options.observerEnv,
+    }),
   });
 
   const onSignal = (sig: NodeJS.Signals) => {
@@ -587,15 +679,17 @@ export async function runPrint(
   process.on("SIGHUP", onSighup);
 
   log(`[harness] model: ${entry.id}\n`);
+  const runStartEv: PrintRunStartEvent = {
+    type: "run_start",
+    ...runTrace.startRun(),
+    model: entry.id,
+    ...(!ephemeral && { sessionFile }),
+    cwd,
+    input: sanitizePromptInput(fullPrompt),
+  };
+  observer?.emit(runStartEv);
   if (emitEvents) {
-    await writeEvent(
-      {
-        type: "run_start",
-        model: entry.id,
-        ...(!ephemeral && { sessionFile }),
-      },
-      ac.signal,
-    );
+    await writeEvent(runStartEv, ac.signal);
   }
   let inReasoning = false;
   let wroteText = false;
@@ -616,10 +710,13 @@ export async function runPrint(
     for (;;) {
       let pending: ToolCall | undefined;
       for await (const ev of stream) {
-        if (emitEvents && ev.type !== "approval_needed") {
+        if (emitEvents || observer) {
           const serialized = serializeRunnerEvent(ev);
-          if (serialized && serialized.type !== "approval_needed") {
-            await writeEvent(serialized, ac.signal);
+          if (serialized) {
+            observer?.emit(serialized);
+            if (emitEvents && serialized.type !== "approval_needed") {
+              await writeEvent(serialized, ac.signal);
+            }
           }
         }
         switch (ev.type) {
@@ -759,6 +856,7 @@ export async function runPrint(
         pending.id,
         autoApprove ? { kind: "allow" } : printDenyReply,
         ac.signal,
+        { trace: runTrace },
       );
     }
   };
@@ -767,6 +865,23 @@ export async function runPrint(
     status: "done" | "aborted" | "error",
     error?: string,
   ): Promise<void> => {
+    const endTrace = runTrace.endRun();
+    if (observer) {
+      const observerMsgs = emitMessages
+        ? stripForStorage(await runner.messages())
+        : undefined;
+      observer.emit({
+        type: "run_end",
+        ...endTrace,
+        status,
+        text: finalText,
+        model: entry.id,
+        ...(!ephemeral && { sessionFile }),
+        stats: runner.snapshot().stats,
+        ...(error !== undefined && { error }),
+        ...(observerMsgs !== undefined && { messages: observerMsgs }),
+      } satisfies PrintRunEndEvent);
+    }
     if (brokenPipe) return;
     if (emitEvents) {
       const msgs = emitMessages
@@ -775,6 +890,7 @@ export async function runPrint(
       await writeEvent(
         {
           type: "run_end",
+          ...endTrace,
           status,
           text: finalText,
           model: entry.id,
@@ -817,11 +933,12 @@ export async function runPrint(
           persisted.id,
           autoApprove ? { kind: "allow" } : printDenyReply,
           ac.signal,
+          { trace: runTrace },
         ),
       );
     }
     if (!ac.signal.aborted) {
-      await drainStream(runner.run(fullPrompt, ac.signal));
+      await drainStream(runner.run(fullPrompt, ac.signal, { trace: runTrace }));
     }
     if (ac.signal.aborted) {
       log("[harness] aborted.\n");
@@ -1022,6 +1139,20 @@ export async function main(
     configWarnings.push(`failed loading ${modelsFile}: ${overlayError}`);
   }
 
+  let observerCommands: readonly string[] = [];
+  try {
+    observerCommands = resolveObserverCommands({
+      ...(args.observers !== undefined && { cliObservers: args.observers }),
+      noObserver: args.noObserver,
+      env: baseEnv,
+    });
+  } catch (err) {
+    configWarnings.push(
+      `ignoring invalid AIP_OBSERVER: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const observerEnv = encodeObserverEnv(observerCommands);
+
   const envModel = process.env.AI_PATTERNS_MODEL?.trim() || undefined;
   const initialModel = args.model ?? envModel;
 
@@ -1086,6 +1217,7 @@ export async function main(
       const loaded = await loadToolServers(args.toolServers, {
         cwd,
         env: baseEnv,
+        ...(observerEnv !== undefined && { observerEnv }),
         clientVersion: CLI_VERSION,
         signal: startupAc.signal,
       });
@@ -1115,6 +1247,11 @@ export async function main(
     }
     const { tools: activeTools, dispose: disposeTools } =
       await startConfiguredTools();
+    const observer = startObservers(observerCommands, {
+      cwd,
+      env: baseEnv,
+      quiet: args.quiet,
+    });
     let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
     let exitCode = 0;
     try {
@@ -1145,10 +1282,13 @@ export async function main(
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
         env: baseEnv,
+        ...(observerCommands.length > 0 && { observer }),
+        ...(observerEnv !== undefined && { observerEnv }),
       });
       exitCode = exitSignal ? signalExitCode(exitSignal) : 0;
     } finally {
       await disposeTools();
+      await observer.dispose();
       ephemeral?.cleanup();
     }
     process.exit(exitCode);
@@ -1206,6 +1346,11 @@ export async function main(
 
   const { tools: activeTools, dispose: disposeTools } =
     await startConfiguredTools();
+  const observer = startObservers(observerCommands, {
+    cwd,
+    env: baseEnv,
+    quiet: args.quiet,
+  });
   let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
   let exitCode = 0;
   try {
@@ -1243,10 +1388,13 @@ export async function main(
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
         ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
         env: baseEnv,
+        ...(observerCommands.length > 0 && { observer }),
+        ...(observerEnv !== undefined && { observerEnv }),
       },
     );
   } finally {
     await disposeTools();
+    await observer.dispose();
     ephemeral?.cleanup();
   }
   process.exit(exitCode);

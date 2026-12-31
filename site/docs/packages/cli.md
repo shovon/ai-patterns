@@ -15,7 +15,7 @@ Requirements:
 - **Node.js 24+** on **macOS, Linux, or Windows**.
 - A provider API key—set via environment variable, `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or `~/.config/ai-patterns/models.json`.
 
-`@ai-patterns/cli` intentionally omits a built-in TUI and an in-process TypeScript plugin SDK. Instead, `aip` exposes small, composable Unix seams—`stdin`/`stdout` pipes, LF-delimited JSONL RPC, `--post-turn`, read-only `AIP_*` environment variables, and plain `transcript.json` files—so custom TUIs, web/desktop frontends, approval policies, audit logs, context filters, and tools can be composed in any language without forking `packages/cli`.
+`@ai-patterns/cli` intentionally omits a built-in TUI and an in-process TypeScript plugin SDK. Instead, `aip` exposes small, composable Unix seams—`stdin`/`stdout` pipes, LF-delimited JSONL RPC, `--tool-server`, `--post-turn`, `--observer` / `AIP_OBSERVER`, W3C `TRACEPARENT`, read-only `AIP_*` environment variables, and plain `transcript.json` files—so custom TUIs, web/desktop frontends, approval policies, distributed traces, audit logs, context filters, and tools can be composed in any language without forking `packages/cli`.
 
 ## Modes & CLI Reference
 
@@ -37,14 +37,16 @@ Requirements:
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
 | `--tool-server <cmd>` | Persistent stdio MCP tool server (repeatable; `aip` ships with zero built-in tools (`tools: []`); wrap remote HTTP MCP servers with a local stdio bridge such as `mcp-remote`). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
-| `-C`, `--cwd <dir>` | Working directory for `--tool-server`, `--post-turn`, `./.env` credential loading, and XDG session scoping. |
+| `--observer <cmd>` | Persistent stdio NDJSON monitor (repeatable; falls back to `AIP_OBSERVER` env var). Streams timestamped, trace-correlated events (`run_start`, `RunnerEvent`s, `run_end`) to the monitor's `stdin` without touching `stdout`; propagates `AIP_OBSERVER` to `--tool-server` and `--post-turn` children while stripping it inside the observer's own env. |
+| `--no-observer` | Disable all observers, overriding both inherited `AIP_OBSERVER` and `--observer`. |
+| `-C`, `--cwd <dir>` | Working directory for `--tool-server`, `--observer`, `--post-turn`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
 | `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
 | `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Accepts a trailing `user` message or a trailing `model` message plus a positional prompt. |
 | `--emit-messages` | Write the full updated portable `AnyMessage[]` (`stripForStorage`) to `stdout` in one-shot mode (writes nothing to `stdout` on runtime error/abort so shell pipelines stay fail-safe). |
 | `--emit-result` | Write a compact JSON run summary `{ status, text, model?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
-| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ model, sessionFile? }`), canonical `RunnerEvent`s matching `--mode rpc` (with `approval_needed` suppressed), and terminal `run_end` carrying the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
+| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input }`), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
 | `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
 | `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (without it, tool calls fail safe to denying in one-shot mode or pausing with `approval_needed` in `--mode rpc` unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`). |
@@ -54,7 +56,7 @@ Requirements:
 
 - **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
 - **`1`:** Invalid flags, missing prompt/stdin, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
-- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in one-shot mode), after tearing down any running `--tool-server` or `--post-turn` subprocess trees and rolling back dangling turns via `withPromptGuard()`.
+- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in one-shot mode), after tearing down any running `--tool-server`, `--observer`, or `--post-turn` subprocess trees and rolling back dangling turns via `withPromptGuard()`.
 
 ## Custom Approval Policies (`--mode rpc`)
 
@@ -240,7 +242,7 @@ Every `--post-turn` subprocess receives these 13 shared read-only environment va
 | `AIP_DOLLARS` / `AIP_MAX_DOLLARS` | Cumulative session spend (`toFixed(4)`) and USD spend cap |
 | `AIP_ELAPSED_MS` / `AIP_MODEL` | Elapsed session time in ms and active model ref (omitted when unset) |
 
-`--post-turn` hooks additionally receive three turn-outcome environment variables plus the full `PostTurnContext` JSON object on `stdin` (`turn`, `sessionTurn`, `maxTurns`, `willContinue`, `endReason`, `toolCount`, `context`, `contextWindow`, `in`, `cached`, `out`, `dollars`, `maxDollars`, `elapsedMs`, `modelId`, `sessionFile`, `cwd`):
+`--post-turn` hooks additionally receive turn-outcome environment variables (`AIP_WILL_CONTINUE`, `AIP_END_REASON`, `AIP_TOOL_COUNT`), W3C `TRACEPARENT` (run-scoped), active `AIP_OBSERVER` (when observers are enabled), and the full `PostTurnContext` JSON object on `stdin` (`turn`, `sessionTurn`, `maxTurns`, `willContinue`, `endReason`, `toolCount`, `context`, `contextWindow`, `in`, `cached`, `out`, `dollars`, `maxDollars`, `elapsedMs`, `modelId`, `sessionFile`, `cwd`, `traceparent?`):
 
 | Variable | Value |
 | --- | --- |
@@ -570,10 +572,10 @@ aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp" --auto-approve
 
 | Concern | Behavior |
 | --- | --- |
-| **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped. |
+| **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped (passing active `AIP_OBSERVER` when observers are enabled). |
 | **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
 | **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams exclusively from MCP `notifications/progress` and `notifications/message`. |
-| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId? } } }`. Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
+| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }`. Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
 | **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
 | **Annotations & `aip/assess`** | Static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback). |
 | **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across RPC `new_session` and `load_session`, never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
@@ -596,9 +598,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"bash","description":"Run a bash command","inputSchema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]}}\n' "$id" ;;
     tools/call)
       cmd=$(jq -r '.params.arguments.command // empty' <<<"$line")
+      tp=$(jq -r '.params._meta.aip.traceparent // empty' <<<"$line")
       if [ -z "$cmd" ]; then
         out="missing command"; err=true
-      elif out=$(bash -c "$cmd" </dev/null 2>&1); then
+      elif out=$(TRACEPARENT="${tp:-${TRACEPARENT:-}}" bash -c "$cmd" </dev/null 2>&1); then
         err=false
       else
         err=true
@@ -641,6 +644,176 @@ printf '%s\n' packages/cli/src/cli.ts packages/cli/src/tool-server.ts packages/c
   | xargs -P 3 -I{} sh -c 'cat "$1" | aip -q --max-turns 1 "Review $1 for edge cases"' _ {}
 ```
 
+## Observability & Distributed Tracing (`--observer`, `TRACEPARENT`)
+
+`@ai-patterns/cli` ships with zero OpenTelemetry or vendor observability SDKs. Instead, every serialized event across `--emit-events`, `--mode rpc`, and `--observer` carries `ts` (epoch ms), `traceId`, `spanId`, and `parentSpanId`, and `aip` pairs standard W3C `TRACEPARENT` propagation with a persistent stdio `--observer <cmd>` (or `AIP_OBSERVER`) monitor seam.
+
+### Persistent Stdio Monitors (`--observer <cmd>`, `AIP_OBSERVER`, `--no-observer`)
+
+`--observer <cmd>` mirrors `--tool-server <cmd>` for read-only observability sinks (OTLP/HTTP JSON, Braintrust, Langfuse, Jaeger, SQLite, or `@ai-patterns/spans` viewers):
+
+- **Precedence:** `--no-observer` (disables all monitors) > repeatable `--observer <cmd>` > `AIP_OBSERVER` env var.
+- **Multi-observer env propagation:** When observers are active, `aip` exports `AIP_OBSERVER` into `--tool-server` and `--post-turn` subprocesses (plain command string for 1 observer, JSON string array `["cmd1","cmd2"]` when multiple are active) so nested child `aip` invocations inherit the exact same monitors automatically. Inside each observer's own env, `aip` strips all `AIP_*` vars (including `AIP_OBSERVER`) to prevent recursion while preserving host env vars such as `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`.
+- **Full NDJSON stream without touching `stdout`:** Each monitor receives the complete LF-delimited event stream (`run_start` with sanitized prompt `input` omitting raw base64 `FilePart.data`, all `RunnerEvent`s including `text_delta`/`reasoning_delta`/`tool_output` for exact TTFT, and terminal `run_end`) on `stdin`, leaving one-shot `stdout` pure text or `--emit-messages` JSON.
+- **Fail-soft lifecycle:** Monitors stay warm across prompts and sessions in `--mode rpc`, drop records with a single `stderr` warning if `stdin` stalls past the bounded queue (`4 MiB`), never fail or block the agent run on crash, and receive `stdin` EOF with a `2s` flush grace window on exit before `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows).
+
+### W3C `TRACEPARENT` & Span Hierarchy
+
+`aip` reads W3C `TRACEPARENT` (`00-<32-hex-traceId>-<16-hex-parentSpanId>-<2-hex-flags>`) from the environment (or an optional `traceparent` field on an RPC `prompt` command), or mints a fresh `traceId` per run/prompt when absent or malformed:
+
+- **Run (`invoke_agent`):** `run_start` / `run_end` carry `spanId = runSpanId` and optional `parentSpanId`. In `--mode rpc`, `{ traceId, runSpanId }` persists across `approval_needed` → `resume` pauses and resets on each new `prompt`, `cancel_pending`, `new_session`, or `load_session`.
+- **Model turns (`chat`) & tool calls (`execute_tool`):** Each `turn_start` and `tool_start` mints a child `spanId` with `parentSpanId = runSpanId`; `notice` events attach to the active span.
+- **Child propagation:** `tools/call` forwards `params._meta.aip.traceparent` carrying the active tool call's `spanId` (which `aip-bash-mcp` exports as `TRACEPARENT` into child commands), and `--post-turn` receives the run-scoped `TRACEPARENT` in env and `stdin` JSON. Any nested child `aip` (or OTel-aware script) attaches directly beneath the calling tool span.
+
+### Reference Zero-Dependency OTLP/HTTP JSON Monitor (`aip-otel`)
+
+Because OTLP/HTTP JSON is plain JSON over `fetch()`, any OTLP backend (Jaeger, Grafana Tempo, Braintrust, Langfuse, Honeycomb, Arize Phoenix, or a local `otel-collector`) works with a ~70-line zero-dependency Node script:
+
+```js
+#!/usr/bin/env node
+// ~/.local/bin/aip-otel (chmod +x) — zero-dep OTLP/HTTP JSON monitor for `aip --observer`
+import { StringDecoder } from "node:string_decoder";
+
+const rawEndpoint =
+  process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+if (!rawEndpoint) process.exit(0);
+const endpoint = rawEndpoint.endsWith("/v1/traces")
+  ? rawEndpoint
+  : `${rawEndpoint.replace(/\/+$/, "")}/v1/traces`;
+
+const headers = { "content-type": "application/json" };
+for (const pair of (process.env.OTEL_EXPORTER_OTLP_HEADERS ?? "").split(",")) {
+  const eq = pair.indexOf("=");
+  if (eq > 0) {
+    headers[pair.slice(0, eq).trim()] = decodeURIComponent(pair.slice(eq + 1).trim());
+  }
+}
+const serviceName = process.env.OTEL_SERVICE_NAME?.trim() || "aip";
+const capture = process.env.OTEL_CAPTURE_CONTENT !== "false";
+const ns = (ms) => String(BigInt(Math.trunc(ms)) * 1_000_000n);
+const attr = (k, v) =>
+  typeof v === "number"
+    ? Number.isInteger(v)
+      ? { key: k, value: { intValue: String(v) } }
+      : { key: k, value: { doubleValue: v } }
+    : typeof v === "boolean"
+      ? { key: k, value: { boolValue: v } }
+      : { key: k, value: { stringValue: String(v) } };
+
+const openRuns = new Map();
+const openTurns = new Map();
+const openTools = new Map();
+const inFlight = new Set();
+
+const ship = (span) => {
+  const body = JSON.stringify({
+    resourceSpans: [{
+      resource: { attributes: [attr("service.name", serviceName)] },
+      scopeSpans: [{ scope: { name: "aip-otel" }, spans: [span] }],
+    }],
+  });
+  const p = fetch(endpoint, { method: "POST", headers, body }).catch(() => {});
+  inFlight.add(p);
+  p.finally(() => inFlight.delete(p));
+};
+
+const handle = (ev) => {
+  if (ev.type === "run_start") {
+    openRuns.set(ev.spanId, { ...ev, events: [] });
+  } else if (ev.type === "turn_start") {
+    openTurns.set(ev.spanId, { ...ev, text: "", events: [] });
+  } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta" || ev.type === "tool_call") && openTurns.has(ev.spanId)) {
+    const t = openTurns.get(ev.spanId);
+    if (t.ttftMs === undefined) t.ttftMs = ev.ts - t.ts;
+    if (ev.type === "text_delta" && capture) t.text += ev.text;
+  } else if (ev.type === "notice") {
+    const target = openTurns.get(ev.spanId) ?? openRuns.get(ev.spanId);
+    target?.events.push({ timeUnixNano: ns(ev.ts), name: ev.notice.type });
+  } else if (ev.type === "turn_end" && openTurns.has(ev.spanId)) {
+    const t = openTurns.get(ev.spanId);
+    openTurns.delete(ev.spanId);
+    const attrs = [attr("gen_ai.operation.name", "chat"), attr("aip.turn", t.turn)];
+    if (t.ttftMs !== undefined) attrs.push(attr("gen_ai.client.ttft_ms", t.ttftMs));
+    if (ev.end?.model) attrs.push(attr("gen_ai.response.model", ev.end.model));
+    if (ev.end?.usage?.input !== undefined) attrs.push(attr("gen_ai.usage.input_tokens", ev.end.usage.input));
+    if (ev.end?.usage?.output !== undefined) attrs.push(attr("gen_ai.usage.output_tokens", ev.end.usage.output));
+    if (ev.end?.usage?.cacheRead) attrs.push(attr("gen_ai.usage.cache_read.input_tokens", ev.end.usage.cacheRead));
+    if (capture && t.text) attrs.push(attr("gen_ai.output.text", t.text.slice(0, 8000)));
+    ship({
+      traceId: ev.traceId, spanId: ev.spanId, parentSpanId: ev.parentSpanId,
+      name: `chat turn ${t.turn}`, kind: 3,
+      startTimeUnixNano: ns(t.ts), endTimeUnixNano: ns(ev.ts),
+      attributes: attrs, events: t.events, status: { code: 1 },
+    });
+  } else if (ev.type === "tool_start") {
+    openTools.set(ev.spanId, ev);
+  } else if (ev.type === "tool_done") {
+    const start = openTools.get(ev.spanId);
+    openTools.delete(ev.spanId);
+    const attrs = [
+      attr("gen_ai.operation.name", "execute_tool"),
+      attr("gen_ai.tool.name", ev.call.name),
+      attr("gen_ai.tool.call.id", ev.call.id),
+      attr("aip.tool.denied", Boolean(ev.denied)),
+    ];
+    if (capture) {
+      attrs.push(attr("gen_ai.tool.call.arguments", JSON.stringify(ev.call.input ?? {}).slice(0, 4000)));
+      attrs.push(attr("gen_ai.tool.call.result", String(ev.output ?? "").slice(0, 4000)));
+    }
+    ship({
+      traceId: ev.traceId, spanId: ev.spanId, parentSpanId: ev.parentSpanId,
+      name: `execute_tool ${ev.call.name}`, kind: 1,
+      startTimeUnixNano: ns(start?.ts ?? ev.ts), endTimeUnixNano: ns(ev.ts),
+      attributes: attrs, status: ev.ok ? { code: 1 } : { code: 2, message: ev.denied ? "denied" : "tool error" },
+    });
+  } else if (ev.type === "run_end" && openRuns.has(ev.spanId)) {
+    const r = openRuns.get(ev.spanId);
+    openRuns.delete(ev.spanId);
+    const attrs = [
+      attr("gen_ai.operation.name", "invoke_agent"),
+      attr("gen_ai.request.model", r.model),
+      attr("aip.status", ev.status),
+      attr("aip.cost.usd", ev.stats?.dollars ?? 0),
+    ];
+    if (capture && r.input !== undefined) {
+      attrs.push(attr("aip.input", typeof r.input === "string" ? r.input.slice(0, 8000) : JSON.stringify(r.input).slice(0, 8000)));
+    }
+    ship({
+      traceId: ev.traceId, spanId: ev.spanId, ...(r.parentSpanId ? { parentSpanId: r.parentSpanId } : {}),
+      name: `invoke_agent ${r.model}`, kind: 1,
+      startTimeUnixNano: ns(r.ts), endTimeUnixNano: ns(ev.ts),
+      attributes: attrs, events: r.events,
+      status: ev.status === "error" ? { code: 2, message: ev.error ?? "error" } : { code: 1 },
+    });
+  }
+};
+
+const dec = new StringDecoder("utf8");
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += dec.write(chunk);
+  for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (line) try { handle(JSON.parse(line)); } catch {}
+  }
+});
+process.stdin.on("end", async () => {
+  buf += dec.end();
+  if (buf.trim()) try { handle(JSON.parse(buf.trim())); } catch {}
+  await Promise.allSettled([...inFlight]);
+});
+```
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:4318"
+export AIP_OBSERVER="aip-otel"
+
+# Ambiently trace plain commands, pipelines, persistent RPC, and nested child aip runs
+aip --tool-server aip-bash-mcp --auto-approve "Review auth.ts and rpc.ts"
+```
+
 ## Custom Frontends (`--mode rpc`)
 
 Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor plugins, web UIs, or chat bots. `aip` owns model catalog resolution (`models.json`), cross-vendor `cleaned()`, transient/empty retries, HTTP `400` transcript rollback, metering, XDG session persistence, and subprocess tree cleanup; the frontend only reads and writes LF-delimited JSONL.
@@ -649,13 +822,13 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029` inside JSON strings).
 - **Correlation:** Every command accepts an optional string `id` echoed on its `{"type":"response","id"?:...,"command":...,"ok":true,"data"?:...}` or `{"type":"response","id"?:...,"command"?:...,"ok":false,"error":...}` record.
-- **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", model, sessionId, sessionFile?, cwd }`, omitting `sessionFile` under `--no-session`), canonical `RunnerEvent`s, and a terminal `run_end`. Overlapping runs reject with `ok: false`.
+- **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", ts, traceId, spanId, parentSpanId?, model, sessionId, sessionFile?, cwd, input? }`, omitting `sessionFile` under `--no-session` and `input` on `resume`), canonical `RunnerEvent`s (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`), and a terminal `run_end`. Overlapping runs reject with `ok: false`.
 - **Shutdown on `stdin` EOF:** Closing `stdin` triggers server shutdown and aborts any active run, so clients must keep `stdin` open until the terminal `run_end` arrives before closing it.
 
 | Direction | Records |
 | --- | --- |
-| **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`), `resume` (`callId`, `reply`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
-| **Events (`stdout`)** | `run_start` (`model`, `sessionId`, `sessionFile?`, `cwd`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
+| **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`, optional `traceparent?: string`), `resume` (`callId`, `reply`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
+| **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
 
 ## XDG Storage & Environment Isolation
 
@@ -664,7 +837,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 | `~/.config/ai-patterns/models.json` | Provider/model overlay merged over `BUILTIN_CATALOG` ([Pluggable Model Catalogs](/patterns/model-catalog)) |
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
 
-`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `--tool-server` or `--post-turn` subprocesses. Both inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; wrap `aip` with `env -i` or a container for stricter env isolation).
+`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `--tool-server`, `--observer`, or `--post-turn` subprocesses. All three inherit that pre-`./.env` host environment with inherited parent `AIP_*` metadata vars stripped; when observers are active, `aip` propagates `AIP_OBSERVER` to `--tool-server` and `--post-turn` (so nested child `aip` runs attach automatically) while stripping `AIP_OBSERVER` inside observer subprocesses themselves to prevent recursion. Wrap `aip` with `env -i` or a container for stricter env isolation.
 
 ## Composition Boundaries & Building Your Own Harness
 
