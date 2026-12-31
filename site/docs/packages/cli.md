@@ -574,7 +574,7 @@ aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp" --auto-approve
 | **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
 | **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams exclusively from MCP `notifications/progress` and `notifications/message`. |
 | **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId? } } }`. Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
-| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (`Esc`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
+| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
 | **Annotations & `aip/assess`** | Static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback). |
 | **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across RPC `new_session` and `load_session`, never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
 
@@ -629,7 +629,7 @@ fi
 rg --no-heading --line-number -- "$1" src/
 ```
 
-*(By default, `--tool-server` tool calls prompt for approval unless `--auto-approve` is enabled, approved via an `--mode rpc` wrapper, or assessed as `concern: "none"` by a server implementing `aip/assess`.)*
+*(By default, `--tool-server` tool calls are denied in one-shot mode or pause with `approval_needed` in `--mode rpc` unless `--auto-approve` is enabled, approved via an `--mode rpc` wrapper, or assessed as `concern: "none"` by a server implementing `aip/assess`.)*
 
 ### Shell Pipelines, `make`, and Parallel Fan-Out (`xargs`)
 
@@ -649,7 +649,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 
 - **Framing:** Strict `\n`-delimited JSON lines (strip optional trailing `\r`; do not split on Unicode `U+2028`/`U+2029` inside JSON strings).
 - **Correlation:** Every command accepts an optional string `id` echoed on its `{"type":"response","id"?:...,"command":...,"ok":true,"data"?:...}` or `{"type":"response","id"?:...,"command"?:...,"ok":false,"error":...}` record.
-- **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", model, sessionId, sessionFile?, cwd }`), canonical `RunnerEvent`s, and a terminal `run_end`. Overlapping runs reject with `ok: false`.
+- **Streaming lifecycle:** `prompt` and `resume` emit an immediate `ok: true` response ACK, followed by `run_start` (`{ type: "run_start", model, sessionId, sessionFile?, cwd }`, omitting `sessionFile` under `--no-session`), canonical `RunnerEvent`s, and a terminal `run_end`. Overlapping runs reject with `ok: false`.
 - **Shutdown on `stdin` EOF:** Closing `stdin` triggers server shutdown and aborts any active run, so clients must keep `stdin` open until the terminal `run_end` arrives before closing it.
 
 | Direction | Records |

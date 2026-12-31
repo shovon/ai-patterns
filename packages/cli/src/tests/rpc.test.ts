@@ -654,7 +654,7 @@ test("RPC keyless startup, list_models, process-scoped set_model with cross-vend
       await hEmpty.close();
     }
 
-    // 2. Cross-vendor set_model cleans foreign native parts and does NOT mutate settings.json.
+    // 2. Cross-vendor set_model cleans foreign native parts.
     let turn = 0;
     const { catalog, seenNative } = makeFakeCatalog(async function* (providerId) {
       turn++;
@@ -1211,6 +1211,37 @@ test("issue #386: RPC run_start omits sessionFile when ephemeral and includes it
       assert.equal(start3.sessionFile, resolve(savedFile));
     } finally {
       await h.close();
+    }
+
+    // Programmatic { ephemeral: true } without createSessionFile: new_session falls back
+    // to a persisted XDG session file, so run_start must include sessionFile.
+    const hNoFactory = createTestHarness(catalog, env.xdgPaths, {
+      cwd: env.cwd,
+      sessionFile: join(env.dir, "ephemeral-only.json"),
+      ephemeral: true,
+      initialModel: "anthropic",
+    });
+    try {
+      const mInit = hNoFactory.mark();
+      assert.equal((await hNoFactory.send({ type: "prompt", input: "ephemeral" })).ok, true);
+      const rInit = await hNoFactory.waitForRunEnd(mInit);
+      const sInit = rInit.events.find((e) => e.type === "run_start");
+      assert.ok(sInit && sInit.type === "run_start");
+      assert.equal("sessionFile" in sInit, false);
+
+      const newRes = await hNoFactory.send({ type: "new_session" });
+      assert.equal(newRes.ok, true);
+      const newSessionData = newRes.data as { sessionId: string; sessionFile: string };
+      assert.equal(newSessionData.sessionFile, resolve(newSessionData.sessionFile));
+
+      const mPersisted = hNoFactory.mark();
+      assert.equal((await hNoFactory.send({ type: "prompt", input: "persisted" })).ok, true);
+      const rPersisted = await hNoFactory.waitForRunEnd(mPersisted);
+      const sPersisted = rPersisted.events.find((e) => e.type === "run_start");
+      assert.ok(sPersisted && sPersisted.type === "run_start");
+      assert.equal(sPersisted.sessionFile, newSessionData.sessionFile);
+    } finally {
+      await hNoFactory.close();
     }
   } finally {
     env.cleanup();

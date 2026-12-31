@@ -276,7 +276,7 @@ const formatAuthLabel = (
       base = envVar ? `env ($${envVar})` : "env";
       break;
     case "auth":
-      base = "auth.json";
+      base = "stored auth";
       break;
     case "config":
       base = "models.json";

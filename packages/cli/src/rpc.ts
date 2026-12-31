@@ -519,11 +519,14 @@ export function createRpcServer(
 
       case "new_session": {
         if (activeRun) return fail("cannot switch session while a run is active");
-        sessionFile = options.createSessionFile
-          ? options.createSessionFile()
-          : newSessionFile(cwd, xdgPaths);
+        const hasCustomFactory = options.createSessionFile !== undefined;
+        sessionFile = resolve(
+          hasCustomFactory
+            ? options.createSessionFile!()
+            : newSessionFile(cwd, xdgPaths),
+        );
         sessionId = basename(sessionFile, ".json");
-        sessionEphemeral = options.ephemeral ?? false;
+        sessionEphemeral = hasCustomFactory ? (options.ephemeral ?? false) : false;
         runner = makeRunner(sessionFile);
         return sendOk("new_session", id, { sessionId, sessionFile });
       }
