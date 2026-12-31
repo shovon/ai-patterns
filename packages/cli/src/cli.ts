@@ -21,7 +21,7 @@ import {
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
-import { cleanEnv, createBashTool } from "./bash.ts";
+import { createBashTool } from "./bash.ts";
 import {
   formatDoctorReport,
   formatModelsList,
@@ -322,6 +322,23 @@ export const assertSupportedPlatform = (
 export type DotEnvResult = {
   readonly loaded: boolean;
   readonly error?: string;
+};
+
+/**
+ * Snapshots the host environment before loading workspace `.env`, omitting any
+ * inherited `AIP_*` metadata variables from a parent `aip` process so nested
+ * invocations never forward stale session/turn state into their own children.
+ */
+export const snapshotHostEnv = (
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined && !key.startsWith("AIP_")) {
+      env[key] = value;
+    }
+  }
+  return env;
 };
 
 export const loadDotEnvIfPresent = (cwd = process.cwd()): DotEnvResult => {
@@ -967,9 +984,8 @@ export async function main(
 
   // Snapshot the host environment BEFORE loading workspace `.env` so project
   // `.env` files can supply provider credentials without poisoning XDG paths
-  // or subprocess shell variables (`PAGER`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
-  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
-  const shellEnv = cleanEnv(undefined, undefined, baseEnv);
+  // or subprocess environments (`NODE_OPTIONS`, `PYTHONPATH`, `HTTP_PROXY`, etc.).
+  const baseEnv = snapshotHostEnv(process.env);
   const dotEnv = loadDotEnvIfPresent(cwd);
   const xdgPaths = resolveXdgPaths(baseEnv);
   const modelsFile = args.modelsFile
@@ -1042,7 +1058,7 @@ export async function main(
   }
 
   const defaultTools: readonly HarnessTool[] = [
-    createBashTool({ cwd, env: shellEnv }),
+    createBashTool({ cwd, env: baseEnv }),
   ];
 
   // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.

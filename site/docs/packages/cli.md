@@ -242,7 +242,7 @@ Every `bash` tool call and `--post-turn` subprocess receives these 13 shared rea
 `--post-turn` runtime rules:
 
 - **Trigger timing:** Fires once per completed model turn after flushing `transcript.json`. Skips partial approval pauses until the final pending tool call finishes, and skips cancelled pending approvals.
-- **Environment:** Inherits the host environment snapshotted *before* loading `./.env` from `--cwd` (no workspace `.env` secrets or overrides; `bash` tool calls remain on strict `cleanEnv`).
+- **Environment:** Inherits the host environment snapshotted *before* loading `./.env` from `--cwd` (omitting inherited parent `AIP_*` vars and excluding workspace `.env` secrets or overrides—identical to `bash` tool subprocesses).
 - **Exit codes & visibility:** Exit `0` continues (reconciling disk edits and optional `stdout` footer); exit `2` reconciles disk edits and throws `HookStopError` regardless of `willContinue` (keeping the committed turn intact); any other non-zero exit, timeout, or stdout overflow fails soft and emits a `post_turn_error` notice (written to `stderr` even under `-q`, rendered yellow in TUI, and emitted as an `RpcNotice` in `--mode rpc`). Invalid hook edits to `$AIP_SESSION_FILE` revert silently on disk and emit `transcript_reverted` to the user without blaming the model in `ToolResult`.
 - **Resource caps & cancellation:** `5000 ms` timeout (with detached process-group `SIGTERM` → `SIGKILL` teardown), `16 KiB` stdout cap (trimmed output truncated at `4096` characters), `4 KiB` stderr cap, and immediate PGID teardown on `SIGINT`/`SIGTERM`/RPC `abort` (skipping reconciliation and suppressing `post_turn_error`).
 
@@ -596,7 +596,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
 | `~/.local/share/ai-patterns/history.json` | Persistent TUI Up-arrow prompt input history (`0600`) |
 
-`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking secrets/overrides into `bash` subprocesses (`cleanEnv`).
+`aip` snapshots the host environment before loading `./.env` from `--cwd` (stripping any inherited parent `AIP_*` metadata vars), so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash` or `--post-turn` subprocesses. Both `bash` and `--post-turn` inherit that pre-`./.env` host environment directly (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
 
 ## Composition Boundaries & Building Your Own Harness
 
