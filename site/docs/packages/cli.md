@@ -12,7 +12,7 @@ npm install -g @ai-patterns/cli
 
 Requirements:
 
-- **Node.js 24+** on **macOS or Linux** (on Windows, run inside **WSL**).
+- **Node.js 24+** on **macOS, Linux, or Windows**.
 - A provider API key—set via environment variable or `./.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or saved inside the TUI via `/model` or `/login` (`~/.config/ai-patterns/auth.json`, mode `0600`).
 
 `@ai-patterns/cli` intentionally omits an in-process TypeScript plugin SDK. Instead, `aip` exposes small, composable Unix seams—`stdin`/`stdout` pipes, LF-delimited JSONL RPC, `--post-turn`, read-only `AIP_*` environment variables, and plain `transcript.json` files—so custom approval policies, audit logs, context filters, tools, and frontends can be composed in any language without forking `packages/cli`.
@@ -38,8 +38,8 @@ Requirements:
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
-| `--tool-server <cmd>` | Persistent stdio MCP tool server (repeatable; replaces the default `bash` tool when passed; wrap remote HTTP MCP servers with a local stdio bridge such as `mcp-remote`). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
-| `-C`, `--cwd <dir>` | Working directory for `bash`, `--tool-server`, `./.env` credential loading, and XDG session scoping. |
+| `--tool-server <cmd>` | Persistent stdio MCP tool server (repeatable; `aip` ships with zero built-in tools (`tools: []`); wrap remote HTTP MCP servers with a local stdio bridge such as `mcp-remote`). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
+| `-C`, `--cwd <dir>` | Working directory for `--tool-server`, `--post-turn`, `./.env` credential loading, and XDG session scoping. |
 | `-c`, `--continue` / `--resume <path>` | Resume the most recent session for `--cwd` or a specific existing `transcript.json` file (mutually exclusive). |
 | `--no-session` | Run ephemerally without saving a persistent session file under `~/.local/share/ai-patterns/sessions/<cwd-slug>/` (uses a private temp file cleaned up on exit so `$AIP_SESSION_FILE` and `--post-turn` still work; mutually exclusive with `-c`/`--resume`). |
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
@@ -49,26 +49,30 @@ Requirements:
 | `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in `-p` mode: `run_start` (`{ model, sessionFile? }`), canonical `RunnerEvent`s matching `--mode rpc` (with `approval_needed` suppressed), and terminal `run_end` carrying the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
 | `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
-| `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (default policy allows strict `cwd`-scoped read-only commands and asks/denies mutating ones). |
+| `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (without it, tool calls fail safe to prompting/denying unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`). |
 | `--models-file <path>` | Override the `models.json` overlay path (default `~/.config/ai-patterns/models.json`). |
 
 ### Exit Codes
 
 - **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
 - **`1`:** Invalid flags, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
-- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in `-p`), after tearing down any running `bash` child process group (`SIGTERM` → `SIGKILL`) and rolling back dangling turns via `withPromptGuard()`.
+- **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in `-p`), after tearing down any running `--tool-server` or `--post-turn` subprocess trees and rolling back dangling turns via `withPromptGuard()`.
 
 ## Custom Approval Policies (`--mode rpc`)
 
-Without `--auto-approve`, `aip --mode rpc` auto-allows its built-in `cwd`-scoped read-only commands and pauses before every other `bash` call by emitting an `approval_needed` event followed by `run_end` (`status: "approval_needed"`). An outer wrapper can evaluate the command with any external policy engine (shell rules, Python, OPA, repository allowlists) and send `resume` back on `stdin`.
+Without `--auto-approve`, `aip --mode rpc` fails safe by pausing before tool calls (`approval_needed` followed by `run_end` with `status: "approval_needed"`), unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`. An outer wrapper can evaluate the pending call with any external policy engine (shell rules, Python, OPA, repository allowlists) and send `resume` back on `stdin`.
 
 ```js
-// approve-policy.mjs — spawn `aip --mode rpc` with a custom command policy
+// approve-policy.mjs — spawn `aip --mode rpc` with a shell tool server and custom policy
 import { spawn } from "node:child_process";
 
-const child = spawn("aip", ["--mode", "rpc", "--model", "anthropic"], {
-  stdio: ["pipe", "pipe", "inherit"],
-});
+const child = spawn(
+  "aip",
+  ["--mode", "rpc", "--tool-server", "aip-bash-mcp", "--model", "anthropic"],
+  {
+    stdio: ["pipe", "pipe", "inherit"],
+  },
+);
 
 const send = (cmd) => child.stdin.write(`${JSON.stringify(cmd)}\n`);
 
@@ -145,14 +149,15 @@ Send `{"type":"cancel_pending"}` instead of `resume` to cancel the paused tool c
 
 ## Per-Turn Hooks, Telemetry, Compaction & Out-of-Band Prompts (`--post-turn`, `--append-system`, `AIP_*`)
 
-`aip` starts with a neutral default system prompt (single `bash` tool + `cwd`) and leaves tool results clean by default. Combine `--system` / `--append-system` with `--post-turn <cmd>` to compose per-turn telemetry, logging, out-of-band compaction, and stop guards in any language.
+`aip` ships with zero built-in tools (`tools: []`), starts with a neutral default system prompt (`cwd` only when no tools are attached), and leaves tool results clean by default. Combine `--tool-server`, `--system` / `--append-system`, and `--post-turn <cmd>` to compose tools, per-turn telemetry, logging, out-of-band compaction, and stop guards in any language.
 
 ### Dynamic Compaction Nudge via `--post-turn`
 
-`--post-turn <cmd>` runs `<cmd>` via `bash -c` after every completed model turn—tool turns (once all tool calls in the batch complete), non-tool final turns, and server-side `pause` turns—after flushing `transcript.json` to disk. It pipes `PostTurnContext` JSON onto `stdin` and exports `AIP_*` environment variables. When `willContinue` is `true` and the trailing message is a `tool` message, non-empty trimmed `stdout` is appended to the final `ToolResult`; otherwise nothing is injected.
+`--post-turn <cmd>` runs `<cmd>` via the platform shell (`shell: true` — `/bin/sh` on POSIX, `cmd.exe` on Windows; on Linux distributions where `/bin/sh` is `dash`, wrap bash-specific syntax such as `[[ ... ]]`, `<<<`, arrays, or `pipefail` in a `#!/usr/bin/env bash` script or explicit `bash -c ...`) after every completed model turn—tool turns (once all tool calls in the batch complete), non-tool final turns, and server-side `pause` turns—after flushing `transcript.json` to disk. It pipes `PostTurnContext` JSON onto `stdin` and exports `AIP_*` environment variables. When `willContinue` is `true` and the trailing message is a `tool` message, non-empty trimmed `stdout` is appended to the final `ToolResult`; otherwise nothing is injected.
 
 ```sh
 aip \
+  --tool-server aip-bash-mcp \
   --append-system ~/.config/ai-patterns/freehand.md \
   --post-turn 'node -e '\''
     const ctx = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -172,7 +177,7 @@ aip \
 Exit `0` with empty `stdout` to record per-turn JSONL metrics (including final non-tool turns and their output tokens/spend) without injecting extra tokens into model context:
 
 ```sh
-aip -p -q --auto-approve \
+aip -p -q --tool-server aip-bash-mcp --auto-approve \
   --post-turn 'cat >> /tmp/aip-turns.jsonl' \
   "Audit packages/cli/src for unused exports"
 ```
@@ -184,7 +189,7 @@ Because `aip` flushes `transcript.json` to disk *before* invoking `--post-turn` 
 Return exit code `2` from `--post-turn` to stop the run cleanly (`HookStopError`, preserving the already-committed turn; `-p` exits `1`, RPC emits `run_end` with `status: "error"`). Exit `2` applies on every turn—including final turns for CI/policy gates—so loop-only budget guards that want final answers to finish cleanly add a one-line `AIP_WILL_CONTINUE` check:
 
 ```sh
-aip -p --auto-approve \
+aip -p --tool-server aip-bash-mcp --auto-approve \
   --post-turn '[ "$AIP_WILL_CONTINUE" = 0 ] && exit 0; [ "$AIP_CONTEXT_TOKENS" -gt 150000 ] && { echo "context cap exceeded" >&2; exit 2; }; exit 0' \
   "Refactor packages/cli"
 ```
@@ -213,15 +218,16 @@ console.log(
 
 ```sh
 aip \
+  --tool-server aip-bash-mcp \
   --append-system ~/.config/ai-patterns/freehand.md \
   --post-turn ~/.config/ai-patterns/freehand-meter.mjs
 ```
 
-*(Because `$AIP_SESSION_FILE` lives under `~/.local/share/ai-patterns/sessions/…` outside `--cwd` and uses `$` shell expansion, `bash` commands touching it prompt for approval unless `--auto-approve` is enabled or approved over `--mode rpc`. Alternatively, perform compaction directly inside `--post-turn`.)*
+*(Have your shell tool server forward `params._meta.aip.sessionFile` as `AIP_SESSION_FILE` if the model edits the transcript itself, or perform compaction out-of-band directly inside `--post-turn` without spending a model turn or hitting approval prompts.)*
 
 ### `--post-turn` Runtime Contract & `AIP_*` Environment Variables
 
-Every `bash` tool call and `--post-turn` subprocess receives these 13 shared read-only environment variables:
+Every `--post-turn` subprocess receives these 13 shared read-only environment variables (`--tool-server` MCP servers receive the same 13 fields per call under `params._meta.aip`):
 
 | Variable | Value |
 | --- | --- |
@@ -232,7 +238,7 @@ Every `bash` tool call and `--post-turn` subprocess receives these 13 shared rea
 | `AIP_DOLLARS` / `AIP_MAX_DOLLARS` | Cumulative session spend (`toFixed(4)`) and USD spend cap |
 | `AIP_ELAPSED_MS` / `AIP_MODEL` | Elapsed session time in ms and active model ref (omitted when unset) |
 
-`--post-turn` hooks additionally receive three turn-outcome environment variables (omitted from `bash` tool calls) plus the full `PostTurnContext` JSON object on `stdin` (`turn`, `sessionTurn`, `maxTurns`, `willContinue`, `endReason`, `toolCount`, `context`, `contextWindow`, `in`, `cached`, `out`, `dollars`, `maxDollars`, `elapsedMs`, `modelId`, `sessionFile`, `cwd`):
+`--post-turn` hooks additionally receive three turn-outcome environment variables plus the full `PostTurnContext` JSON object on `stdin` (`turn`, `sessionTurn`, `maxTurns`, `willContinue`, `endReason`, `toolCount`, `context`, `contextWindow`, `in`, `cached`, `out`, `dollars`, `maxDollars`, `elapsedMs`, `modelId`, `sessionFile`, `cwd`):
 
 | Variable | Value |
 | --- | --- |
@@ -243,9 +249,9 @@ Every `bash` tool call and `--post-turn` subprocess receives these 13 shared rea
 `--post-turn` runtime rules:
 
 - **Trigger timing:** Fires once per completed model turn after flushing `transcript.json`. Skips partial approval pauses until the final pending tool call finishes, and skips cancelled pending approvals.
-- **Environment:** Inherits the host environment snapshotted *before* loading `./.env` from `--cwd` (omitting inherited parent `AIP_*` vars and excluding workspace `.env` secrets or overrides—identical to `bash` tool subprocesses).
+- **Environment:** Inherits the host environment snapshotted *before* loading `./.env` from `--cwd` (omitting inherited parent `AIP_*` vars and excluding workspace `.env` secrets or overrides—identical to `--tool-server` subprocesses).
 - **Exit codes & visibility:** Exit `0` continues (reconciling disk edits and optional `stdout` footer); exit `2` reconciles disk edits and throws `HookStopError` regardless of `willContinue` (keeping the committed turn intact); any other non-zero exit, timeout, or stdout overflow fails soft and emits a `post_turn_error` notice (written to `stderr` even under `-q`, rendered yellow in TUI, and emitted as an `RpcNotice` in `--mode rpc`). Invalid hook edits to `$AIP_SESSION_FILE` revert silently on disk and emit `transcript_reverted` to the user without blaming the model in `ToolResult`.
-- **Resource caps & cancellation:** `5000 ms` timeout (with detached process-group `SIGTERM` → `SIGKILL` teardown), `16 KiB` stdout cap (trimmed output truncated at `4096` characters), `4 KiB` stderr cap, and immediate PGID teardown on `SIGINT`/`SIGTERM`/RPC `abort` (skipping reconciliation and suppressing `post_turn_error`).
+- **Resource caps & cancellation:** `5000 ms` timeout (with process-tree `SIGTERM` → `SIGKILL` teardown on POSIX or `taskkill /t /f` on Windows), `16 KiB` stdout cap (trimmed output truncated at `4096` characters), `4 KiB` stderr cap, and immediate process-tree teardown on `SIGINT`/`SIGTERM`/RPC `abort` (skipping reconciliation and suppressing `post_turn_error`).
 
 ## Lossless Audit Logs & External DB Mirrors (`--mode rpc`)
 
@@ -261,9 +267,13 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 
 const audit = createWriteStream("events.jsonl", { flags: "a" });
-const child = spawn("aip", ["--mode", "rpc", "--auto-approve"], {
-  stdio: ["pipe", "pipe", "inherit"],
-});
+const child = spawn(
+  "aip",
+  ["--mode", "rpc", "--tool-server", "aip-bash-mcp", "--auto-approve"],
+  {
+    stdio: ["pipe", "pipe", "inherit"],
+  },
+);
 
 let buf = "";
 child.stdout.setEncoding("utf8");
@@ -332,8 +342,8 @@ Because `--resume <path>` fails fast when `<path>` does not exist, seed a new na
 
 ```sh
 printf '[]\n' > session.json
-aip -p -q --resume session.json "Locate the failing test in packages/cli"
-aip -p -q --resume session.json --auto-approve --max-turns 10 "Fix it and run npm test"
+aip -p -q --tool-server aip-bash-mcp --resume session.json "Locate the failing test in packages/cli"
+aip -p -q --tool-server aip-bash-mcp --resume session.json --auto-approve --max-turns 10 "Fix it and run npm test"
 ```
 
 When filtering `session.json` between prompts, **preserve message-boundary invariants**: never use naive slicing like `jq '.[-20:]'`, which can orphan a `tool` message from its preceding `model` `tool_call` or start the history on a `model` turn. Use provider-safe transforms and atomic rewrites (`tmp` + `mv`):
@@ -485,7 +495,7 @@ export async function handleChatRequest(_req, res, historyMessages, userPrompt, 
     { stdio: ["pipe", "pipe", "inherit"] },
   );
 
-  // Tear down the model call and detached bash PGID if the HTTP client disconnects mid-stream
+  // Tear down the model call and any active tool-server / --post-turn subprocesses if the HTTP client disconnects mid-stream
   res.on("close", () => {
     if (!res.writableEnded && !child.killed) child.kill("SIGTERM");
   });
@@ -520,7 +530,7 @@ export async function handleChatRequest(_req, res, historyMessages, userPrompt, 
 }
 ```
 
-If the downstream pipe closes early (e.g. `| head` or a dropped consumer), `aip` handles `EPIPE`, aborts the active run, tears down any detached `bash` process group, and exits with `141` (`128 + SIGPIPE`).
+If the downstream pipe closes early (e.g. `| head` or a dropped consumer), `aip` handles `EPIPE`, aborts the active run, tears down any active tool-server or `--post-turn` subprocess trees, and exits with `141` (`128 + SIGPIPE`).
 
 | Transport / Use Case | Recommended Surface | Why |
 | --- | --- | --- |
@@ -546,7 +556,7 @@ echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.d
 
 ### Persistent Stdio MCP Tool Servers (`--tool-server <cmd>`)
 
-Pass repeatable `--tool-server <cmd>` flags to spawn persistent local stdio MCP servers over newline-delimited JSON-RPC 2.0 across **TUI**, **`-p`**, and **`--mode rpc`** (zero external MCP SDK dependencies). When one or more `--tool-server` flags are passed, they replace the default built-in `bash` tool.
+`aip` ships with zero built-in tools (`tools: []`). Pass repeatable `--tool-server <cmd>` flags to spawn persistent local stdio MCP servers over newline-delimited JSON-RPC 2.0 across **TUI**, **`-p`**, and **`--mode rpc`** (zero external MCP SDK dependencies).
 
 `<cmd>` is tokenized with quote-aware argv splitting and spawned directly without a shell wrapper (e.g., `--tool-server "npx -y @playwright/mcp"`). Remote HTTP/SSE MCP servers are intentionally out of scope inside `aip`; wrap them with any local stdio bridge such as `mcp-remote`:
 
@@ -603,9 +613,9 @@ aip --tool-server aip-bash-mcp --tool-server "npx -y @playwright/mcp"
 aip -p --tool-server aip-bash-mcp --auto-approve "run npm test"
 ```
 
-### Adding Tools on `PATH`
+### Adding Tools on `PATH` (with a Shell Tool Server)
 
-`aip` gives the model one tool—`bash(command, timeout_s?)`—so custom tools require zero SDK registration. Place small, self-documenting executables on `PATH` with `--help`, standard exit codes, and `stdin`/`stdout` I/O, and mention them in `--append-system`. Executables invoked by `bash` inherit all `AIP_*` variables, so a tool can inspect `$AIP_SESSION_FILE`, `$AIP_DOLLARS`, or `$AIP_CONTEXT_TOKENS` directly:
+When you attach a shell tool server such as `aip-bash-mcp`, extra command-line tools require zero additional MCP registration. Place small, self-documenting executables on `PATH` with `--help`, standard exit codes, and `stdin`/`stdout` I/O, and mention them in `--append-system`:
 
 ```sh
 #!/usr/bin/env bash
@@ -618,7 +628,7 @@ fi
 rg --no-heading --line-number -- "$1" src/
 ```
 
-*(Note: `aip`'s default approval policy only auto-approves built-in `cwd`-scoped read-only commands such as `ls`, `cat`, `rg`, and read-only `git` subcommands. Custom executables on `PATH` prompt for approval unless `--auto-approve` is enabled or approved via an `--mode rpc` wrapper.)*
+*(By default, `--tool-server` tool calls prompt for approval unless `--auto-approve` is enabled, approved via an `--mode rpc` wrapper, or assessed as `concern: "none"` by a server implementing `aip/assess`.)*
 
 ### Shell Pipelines, `make`, and Parallel Fan-Out (`xargs`)
 
@@ -626,13 +636,13 @@ Compose multi-step or fan-out workflows directly in POSIX shell or `Makefile` ta
 
 ```sh
 # Parallel per-file review with bounded concurrency (-P 3)
-printf '%s\n' packages/cli/src/cli.ts packages/cli/src/bash.ts packages/cli/src/rpc.ts \
+printf '%s\n' packages/cli/src/cli.ts packages/cli/src/tool-server.ts packages/cli/src/rpc.ts \
   | xargs -P 3 -I{} sh -c 'cat "$1" | aip -p -q --max-turns 1 "Review $1 for edge cases"' _ {}
 ```
 
 ## Custom Frontends (`--mode rpc`)
 
-Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UIs, chat bots, or custom TUIs. `aip` owns model catalog resolution (`models.json`, `auth.json`), cross-vendor `cleaned()`, transient/empty retries, HTTP `400` transcript rollback, metering, XDG session persistence, and detached PGID subprocess cleanup; the frontend only reads and writes LF-delimited JSONL.
+Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UIs, chat bots, or custom TUIs. `aip` owns model catalog resolution (`models.json`, `auth.json`), cross-vendor `cleaned()`, transient/empty retries, HTTP `400` transcript rollback, metering, XDG session persistence, and subprocess tree cleanup; the frontend only reads and writes LF-delimited JSONL.
 
 ### Framing & Protocol Reference
 
@@ -656,7 +666,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for editor plugins, web UI
 | `~/.local/share/ai-patterns/sessions/<cwd-slug>/*.json` | Per-working-directory `transcript.json` sessions (keeps target repositories clean) |
 | `~/.local/share/ai-patterns/history.json` | Persistent TUI Up-arrow prompt input history (`0600`) |
 
-`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `bash`, `--tool-server`, or `--post-turn` subprocesses. All three inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
+`aip` snapshots the host environment before loading `./.env` from `--cwd`, so project `.env` files can supply provider credentials without altering XDG config paths or leaking workspace `.env` overrides into `--tool-server` or `--post-turn` subprocesses. Both inherit that pre-`./.env` host environment directly with any inherited parent `AIP_*` metadata vars stripped (matching standard Unix process inheritance; save LLM keys via `/login` into `~/.config/ai-patterns/auth.json` if you prefer not to export them in your shell, or wrap `aip` with `env -i` / a container for stricter env isolation).
 
 ## Composition Boundaries & Building Your Own Harness
 

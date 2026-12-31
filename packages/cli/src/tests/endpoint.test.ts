@@ -26,10 +26,10 @@ import { anthropicEndpoint } from "@ai-patterns/endpoint-anthropic";
 import { traced, type Seen } from "@ai-patterns/observer";
 import { pipe } from "@ai-patterns/resilience";
 import { strictSequential } from "../approval.ts";
-import { bashIn } from "../bash.ts";
 import { capped, resilient } from "../decorators.ts";
 import { defaultSystem } from "../prompt.ts";
 import { diskSession } from "../session.ts";
+import { testShellIn } from "./test-tools.ts";
 
 const stopEnd: End = {
   type: "end",
@@ -71,7 +71,7 @@ test("Provider closure: composed Freehand agent plugs directly into traced() and
     // Direct `Provider<AnyMessage, Part>` composition over Freehand primitives:
     const meter = createMeter();
     const system = defaultSystem(dir);
-    const tools = [bashIn(dir)];
+    const tools = [testShellIn(dir)];
     const session = diskSession(file, { footer: meter.line });
     const model = resilient(rawModel, session, meter);
 

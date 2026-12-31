@@ -1,7 +1,7 @@
 // Harness-agnostic `Runner` interface + concrete `createRunner()` implementation
 // built on `agentWith()`'s native stop-and-resume via `pendingToolCalls`.
 // Strictly one-way `Frontend --> Runner --> Session`:
-// - Zero `bash.ts`, `catalog.ts`, `store.ts`, or UI imports
+// - Zero built-in tool, `catalog.ts`, `store.ts`, or UI imports
 // - Zero reverse callbacks (`askApproval`, `NoticeSink`) across the frontend seam
 // - Streams canonical turn deltas, live tool output, notices, assessments, and
 //   approval pauses over one `AsyncIterable<RunnerEvent>`

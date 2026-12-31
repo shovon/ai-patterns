@@ -64,7 +64,7 @@ See [`benchmarks/freehand-vs-vercel/RESULTS.md`](https://github.com/shovon/ai-pa
 
 ## Packages
 
-All seventeen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/cli` targets Node 24+ on macOS/Linux/WSL).
+All seventeen packages are published on npm as ES modules with TypeScript declarations (library packages compile to ES2022 for Node LTS, browsers, and Web Fetch runtimes; `@ai-patterns/cli` targets Node 24+ on macOS, Linux, and Windows).
 
 | Package | Description | npm |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ All seventeen packages are published on npm as ES modules with TypeScript declar
 | [`@ai-patterns/endpoint-openai`](/endpoints/openai/) | Expose any provider or agent as a stateless OpenAI Responses API (`/v1/responses`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-openai) |
 | [`@ai-patterns/endpoint-chat-completions`](/endpoints/chat-completions/) | Expose any provider or agent as a stateless OpenAI-compatible Chat Completions (`/v1/chat/completions`) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-chat-completions) |
 | [`@ai-patterns/endpoint-vercel-ui`](/endpoints/vercel-ui/) | Expose any provider or agent as a stateless Vercel AI SDK `useChat` (UI Message Stream v1) Web Fetch handler. Zero dependencies beyond `@ai-patterns/conversation`. | [npm](https://www.npmjs.com/package/@ai-patterns/endpoint-vercel-ui) |
-| [`@ai-patterns/cli`](/packages/cli) | `npx @ai-patterns/cli` (`aip`) — Multi-provider CLI (`-p`), interactive TUI, and JSONL RPC stdio server (`--mode rpc`) with neutral defaults, custom prompts (`--system`/`--append-system`), and a `--post-turn` Unix hook. | [npm](https://www.npmjs.com/package/@ai-patterns/cli) |
+| [`@ai-patterns/cli`](/packages/cli) | `npx @ai-patterns/cli` (`aip`) — Multi-provider CLI (`-p`), interactive TUI, and JSONL RPC stdio server (`--mode rpc`) with zero built-in tools (`--tool-server`), custom prompts (`--system`/`--append-system`), and a `--post-turn` hook. | [npm](https://www.npmjs.com/package/@ai-patterns/cli) |
 
 ## Where to go next
 

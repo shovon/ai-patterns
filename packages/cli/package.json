@@ -10,10 +10,6 @@
     "directory": "packages/cli"
   },
   "type": "module",
-  "os": [
-    "darwin",
-    "linux"
-  ],
   "engines": {
     "node": ">=24"
   },

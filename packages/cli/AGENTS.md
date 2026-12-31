@@ -6,13 +6,15 @@
 
 ```sh
 npx @ai-patterns/cli
-npx @ai-patterns/cli -p -q --model openai "summarize git status"
+git status | npx @ai-patterns/cli -p -q --model openai "summarize git status"
+npx @ai-patterns/cli --tool-server aip-bash-mcp -p -q --auto-approve "run npm test"
 npx @ai-patterns/cli --mode rpc
 ```
 
-- Requires **Node 24+** on **macOS or Linux** (on Windows, run inside **WSL**).
-- Loads `.env` from `--cwd` (default `process.cwd()`) for provider credentials only (host env is snapshotted before `.env` so project `.env` files cannot poison XDG paths or `bash` subprocesses) and merges optional provider/model overrides from `~/.config/ai-patterns/models.json`.
-- Stores per-directory transcripts in `~/.local/share/ai-patterns/sessions/<cwd-slug>/`, re-reads external/model disk edits with validation and HTTP 400 rollback, and exposes `AIP_SESSION_FILE` and `AIP_*` usage metadata env vars to `bash`.
+- Requires **Node 24+** on **macOS, Linux, or Windows**.
+- Ships with **zero built-in tools** (`tools: []` by default); attach external tools via repeatable `--tool-server <cmd>` (persistent local stdio MCP servers).
+- Loads `.env` from `--cwd` (default `process.cwd()`) for provider credentials only (host env is snapshotted before `.env` so project `.env` files cannot poison XDG paths or `--tool-server`/`--post-turn` subprocesses) and merges optional provider/model overrides from `~/.config/ai-patterns/models.json`.
+- Stores per-directory transcripts in `~/.local/share/ai-patterns/sessions/<cwd-slug>/`, re-reads external/model disk edits with validation and HTTP 400 rollback, and exposes session/usage metadata via `params._meta.aip` (`--tool-server`) and `AIP_*` env vars (`--post-turn`).
 - Customize prompts and per-turn telemetry, compaction, or stop guards out-of-band with `--system`, `--append-system`, and `--post-turn <cmd>`. For Unix/stdio composition recipes (custom RPC approval policies, audit logs, external `transcript.json` filters, `PATH` tools, custom frontends, and composition boundaries), see https://shovon.github.io/ai-patterns/packages/cli.
 
 ## Building Your Own Harness

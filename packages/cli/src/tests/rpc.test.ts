@@ -29,7 +29,6 @@ import {
   type ProtocolFactory,
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
-import { createBashTool } from "../bash.ts";
 import {
   createRpcServer,
   isValidSessionId,
@@ -51,6 +50,7 @@ import {
   sessionsDirForCwd,
   type XdgPaths,
 } from "../store.ts";
+import { createTestShellTool } from "./test-tools.ts";
 
 type FakeModelTurn = (
   providerId: string,
@@ -166,7 +166,7 @@ function createTestHarness(
     xdgPaths,
     {
       log: () => {},
-      tools: options.tools ?? [createBashTool({ cwd: options.cwd })],
+      tools: options.tools ?? [createTestShellTool({ cwd: options.cwd })],
       ...options,
     },
     stdin,

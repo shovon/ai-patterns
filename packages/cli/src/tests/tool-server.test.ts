@@ -22,7 +22,7 @@ import {
 } from "@ai-patterns/conversation";
 import { buildCatalog, ZERO_PRICE } from "@ai-patterns/catalog";
 import { sessionScopeKey } from "../approval.ts";
-import { clipOutput } from "../bash.ts";
+import { clipOutput } from "../process.ts";
 import {
   clipTextParts,
   loadToolServers,

@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import type { MeterStats } from "@ai-patterns/catalog";
-import { killProcessGroup } from "./bash.ts";
+import { terminateProcessTree } from "./process.ts";
 
 export {
   EMPTY_SPENT,
@@ -86,7 +86,7 @@ export const toPostTurnContext = (
  * Copies `sourceEnv` while omitting inherited `AIP_*` metadata variables from
  * any parent `aip` process so nested runs never leak stale session/turn state
  * (such as `AIP_WILL_CONTINUE` or an unset optional `AIP_MODEL`) into child
- * `bash` or `--post-turn` subprocesses.
+ * `--tool-server` or `--post-turn` subprocesses.
  */
 export const stripAipEnv = (
   sourceEnv: NodeJS.ProcessEnv = process.env,
@@ -100,7 +100,7 @@ export const stripAipEnv = (
   return env;
 };
 
-/** Read-only `AIP_*` metadata env vars shared with `bash` and `--post-turn` subprocesses. */
+/** Read-only `AIP_*` metadata env vars shared with `--post-turn` subprocesses and `--tool-server` `_meta.aip`. */
 export const meterEnvVars = (ctx: MeterContext): Record<string, string> => ({
   AIP_SESSION_FILE: ctx.sessionFile,
   AIP_TURN: String(ctx.promptTurn),
@@ -177,7 +177,7 @@ const clipStderr = (raw: string): string => {
  *
  * - Exit `0`: `{ kind: "ok", footer? }` (trimmed `stdout`, capped at 4096 chars).
  * - Exit `2`: `{ kind: "stop", reason }` (trimmed `stderr` or default message).
- * - Abort via `signal`: immediately tears down the detached PGID and returns `{ kind: "aborted" }`.
+ * - Abort via `signal`: immediately tears down the process tree and returns `{ kind: "aborted" }`.
  * - Any other non-zero exit, timeout, stdout overflow, or spawn error: `{ kind: "error", message }`.
  */
 export const runPostTurnHook = (
@@ -194,10 +194,13 @@ export const runPostTurnHook = (
   }
 
   return new Promise((resolveHook) => {
-    const child = spawn("bash", ["-c", command], {
+    const isWin = process.platform === "win32";
+    const child = spawn(command, {
       cwd: ctx.cwd,
       env: { ...stripAipEnv(baseEnv), ...postTurnEnvVars(ctx) },
-      detached: true,
+      shell: true,
+      detached: !isWin,
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -212,9 +215,13 @@ export const runPostTurnHook = (
     let killEscalation: ReturnType<typeof setTimeout> | undefined;
 
     const terminate = () => {
-      killProcessGroup(child.pid, "SIGTERM");
+      if (isWin) {
+        terminateProcessTree(child.pid, "SIGKILL");
+        return;
+      }
+      terminateProcessTree(child.pid, "SIGTERM");
       killEscalation ??= setTimeout(
-        () => killProcessGroup(child.pid, "SIGKILL"),
+        () => terminateProcessTree(child.pid, "SIGKILL"),
         250,
       );
       killEscalation.unref();

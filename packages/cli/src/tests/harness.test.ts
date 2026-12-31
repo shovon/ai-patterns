@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
   isText,
@@ -18,6 +21,7 @@ import {
   user,
   type NativePart,
   type ToolCall,
+  type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
   BUILTIN_CATALOG,
@@ -27,8 +31,6 @@ import {
 } from "@ai-patterns/catalog";
 import { loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import { createTriage, sessionScopeKey } from "../approval.ts";
-import { BASH_TOOL_SPEC, createBashTool, localExec } from "../bash.ts";
-import { assessBashCall } from "../bash-assess.ts";
 import {
   assertSupportedPlatform,
   loadDotEnvIfPresent,
@@ -43,7 +45,9 @@ import {
   toPostTurnContext,
   type MeterContext,
 } from "../meter.ts";
+import { clipOutput, terminateProcessTree } from "../process.ts";
 import { composeSystemPrompt, defaultSystem } from "../prompt.ts";
+import { createRpcServer } from "../rpc.ts";
 import { diskSession } from "../session.ts";
 import {
   cwdSlug,
@@ -58,55 +62,39 @@ import {
   setAuthApiKey,
 } from "../store.ts";
 
-const bashCall = (id: string, command: string): ToolCall => ({
+const sampleCall = (id: string, name: string, input: Record<string, unknown>): ToolCall => ({
   type: "tool_call",
   id,
-  name: "bash",
-  input: { command },
+  name,
+  input,
 });
 
-test("assessBashCall and createTriage separate tool concerns from harness triage", () => {
+test("createTriage separates tool-surfaced assessments from harness triage", () => {
   const triage = createTriage();
-  const evalBash = (id: string, cmd: string) => {
-    const call = bashCall(id, cmd);
-    const assessment = assessBashCall(call);
-    return { call, assessment, verdict: triage.decide(call, assessment) };
+
+  const safeCall = sampleCall("1", "sql", { query: "SELECT 1" });
+  assert.equal(triage.decide(safeCall, { concern: { level: "none" } }), "allow");
+
+  const mutatingCall = sampleCall("2", "sql", { query: "INSERT INTO t VALUES (1)" });
+  const mutatingAssessment = {
+    concern: { level: "confirm" as const, reason: "mutates rows" },
+    scope: { key: "sql:insert", label: "Allow INSERT" },
   };
+  assert.equal(triage.decide(mutatingCall, mutatingAssessment), "ask");
 
-  const r1 = evalBash("1", "pwd");
-  assert.equal(r1.assessment.concern?.level, "none");
-  assert.equal(r1.verdict, "allow");
-
-  const r2 = evalBash("2", "git status");
-  assert.equal(r2.assessment.concern?.level, "none");
-  assert.equal(r2.verdict, "allow");
-
-  const r3 = evalBash("3", "git status && rm -rf /tmp/x");
-  assert.equal(r3.assessment.concern?.level, "confirm");
-  assert.ok(r3.assessment.concern?.reason);
-  assert.equal(r3.verdict, "ask");
-
-  const r4 = evalBash("4", "ls > out.txt");
-  assert.equal(r4.assessment.concern?.level, "confirm");
-  assert.equal(r4.verdict, "ask");
-
-  const r5 = evalBash("5", "npm test");
-  assert.equal(r5.assessment.concern?.level, "confirm");
-  assert.equal(r5.assessment.scope?.key, "bash:npm test");
-  assert.equal(r5.verdict, "ask");
-
-  triage.allowForSession(sessionScopeKey(r5.call, r5.assessment));
-  assert.equal(evalBash("6", "npm test").verdict, "allow");
-  assert.equal(evalBash("6b", "npm run build").verdict, "ask");
+  triage.allowForSession(sessionScopeKey(mutatingCall, mutatingAssessment));
+  assert.equal(triage.decide(sampleCall("3", "sql", { query: "INSERT INTO t VALUES (2)" }), mutatingAssessment), "allow");
+  assert.equal(
+    triage.decide(sampleCall("4", "sql", { query: "UPDATE t SET x = 1" }), {
+      concern: { level: "confirm", reason: "updates rows" },
+      scope: { key: "sql:update" },
+    }),
+    "ask",
+  );
   assert.equal(triage.isAutoApprove(), false);
 
   // Unassessed tool (no assessment or missing concern) fails safe to "ask"
-  const opaqueCall: ToolCall = {
-    type: "tool_call",
-    id: "u1",
-    name: "deploy",
-    input: { env: "prod" },
-  };
+  const opaqueCall = sampleCall("u1", "deploy", { env: "prod" });
   assert.equal(triage.decide(opaqueCall), "ask");
   triage.allowForSession(sessionScopeKey(opaqueCall));
   assert.equal(triage.decide(opaqueCall), "allow");
@@ -114,40 +102,47 @@ test("assessBashCall and createTriage separate tool concerns from harness triage
   // autoApprove ignores both confirm and danger concerns
   triage.setAutoApprove(true);
   assert.equal(triage.isAutoApprove(), true);
-  assert.equal(evalBash("7", "rm -rf dist && echo ok").verdict, "allow");
-  assert.equal(evalBash("8", "cat .env").assessment.concern?.level, "danger");
-  assert.equal(evalBash("8", "cat .env").verdict, "allow");
+  assert.equal(
+    triage.decide(sampleCall("5", "sql", { query: "DROP TABLE t" }), {
+      concern: { level: "danger", reason: "drops table" },
+    }),
+    "allow",
+  );
 });
 
-test("localExec streams stdout/stderr incrementally and kills process group immediately on abort", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "freehand-tui-bash-"));
-  try {
-    const exec = localExec(dir);
-    const chunks: { stream: string; text: string; at: number }[] = [];
-    const out = await exec(
-      'printf "a\\n"; sleep 0.08; printf "b\\n" >&2; printf "c\\n"',
-      {
-        timeoutSec: 10,
-        onOutput: (c) => chunks.push({ ...c, at: Date.now() }),
-      },
-    );
-    assert.match(out, /a/);
-    assert.match(out, /b/);
-    assert.match(out, /c/);
-    assert.ok(chunks.at(-1)!.at - chunks[0]!.at >= 40);
+test("process helpers clipOutput and terminateProcessTree handle bounds and detached teardown", async () => {
+  assert.equal(clipOutput("hello", 10), "hello");
+  assert.equal(clipOutput("abcdefgh", 4), "ab\n... [truncated 4 chars] ...\ngh");
+  assert.equal(clipOutput("abcdefgh", 1), "a\n... [truncated 7 chars] ...");
+  assert.equal(clipOutput("abcdefgh", 0), "... [truncated 8 chars] ...");
 
-    // Abort kills child PGID promptly (well under the 10s sleep)
-    const ac = new AbortController();
-    const started = Date.now();
-    setTimeout(() => ac.abort(), 80);
-    await assert.rejects(
-      () => exec("sleep 10", { timeoutSec: 30, signal: ac.signal }),
-      /AbortError|aborted/i,
-    );
-    assert.ok(Date.now() - started < 3000, "aborted bash exited promptly");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  // Safe no-op on undefined PID
+  assert.doesNotThrow(() => terminateProcessTree(undefined, "SIGTERM"));
+
+  // Actually tears down a live detached child process
+  const child = spawn(
+    process.execPath,
+    ["-e", "process.stdout.write('READY\\n'); setTimeout(() => {}, 30000);"],
+    { detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await new Promise<void>((res) => {
+    child.stdout?.once("data", () => res());
+  });
+  const exited = new Promise<void>((res) => {
+    child.once("exit", () => res());
+  });
+  terminateProcessTree(child.pid, "SIGTERM");
+  await exited;
+  let alive = false;
+  try {
+    if (child.pid !== undefined) {
+      process.kill(child.pid, 0);
+      alive = true;
+    }
+  } catch {
+    alive = false;
   }
+  assert.equal(alive, false, "detached child process should be terminated");
 });
 
 test("catalog merges ~/.config/ai-patterns/models.json overlay, detects available env keys, and cleans cross-vendor history", async () => {
@@ -311,7 +306,7 @@ test("XDG store isolates sessions per cwd and lists newest first", async () => {
   }
 });
 
-test("assertSupportedPlatform rejects native Windows with a WSL message and allows macOS/Linux", () => {
+test("issue #377: assertSupportedPlatform allows macOS, Linux, and native Windows", () => {
   let err = "";
   const sink = {
     write(chunk: string | Uint8Array): boolean {
@@ -322,11 +317,8 @@ test("assertSupportedPlatform rejects native Windows with a WSL message and allo
 
   assert.equal(assertSupportedPlatform("darwin", sink), true);
   assert.equal(assertSupportedPlatform("linux", sink), true);
+  assert.equal(assertSupportedPlatform("win32", sink), true);
   assert.equal(err, "");
-
-  assert.equal(assertSupportedPlatform("win32", sink), false);
-  assert.match(err, /WSL/i);
-  assert.match(err, /Windows/i);
 });
 
 test("loadDotEnvIfPresent loads only cwd/.env and ignores parent directories", () => {
@@ -506,7 +498,7 @@ test("issue #331: catalog resolves env over auth.json, supports hot setAuth/clea
   assert.equal(precCat.pickAvailableDefault(), "anthropic/claude-opus-5-5");
 });
 
-test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in bash and --post-turn, and isolates workspace .env", async () => {
+test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* metadata in --post-turn, and isolates workspace .env", async () => {
   const hostEnv = stripAipEnv({
     PATH: "/usr/local/bin:/usr/bin",
     HOME: "/custom/home",
@@ -542,8 +534,8 @@ test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* me
   assert.equal(hostEnv.AIP_MODEL, undefined);
   assert.equal(hostEnv.AIP_END_REASON, undefined);
 
-  // Verify pre-.env snapshot passes host vars to bash while isolating workspace .env additions
-  // AND strips inherited parent AIP_* vars even when createBashTool/runPostTurnHook receive raw process.env
+  // Verify pre-.env snapshot passes host vars to --post-turn while isolating workspace .env additions
+  // AND strips inherited parent AIP_* vars even when runPostTurnHook receives raw process.env
   const dir = mkdtempSync(join(tmpdir(), "aip-env-380-"));
   const savedWorkspaceKey = process.env.TEST_WORKSPACE_DOTENV_ONLY;
   const savedHostVar = process.env.TEST_HOST_CUSTOM_380;
@@ -583,54 +575,17 @@ test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* me
       cwd: dir,
     };
 
-    // 1. Explicit pre-.env baseEnv with stale parent AIP_* vars
-    const bashTool = createBashTool({ cwd: dir, env: baseEnv });
-    const built = bashTool.build({
-      emitOutput: () => {},
-      meterContext: () => meterCtx,
-    });
-    assert.ok("run" in built);
-    const out = await built.run(
-      {
-        command:
-          'printf "%s|%s|%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${TEST_WORKSPACE_DOTENV_ONLY:-unset}" "$AIP_SESSION_FILE" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
-      } as never,
-      {},
-    );
-    assert.equal(
-      out.filter(isText).map((p) => p.text).join(""),
-      `from-host-380|unset|${join(dir, "session.json")}|unset|unset`,
-    );
-
-    // 2. Programmatic createBashTool({ cwd }) with omitted env still strips stale AIP_* from process.env
-    const defaultEnvBash = createBashTool({ cwd: dir }).build({
-      emitOutput: () => {},
-      meterContext: () => meterCtx,
-    });
-    assert.ok("run" in defaultEnvBash);
-    const defaultOut = await defaultEnvBash.run(
-      {
-        command:
-          'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_WILL_CONTINUE:-unset}" "${AIP_MODEL:-unset}"',
-      } as never,
-      {},
-    );
-    assert.equal(
-      defaultOut.filter(isText).map((p) => p.text).join(""),
-      "from-host-380|unset|unset",
-    );
-
-    // 3. runPostTurnHook strips stale optional parent AIP_* vars while keeping host vars
+    // runPostTurnHook inherits pre-.env host vars, isolates workspace .env, and strips stale parent AIP_* vars
     const hookCtx = toPostTurnContext(meterCtx, {
       willContinue: false,
       toolCount: 0,
     });
     const hookRes = await runPostTurnHook(
-      'printf "%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${AIP_MODEL:-unset}" "$AIP_WILL_CONTINUE"',
+      'printf "%s|%s|%s|%s" "${TEST_HOST_CUSTOM_380:-unset}" "${TEST_WORKSPACE_DOTENV_ONLY:-unset}" "${AIP_MODEL:-unset}" "$AIP_WILL_CONTINUE"',
       hookCtx,
       baseEnv,
     );
-    assert.deepEqual(hookRes, { kind: "ok", footer: "from-host-380|unset|0" });
+    assert.deepEqual(hookRes, { kind: "ok", footer: "from-host-380|unset|unset|0" });
   } finally {
     if (savedWorkspaceKey === undefined) {
       delete process.env.TEST_WORKSPACE_DOTENV_ONLY;
@@ -653,140 +608,6 @@ test("issue #380: stripAipEnv preserves host env vars, strips inherited AIP_* me
       process.env.AIP_MODEL = savedParentModel;
     }
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("issue #355: SAFE_READONLY guards cwd boundary, symlinks, sensitive files, and mutating/exec flags", () => {
-  const root = mkdtempSync(join(tmpdir(), "freehand-policy-"));
-  const repo = join(root, "repo");
-  const outside = join(root, "outside.txt");
-  try {
-    mkdirSync(join(repo, "src"), { recursive: true });
-    writeFileSync(join(repo, "src", "index.ts"), "export const x = 1;\n");
-    writeFileSync(join(repo, ".env"), "SECRET=1\n");
-    writeFileSync(outside, "outside secret\n");
-    symlinkSync(outside, join(repo, "src", "link-out.txt"));
-
-    const triage = createTriage(false);
-
-    // Safe read-only commands inside cwd -> concern.level === "none" -> allow
-    for (const cmd of [
-      "pwd",
-      "whoami",
-      "uname -a",
-      "date -u",
-      "node -v",
-      "npm --version",
-      "which git",
-      "git status",
-      "git diff",
-      "git diff HEAD~1..HEAD",
-      "git log -n 5",
-      "git branch",
-      "git branch -a",
-      "git branch -vv",
-      "git branch --show-current",
-      "ls -la",
-      "ls src",
-      "cat src/index.ts",
-      "cat .gitignore",
-      "head -n 20 src/index.ts",
-      "tail -n 5 src/index.ts",
-      "wc -l src/index.ts",
-      'rg "const x" src',
-      "rg -in export",
-      "rg -n -C 2 export src",
-    ]) {
-      const call = bashCall("ok", cmd);
-      const assessment = assessBashCall(call, repo);
-      assert.equal(assessment.concern?.level, "none", `expected none: ${cmd}`);
-      assert.equal(triage.decide(call, assessment), "allow", `expected allow: ${cmd}`);
-    }
-
-    // Unsafe / escaping / mutating / secret-targeting commands -> ask (with reason)
-    for (const cmd of [
-      // Mutating git branch & dangerous git flags
-      "git branch -D main",
-      "git branch new-branch",
-      "git branch -m old new",
-      "git diff --output=leak.txt",
-      "git log --output=/tmp/leak.txt",
-      "git diff --ext-diff",
-      "git diff --no-index /dev/null src/index.ts",
-      "git diff -O/etc/passwd",
-      "git show HEAD:.env",
-      // Dangerous / non-allowlisted rg flags
-      "rg --pre sh foo",
-      "rg --pre=sh foo",
-      "rg --hostname-bin /bin/sh foo",
-      "rg --type-add 'foo:*.env' -t foo SECRET .",
-      "rg -t sh SECRET .",
-      "rg -t all SECRET .",
-      "rg .*",
-      "rg -e .*",
-      "rg --files .env",
-      "rg --files /etc/passwd",
-      "head -n {5,.env}",
-      "rg --hidden foo",
-      "rg -. foo",
-      "rg --no-ignore foo",
-      "rg --no-ignore-vcs foo",
-      "rg -u foo",
-      "rg -un foo",
-      "rg -L foo",
-      "rg -f patterns.txt",
-      "rg -g '*.env' foo",
-      "rg -g '.*' API_KEY",
-      "rg --glob '*' API_KEY",
-      "rg --iglob '*.ts' foo",
-      "rg --ignore-file custom.ignore foo",
-      // Sensitive paths inside cwd & glob escapes
-      "cat .env",
-      "cat .env.local",
-      "cat .git/config",
-      "rg token .git",
-      "cat auth.json",
-      "cat certs/server.key",
-      "cat certs/ca.pem",
-      "cat .en*",
-      "rg foo .env",
-      "rg -e foo .env",
-      // Outside cwd & symlink escape
-      "cat /etc/passwd",
-      "cat ../outside.txt",
-      "cat ~/.config/ai-patterns/auth.json",
-      "ls ..",
-      "rg foo ../",
-      "cat src/link-out.txt",
-      // Dangerous flags on other commands
-      "wc --files0-from=/etc/passwd",
-      "ls -laL src",
-      "tail -f src/index.ts",
-      "date -s 2020-01-01",
-    ]) {
-      const call = bashCall("no", cmd);
-      const assessment = assessBashCall(call, repo);
-      assert.notEqual(assessment.concern?.level, "none", `expected concern: ${cmd}`);
-      assert.ok(assessment.concern?.reason, `expected reason: ${cmd}`);
-      assert.equal(triage.decide(call, assessment), "ask", `expected ask: ${cmd}`);
-    }
-
-    // Sensitive paths, symlink escapes, and exec flags specifically elevate to "danger"
-    for (const cmd of [
-      "cat .env",
-      "cat src/link-out.txt",
-      "cat /etc/passwd",
-      "git show HEAD:.env",
-      "rg --pre sh foo",
-    ]) {
-      assert.equal(
-        assessBashCall(bashCall("danger", cmd), repo).concern?.level,
-        "danger",
-        `expected danger: ${cmd}`,
-      );
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -814,19 +635,24 @@ test("issue #358: defaultSystem is neutral and tool-driven, and composeSystemPro
   assert.doesNotMatch(noTools[0]!.text, /bash/i);
   assert.deepEqual(defaultSystem(), []);
 
-  const def = defaultSystem("/repo/demo", [BASH_TOOL_SPEC]);
+  const sampleTool: ToolSpec = {
+    name: "query",
+    description: "Run a query.",
+    schema: { type: "object", properties: { q: { type: "string" } } },
+  };
+  const def = defaultSystem("/repo/demo", [sampleTool]);
   assert.equal(def.length, 1);
-  assert.match(def[0]!.text, /one tool: bash/);
+  assert.match(def[0]!.text, /one tool: query/);
   assert.match(def[0]!.text, /\/repo\/demo/);
   assert.doesNotMatch(def[0]!.text, /transcript\.json|Freehand|\[harness\]/i);
 
   assert.equal(
     composeSystemPrompt({
       cwd: "/repo",
-      tools: [BASH_TOOL_SPEC],
+      tools: [sampleTool],
       appendSystem: "Extra rule.",
     })[0]!.text,
-    `${defaultSystem("/repo", [BASH_TOOL_SPEC])[0]!.text}\n\nExtra rule.`,
+    `${defaultSystem("/repo", [sampleTool])[0]!.text}\n\nExtra rule.`,
   );
   assert.equal(
     composeSystemPrompt({ system: "Custom base.", appendSystem: "More." })[0]!.text,
@@ -1009,7 +835,13 @@ test("issue #367: --post-turn hook runner, AIP_* env vars, resolvePostTurnCmd, a
     const toolSess = diskSession(toolSessFile);
     const tu1 = user(textPart("run"));
     toolSess.set([tu1]);
-    const tm1 = { from: "model" as const, content: [bashCall("c1", "pwd")], end: "stop" as const };
+    const tm1 = {
+      from: "model" as const,
+      content: [
+        { type: "tool_call" as const, id: "c1", name: "bash", input: { command: "pwd" } },
+      ],
+      end: "stop" as const,
+    };
     const tr1 = { type: "tool_result" as const, id: "c1", content: [textPart("/repo")] };
     toolSess.commit!([tm1], [tr1]);
     const hookEditedTool = [
@@ -1041,6 +873,87 @@ test("issue #367: --post-turn hook runner, AIP_* env vars, resolvePostTurnCmd, a
     assert.ok(comboRolled);
     assert.equal(JSON.stringify(comboRolled).includes("original-pre-bash"), true);
     assert.equal(JSON.stringify(comboRolled).includes("your edit to"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("issue #377: built-in bash files and os restrictions are removed, and RPC with omitted tools advertises tools: []", async () => {
+  const srcDir = resolve(import.meta.dirname, "..");
+  assert.equal(existsSync(join(srcDir, "bash.ts")), false);
+  assert.equal(existsSync(join(srcDir, "bash-assess.ts")), false);
+
+  const cliPkg = JSON.parse(
+    readFileSync(resolve(srcDir, "..", "package.json"), "utf8"),
+  ) as { os?: unknown };
+  assert.equal("os" in cliPkg, false, "@ai-patterns/cli package.json must not restrict os");
+
+  const freehandPkg = JSON.parse(
+    readFileSync(resolve(srcDir, "..", "..", "freehand", "package.json"), "utf8"),
+  ) as { os?: unknown };
+  assert.equal(
+    "os" in freehandPkg,
+    false,
+    "@ai-patterns/freehand package.json must not restrict os",
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "aip-377-rpc-notools-"));
+  try {
+    let seenTools: readonly ToolSpec[] | undefined;
+    let seenSystem: string | undefined;
+    const factory: ProtocolFactory = () => ({
+      cleaned: (messages) => messages,
+      provider: async function* ({ tools, system }) {
+        seenTools = tools;
+        seenSystem = system?.map((p) => p.text).join("\n");
+        yield textPart("rpc no-tools ok");
+        yield { type: "end", reason: "stop", usage: { input: 10, output: 5 } };
+      },
+    });
+    const catalog = buildCatalog(
+      {
+        default: "test/m1",
+        providers: { test: { api: "anthropic", models: [{ id: "m1" }] } },
+      },
+      { anthropic: factory },
+      {},
+    );
+    const xdgPaths = resolveXdgPaths(
+      { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data") },
+      dir,
+    );
+    const sessionFile = newSessionFile(dir, xdgPaths);
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outBuf = "";
+    output.setEncoding("utf8");
+    output.on("data", (chunk: string) => {
+      outBuf += chunk;
+    });
+
+    const server = createRpcServer(
+      catalog,
+      xdgPaths,
+      {
+        cwd: dir,
+        sessionFile,
+        initialModel: "test/m1",
+        autoApprove: true,
+      },
+      input,
+      output,
+    );
+    input.write(`${JSON.stringify({ type: "prompt", id: "p1", input: "hello" })}\n`);
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !outBuf.includes('"type":"run_end"')) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    input.end();
+    await server.closed;
+
+    assert.deepEqual(seenTools, []);
+    assert.equal(seenSystem, `Working directory: ${resolve(dir)}.`);
+    assert.ok(outBuf.includes("rpc no-tools ok"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

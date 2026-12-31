@@ -26,8 +26,6 @@ import {
   type Price,
   type ProtocolFactory,
 } from "@ai-patterns/catalog";
-import { createBashTool } from "../bash.ts";
-import { assessBashCall } from "../bash-assess.ts";
 import {
   HookStopError,
   resilient,
@@ -42,6 +40,7 @@ import {
 } from "../runner.ts";
 import { diskSession } from "../session.ts";
 import { defaultPresentation, type HarnessTool } from "../tools.ts";
+import { assessTestShellCall, createTestShellTool } from "./test-tools.ts";
 
 const stopEnd = (input = 100, output = 25): End => ({
   type: "end",
@@ -57,7 +56,7 @@ const bashCall = (id: string, command: string): ToolCall => ({
 });
 
 const bashTools = (cwd: string): readonly HarnessTool[] => [
-  createBashTool({ cwd }),
+  createTestShellTool({ cwd }),
 ];
 
 const makeModel = (
@@ -98,8 +97,8 @@ const waitForPidGone = async (pid: number, timeoutMs = 500): Promise<boolean> =>
   return !isPidAlive(pid);
 };
 
-test("defaultPresentation, assessBashCall, and turnsSinceLastUser handle generic tools and cross-pause counts", () => {
-  assert.deepEqual(assessBashCall(bashCall("1", "git status")).presentation, {
+test("defaultPresentation, tool assessment presentation, and turnsSinceLastUser handle generic tools and cross-pause counts", () => {
+  assert.deepEqual(assessTestShellCall(bashCall("1", "git status")).presentation, {
     prefix: "$",
     detail: "git status",
     label: "$ git status",

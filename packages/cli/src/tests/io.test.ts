@@ -38,6 +38,7 @@ import {
   type PrintRunEndEvent,
 } from "../cli.ts";
 import { createRpcServer } from "../rpc.ts";
+import { createTestShellTool } from "./test-tools.ts";
 import {
   appendPromptHistory,
   createEphemeralSessionFile,
@@ -380,7 +381,12 @@ test("issue #355 Tier 2: runPrint supports --emit-messages, --emit-result, both 
       ],
       "test/m1",
       true,
-      { emitMessages: true, stdout: cap1.stdout, stderr: cap1.stderr },
+      {
+        emitMessages: true,
+        tools: [createTestShellTool({ cwd: dir })],
+        stdout: cap1.stdout,
+        stderr: cap1.stderr,
+      },
     );
     assert.equal(code1, 0);
     assert.ok(seenParts.some((p) => (p as FilePart).type === "file"));
@@ -461,6 +467,7 @@ test("issue #355 Tier 2: runPrint supports --emit-messages, --emit-result, both 
       {
         maxTurns: 1,
         emitMessages: true,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: capErrMsgs.stdout,
         stderr: capErrMsgs.stderr,
       },
@@ -483,6 +490,7 @@ test("issue #355 Tier 2: runPrint supports --emit-messages, --emit-result, both 
         maxTurns: 1,
         emitResult: true,
         emitMessages: true,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: capErrRes.stdout,
         stderr: capErrRes.stderr,
       },
@@ -538,11 +546,13 @@ test("issue #355 Tier 2: runPrint supports --emit-messages, --emit-result, both 
 test("issue #355 Tier 2: SIGTERM abort emits status=aborted under --emit-result and nothing under --emit-messages alone", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aip-abort-structured-"));
   const cliUrl = new URL("../cli.ts", import.meta.url).href;
+  const testToolsUrl = new URL("./test-tools.ts", import.meta.url).href;
   const runAbortCase = (opts: string) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((res) => {
       const script = `
 import { buildCatalog } from "@ai-patterns/catalog";
 import { runPrint } from ${JSON.stringify(cliUrl)};
+import { createTestShellTool } from ${JSON.stringify(testToolsUrl)};
 
 const factory = () => ({
   cleaned: (m) => m,
@@ -556,7 +566,7 @@ const catalog = buildCatalog(
   { anthropic: factory },
   {},
 );
-const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "t.json"))}, "sleep", "test/m1", true, ${opts});
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "t.json"))}, "sleep", "test/m1", true, { ...${opts}, tools: [createTestShellTool({ cwd: ${JSON.stringify(dir)} })] });
 process.exit(code);
 `;
       const child = spawn(
@@ -1178,6 +1188,7 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
         emitEvents: true,
         emitMessages: true,
         quiet: true,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: cap1.stdout,
         stderr: cap1.stderr,
       },
@@ -1322,6 +1333,7 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
         ephemeral: true,
         emitEvents: true,
         emitMessages: true,
+        tools: [createTestShellTool({ cwd: dir })],
         stdout: capErr.stdout,
         stderr: capErr.stderr,
       },
@@ -1419,6 +1431,7 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
 
     // 5. SIGTERM abort emits run_start + events + run_end(status=aborted, messages) and POSIX exit code
     const cliUrl = new URL("../cli.ts", import.meta.url).href;
+    const testToolsUrl = new URL("./test-tools.ts", import.meta.url).href;
     const abortRes = await new Promise<{
       code: number | null;
       stdout: string;
@@ -1427,6 +1440,7 @@ test("issue #373: --emit-events streams NDJSON run_start, RunnerEvents (suppress
       const script = `
 import { buildCatalog } from "@ai-patterns/catalog";
 import { runPrint } from ${JSON.stringify(cliUrl)};
+import { createTestShellTool } from ${JSON.stringify(testToolsUrl)};
 const factory = () => ({
   cleaned: (m) => m,
   provider: async function* () {
@@ -1439,7 +1453,7 @@ const catalog = buildCatalog(
   { anthropic: factory },
   {},
 );
-const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "ab.json"))}, "sleep", "test/m1", true, { emitEvents: true, emitMessages: true, ephemeral: true });
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "ab.json"))}, "sleep", "test/m1", true, { emitEvents: true, emitMessages: true, ephemeral: true, tools: [createTestShellTool({ cwd: ${JSON.stringify(dir)} })] });
 process.exit(code);
 `;
       const child = spawn(
@@ -1562,6 +1576,7 @@ test("PR #374 review fixes: bin.ts --emit-events flushes >64 KiB piped stdout cl
     // 3. EPIPE early consumer disconnect aborts run cleanly and tears down detached bash PGID
     const pidsFile = join(dir, "epipe-pids.txt");
     const cliUrl = new URL("../cli.ts", import.meta.url).href;
+    const testToolsUrl = new URL("./test-tools.ts", import.meta.url).href;
     const epipeRes = await new Promise<{
       code: number | null;
       stderr: string;
@@ -1569,6 +1584,7 @@ test("PR #374 review fixes: bin.ts --emit-events flushes >64 KiB piped stdout cl
       const script = `
 import { buildCatalog } from "@ai-patterns/catalog";
 import { runPrint } from ${JSON.stringify(cliUrl)};
+import { createTestShellTool } from ${JSON.stringify(testToolsUrl)};
 const factory = () => ({
   cleaned: (m) => m,
   provider: async function* () {
@@ -1588,7 +1604,7 @@ const catalog = buildCatalog(
   { anthropic: factory },
   {},
 );
-const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "epipe.json"))}, "stream", "test/m1", true, { emitEvents: true, ephemeral: true, quiet: true });
+const code = await runPrint(${JSON.stringify(dir)}, catalog, ${JSON.stringify(join(dir, "epipe.json"))}, "stream", "test/m1", true, { emitEvents: true, ephemeral: true, quiet: true, tools: [createTestShellTool({ cwd: ${JSON.stringify(dir)} })] });
 process.exit(code);
 `;
       const child = spawn(
