@@ -2,8 +2,8 @@
 // opaque session-allow scope) and generic runtime hooks (streaming output + meter context).
 // Zero knowledge of bash or any specific tool implementation.
 
-import type { ToolCall } from "@ai-patterns/conversation";
-import type { AnyTool } from "@ai-patterns/agent-loop";
+import type { ToolCall, ToolSpec } from "@ai-patterns/conversation";
+import type { Answer, AnyTool } from "@ai-patterns/agent-loop";
 import type { MeterContext } from "./meter.ts";
 
 export type ConcernLevel = "none" | "confirm" | "danger";
@@ -41,10 +41,33 @@ export type HarnessToolRuntime = {
   readonly meterContext: () => MeterContext;
 };
 
+export type ToolAssessContext = {
+  readonly signal?: AbortSignal;
+  readonly sessionFile?: string;
+};
+
 export type HarnessTool = {
   readonly name: string;
   readonly build: (runtime: HarnessToolRuntime) => AnyTool;
-  readonly assess?: (call: ToolCall) => ToolAssessment;
+  /**
+   * Optional raw `Answer` factory that bypasses `answerWith()`'s strict
+   * `@ai-patterns/conversation` `parse()` validation (used by external `--tool`
+   * executables whose JSON Schemas may use third-party keywords like `format`,
+   * `pattern`, `oneOf`, or `$ref`). When present, `spec` is still read from
+   * `build(runtime).spec` and forwarded to the model.
+   */
+  readonly answer?: (runtime: HarnessToolRuntime) => Answer;
+  readonly spec?: ToolSpec;
+  readonly assess?: (
+    call: ToolCall,
+    context?: ToolAssessContext,
+  ) => ToolAssessment | Promise<ToolAssessment>;
+  /**
+   * When `true`, `assess()` is asynchronous (e.g., spawns an external `--assess`
+   * subprocess) and must only be invoked in async runner paths, never from
+   * synchronous history-replay fallbacks like `describeCall()`.
+   */
+  readonly assessAsync?: boolean;
 };
 
 /**

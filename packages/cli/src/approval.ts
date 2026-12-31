@@ -23,7 +23,7 @@ export type Triage = {
 export const sessionScopeKey = (
   call: ToolCall,
   assessment?: ToolAssessment,
-): string => assessment?.scope?.key ?? call.name;
+): string => (assessment?.scope?.key ?? call.name).trim();
 
 /**
  * Tool-agnostic harness triage:

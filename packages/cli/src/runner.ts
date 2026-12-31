@@ -24,9 +24,13 @@ import {
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
-  agentWith,
+  answerWith,
   createThread,
+  firstAnswer,
+  loopWith,
+  withTools,
   type Answer,
+  type AnyTool,
   type Execute,
 } from "@ai-patterns/agent-loop";
 import {
@@ -58,6 +62,7 @@ import {
 import { composeSystemPrompt } from "./prompt.ts";
 import type { DiskSession } from "./session.ts";
 import {
+  defaultPresentation,
   resolvePresentation,
   type HarnessTool,
   type HarnessToolRuntime,
@@ -282,8 +287,24 @@ export function createRunner(options: RunnerOptions): Runner {
     meterContext,
   };
 
-  const tools = harnessTools.map((t) => t.build(runtime));
-  const toolSpecs = tools.map((t) => t.spec);
+  const strictTools: AnyTool[] = [];
+  const rawAnswers: Answer[] = [];
+  const toolSpecs: ToolSpec[] = [];
+  for (const h of harnessTools) {
+    if (h.answer) {
+      const spec = h.spec ?? h.build(runtime).spec;
+      toolSpecs.push(spec);
+      rawAnswers.push(h.answer(runtime));
+    } else {
+      const built = h.build(runtime);
+      toolSpecs.push(built.spec);
+      strictTools.push(built);
+    }
+  }
+  const combinedAnswer: Answer = firstAnswer(
+    ...(strictTools.length > 0 ? [answerWith(strictTools)] : []),
+    ...rawAnswers,
+  );
 
   const system = composeSystemPrompt({
     cwd,
@@ -294,12 +315,25 @@ export function createRunner(options: RunnerOptions): Runner {
     }),
   });
 
-  // Per-run cache so tool assessments (which may inspect the filesystem) run once per call.
+  const isPromiseLike = <T>(v: T | Promise<T>): v is Promise<T> =>
+    typeof v === "object" &&
+    v !== null &&
+    "then" in v &&
+    typeof (v as PromiseLike<T>).then === "function";
+
+  // Per-run cache so tool assessments (which may inspect the filesystem or run
+  // an external `--assess` subprocess) run once per call.
   const callAssessments = new Map<string, ToolAssessment>();
-  const assessCall = (call: ToolCall): ToolAssessment => {
+  const assessCall = async (
+    call: ToolCall,
+    signal?: AbortSignal,
+  ): Promise<ToolAssessment> => {
     const cached = callAssessments.get(call.id);
     if (cached) return cached;
-    const raw = toolsByName.get(call.name)?.assess?.(call);
+    const raw = await toolsByName.get(call.name)?.assess?.(call, {
+      sessionFile: session.file,
+      ...(signal !== undefined && { signal }),
+    });
     const resolved: ToolAssessment = {
       ...raw,
       presentation: resolvePresentation(call, raw),
@@ -467,7 +501,7 @@ export function createRunner(options: RunnerOptions): Runner {
       for (const call of calls) {
         signal?.throwIfAborted();
 
-        const assessment = assessCall(call);
+        const assessment = await assessCall(call, signal);
         const decision =
           approval?.callId === call.id ? approval.reply : undefined;
         if (decision) {
@@ -518,8 +552,7 @@ export function createRunner(options: RunnerOptions): Runner {
         const elapsedMs = Date.now() - startedAt;
         if (res !== null) {
           const output = res.content
-            .filter(isText)
-            .map((p) => p.text)
+            .map((p) => (isText(p) ? p.text : `[file: ${p.mediaType}]`))
             .join("\n");
           emit({
             type: "tool_done",
@@ -543,11 +576,13 @@ export function createRunner(options: RunnerOptions): Runner {
       }
     };
 
-  const agent = agentWith(
-    (req: RunnerRequest) => model(req),
-    tools,
-    boundSession,
-    execute,
+  const agent = withTools(
+    loopWith(
+      (req: RunnerRequest) => model(req),
+      execute(combinedAnswer),
+      boundSession,
+    ),
+    toolSpecs,
   );
   const thread = createThread(agent, boundSession);
 
@@ -564,7 +599,6 @@ export function createRunner(options: RunnerOptions): Runner {
         throw new Error("Runner already has an active run.");
       }
 
-      callAssessments.clear();
       const localAc = new AbortController();
       const signal = externalSignal
         ? AbortSignal.any([localAc.signal, externalSignal])
@@ -588,7 +622,7 @@ export function createRunner(options: RunnerOptions): Runner {
               ch.push({ type: "text_delta", text: chunk.text });
             } else if (isToolCall(chunk)) {
               turnHadToolCalls = true;
-              const assessment = assessCall(chunk);
+              const assessment = await assessCall(chunk, signal);
               const needsApproval =
                 triage.decide(chunk, assessment) === "ask" &&
                 approvedCallId !== chunk.id;
@@ -625,7 +659,7 @@ export function createRunner(options: RunnerOptions): Runner {
             ch.push({
               type: "approval_needed",
               call: nextPending,
-              assessment: assessCall(nextPending),
+              assessment: await assessCall(nextPending, signal),
             });
           }
           ch.close();
@@ -658,6 +692,7 @@ export function createRunner(options: RunnerOptions): Runner {
             "Cannot start a new prompt while a tool call is awaiting approval. Call resume() or cancelPending() first.",
           );
         }
+        callAssessments.clear();
         return {
           stream: thread.send(input, { system, signal: combinedSignal }),
           initialTurns: 0,
@@ -694,13 +729,25 @@ export function createRunner(options: RunnerOptions): Runner {
 
     async pendingApproval() {
       const pending = pendingToolCalls(await thread.messages());
-      return pending[0];
+      const first = pending[0];
+      if (first) {
+        await assessCall(first);
+      }
+      return first;
     },
 
     describeCall(call) {
       const cached = callAssessments.get(call.id);
       if (cached) return cached;
-      const raw = toolsByName.get(call.name)?.assess?.(call);
+      const toolEntry = toolsByName.get(call.name);
+      if (!toolEntry?.assess || toolEntry.assessAsync) {
+        return { presentation: defaultPresentation(call) };
+      }
+      const raw = toolEntry.assess(call, { sessionFile: session.file });
+      if (raw !== undefined && isPromiseLike(raw)) {
+        void raw.catch(() => {});
+        return { presentation: defaultPresentation(call) };
+      }
       return {
         ...raw,
         presentation: resolvePresentation(call, raw),

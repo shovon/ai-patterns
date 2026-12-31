@@ -244,6 +244,8 @@ export async function startTui(
   let currentMarkdown: Markdown | undefined;
   let currentText = "";
   let currentCard: ToolCard | undefined;
+  let currentCardStreamed = "";
+  let currentCardHasStdout = false;
   let toolsExpanded = false;
   let thinkingExpanded = false;
   const toolCards: ToolCard[] = [];
@@ -599,12 +601,16 @@ export async function startTui(
             assessment.concern,
           ),
         );
+        currentCardStreamed = "";
+        currentCardHasStdout = false;
         liveTurnContainer.addChild(currentCard);
         showLoader(`Running: ${fmt.label.split("\n")[0]?.slice(0, 48) ?? ""}`);
         break;
       }
       case "tool_output":
         if (currentCard) {
+          currentCardStreamed += ev.text;
+          if (ev.stream === "stdout") currentCardHasStdout = true;
           currentCard.append(ev.text);
           scheduleRender();
         }
@@ -626,8 +632,11 @@ export async function startTui(
           }
           currentCard.deny(ev.output);
           currentCard = undefined;
+          currentCardStreamed = "";
+          currentCardHasStdout = false;
           scheduleRender(true);
         } else {
+          const hadCard = currentCard !== undefined;
           if (!currentCard) {
             const assessment = runner.describeCall(ev.call);
             const fmt = resolvePresentation(ev.call, assessment);
@@ -639,11 +648,27 @@ export async function startTui(
                 assessment.concern,
               ),
             );
-            if (ev.output) currentCard.append(ev.output);
             liveTurnContainer.addChild(currentCard);
+          }
+          if (ev.output && ev.output !== "(no output)") {
+            const streamedTrimmed = currentCardStreamed.trim();
+            if (!hadCard || streamedTrimmed.length === 0) {
+              currentCard.append(ev.output);
+            } else if (
+              !currentCardHasStdout &&
+              !ev.output.startsWith(streamedTrimmed)
+            ) {
+              currentCard.append(
+                currentCardStreamed.endsWith("\n")
+                  ? ev.output
+                  : `\n${ev.output}`,
+              );
+            }
           }
           currentCard.finish(ev.ok, ev.elapsedMs);
           currentCard = undefined;
+          currentCardStreamed = "";
+          currentCardHasStdout = false;
           scheduleRender(true);
         }
         break;
