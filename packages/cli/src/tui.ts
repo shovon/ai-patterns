@@ -41,6 +41,7 @@ import {
   createRunner,
   type Runner,
   type RunnerEvent,
+  type RunnerTools,
 } from "./runner.ts";
 import { diskSession, isInjectedFooterPart } from "./session.ts";
 import {
@@ -100,7 +101,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
 ];
 
 export type StartTuiOptions = {
-  readonly tools?: readonly HarnessTool[];
+  readonly tools?: RunnerTools;
   readonly createSessionFile?: () => string;
   readonly system?: string;
   readonly appendSystem?: string;
