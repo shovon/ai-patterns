@@ -33,6 +33,7 @@ import {
   extractTrailingModelEndReason,
   extractTrailingModelText,
   parsePromptInput,
+  resolveStartupFallbacks,
   serializeRunnerEvent,
   validateSchemaDefinition,
   validateStructuredOutput,
@@ -70,12 +71,16 @@ export type RpcRunEndEvent =
   | (TraceFields & {
       readonly type: "run_end";
       readonly status: "done";
+      readonly model?: string;
+      readonly primaryModel?: string;
       readonly output?: unknown;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
       readonly type: "run_end";
       readonly status: "approval_needed";
+      readonly model?: string;
+      readonly primaryModel?: string;
       readonly call: ToolCall;
       readonly assessment?: ToolAssessment;
       readonly stats: MeterStats;
@@ -83,11 +88,15 @@ export type RpcRunEndEvent =
   | (TraceFields & {
       readonly type: "run_end";
       readonly status: "aborted";
+      readonly model?: string;
+      readonly primaryModel?: string;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
       readonly type: "run_end";
       readonly status: "error";
+      readonly model?: string;
+      readonly primaryModel?: string;
       readonly error: string;
       readonly stats: MeterStats;
     });
@@ -95,6 +104,7 @@ export type RpcRunEndEvent =
 export type RpcRunStartEvent = TraceFields & {
   readonly type: "run_start";
   readonly model: string;
+  readonly fallbacks?: readonly string[];
   readonly sessionId: string;
   readonly sessionFile?: string;
   readonly cwd: string;
@@ -163,6 +173,7 @@ export type RpcOptions = {
   readonly createSessionFile?: () => string;
   readonly tools?: RunnerTools;
   readonly initialModel?: string;
+  readonly fallbacks?: readonly string[];
   readonly system?: string;
   readonly appendSystem?: string;
   readonly shape?: ShapeSpec;
@@ -287,6 +298,11 @@ export function createRpcServer(
   const maxDollars = options.maxDollars ?? DEFAULT_MAX_DOLLARS;
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 
+  const startupFallbacks: readonly ModelEntry[] = resolveStartupFallbacks(
+    catalog,
+    options.fallbacks,
+  );
+
   let activeEntry: ModelEntry | undefined;
   try {
     activeEntry = catalog.resolve(options.initialModel);
@@ -305,6 +321,7 @@ export function createRpcServer(
       session: diskSession(file),
       ...(options.tools !== undefined && { tools: options.tools }),
       ...(activeEntry !== undefined && { model: activeEntry }),
+      ...(startupFallbacks.length > 0 && { fallbacks: startupFallbacks }),
       ...(options.system !== undefined && { system: options.system }),
       ...(options.appendSystem !== undefined && {
         appendSystem: options.appendSystem,
@@ -437,10 +454,14 @@ export function createRpcServer(
     const run: ActiveRun = { ac, done };
     activeRun = run;
 
+    const effectiveFallbacks = startupFallbacks
+      .filter((fb) => fb.id !== modelId)
+      .map((fb) => fb.id);
     const runStart: RpcRunStartEvent = {
       type: "run_start",
       ...trace.startRun(),
       model: modelId,
+      ...(effectiveFallbacks.length > 0 && { fallbacks: effectiveFallbacks }),
       sessionId,
       ...(!sessionEphemeral && { sessionFile }),
       cwd,
@@ -495,12 +516,24 @@ export function createRpcServer(
       } finally {
         // Clear `activeRun` BEFORE emitting `run_end` so immediate client follow-ups never race.
         if (activeRun === run) activeRun = undefined;
-        const stats = runner.snapshot().stats;
+        const snap = runner.snapshot();
+        const stats = snap.stats;
+        const servedModelId = snap.lastServedModelId ?? modelId;
+        const failoverFields =
+          servedModelId !== modelId
+            ? { model: servedModelId, primaryModel: modelId }
+            : {};
         const endTrace = trace.endRun();
         if (ac.signal.aborted) {
           pausedTrace = undefined;
           await emitEvent(
-            { type: "run_end", ...endTrace, status: "aborted", stats },
+            {
+              type: "run_end",
+              ...endTrace,
+              status: "aborted",
+              ...failoverFields,
+              stats,
+            },
             ac.signal,
           );
         } else if (failed) {
@@ -510,6 +543,7 @@ export function createRpcServer(
               type: "run_end",
               ...endTrace,
               status: "error",
+              ...failoverFields,
               error: errorMessage(runError),
               stats,
             },
@@ -522,6 +556,7 @@ export function createRpcServer(
               type: "run_end",
               ...endTrace,
               status: "approval_needed",
+              ...failoverFields,
               call: approvalCall,
               ...(approvalAssessment !== undefined && {
                 assessment: approvalAssessment,
@@ -537,6 +572,7 @@ export function createRpcServer(
               type: "run_end",
               ...endTrace,
               status: "done",
+              ...failoverFields,
               ...(validatedOutput !== undefined && {
                 output: validatedOutput.value,
               }),

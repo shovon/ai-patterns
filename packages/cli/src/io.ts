@@ -19,7 +19,11 @@ import {
   type ShapeSpec,
   type TextPart,
 } from "@ai-patterns/conversation";
-import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
+import type {
+  MeterStats,
+  ModelEntry,
+  ResolvedCatalog,
+} from "@ai-patterns/catalog";
 import type { HarnessNotice } from "./decorators.ts";
 import { classifyTranscript, type RunnerEvent } from "./runner.ts";
 import {
@@ -187,6 +191,7 @@ export type PrintResult = {
   readonly text: string;
   readonly output?: unknown;
   readonly model?: string;
+  readonly primaryModel?: string;
   readonly sessionFile?: string;
   readonly stats: MeterStats;
   readonly error?: string;
@@ -278,6 +283,50 @@ export function validateStructuredOutput(
   }
 }
 
+/**
+ * Parses a comma-separated `AI_PATTERNS_FALLBACK` environment variable into
+ * trimmed model refs. Returns `undefined` when unset or whitespace-only, and
+ * throws on malformed empty entries (such as `"openai,,gemini"`).
+ */
+export function parseFallbackEnv(
+  raw: string | undefined,
+): readonly string[] | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.some((part) => part.length === 0)) {
+    throw new Error(
+      `Invalid AI_PATTERNS_FALLBACK value "${raw}": expected a comma-separated list of non-empty model refs.`,
+    );
+  }
+  return parts;
+}
+
+/**
+ * Resolves and validates every configured fallback model ref up front through
+ * `catalog.resolve()` (failing fast on empty/unknown refs or missing
+ * credentials), deduplicating by resolved `entry.id` while preserving
+ * first-seen order.
+ */
+export function resolveStartupFallbacks(
+  catalog: ResolvedCatalog,
+  refs: readonly string[] | undefined,
+): readonly ModelEntry[] {
+  if (!refs || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const resolved: ModelEntry[] = [];
+  for (const ref of refs) {
+    const trimmed = ref.trim();
+    if (trimmed.length === 0) {
+      throw new Error("--fallback requires a non-empty model ref.");
+    }
+    const entry = catalog.resolve(trimmed);
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    resolved.push(entry);
+  }
+  return resolved;
+}
+
 export type SerializedNotice =
   | {
       readonly type: "retry_transient";
@@ -286,6 +335,12 @@ export type SerializedNotice =
       readonly error: string;
     }
   | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
+  | {
+      readonly type: "model_fallback";
+      readonly from: string;
+      readonly to: string;
+      readonly error: string;
+    }
   | {
       readonly type: "transcript_edited";
       readonly before: number;
@@ -304,6 +359,7 @@ export type SerializedRunnerEvent =
 export type PrintRunStartEvent = TraceFields & {
   readonly type: "run_start";
   readonly model: string;
+  readonly fallbacks?: readonly string[];
   readonly sessionFile?: string;
   readonly cwd: string;
   readonly input?: SanitizedPromptInput;
@@ -334,6 +390,13 @@ export const serializeNotice = (
         type: "retry_transient",
         attempt: notice.attempt,
         max: notice.max,
+        error: errorMessage(notice.error),
+      };
+    case "model_fallback":
+      return {
+        type: "model_fallback",
+        from: notice.from,
+        to: notice.to,
         error: errorMessage(notice.error),
       };
     case "retry_empty":
@@ -495,6 +558,8 @@ export type DoctorInfo = {
   readonly catalog: ResolvedCatalog;
   readonly envModel?: string;
   readonly cliModel?: string;
+  readonly envFallbacks?: readonly string[];
+  readonly cliFallbacks?: readonly string[];
   readonly baseEnv: NodeJS.ProcessEnv;
   readonly mergedEnv: NodeJS.ProcessEnv;
   readonly dotEnvLoaded: boolean;
@@ -569,6 +634,17 @@ export function formatDoctorReport(info: DoctorInfo): string {
     }
   }
   lines.push(`Model:      ${effectiveModel} (${modelSource})`);
+  const fallbackRefs =
+    info.cliFallbacks && info.cliFallbacks.length > 0
+      ? { refs: info.cliFallbacks, source: "--fallback" }
+      : info.envFallbacks && info.envFallbacks.length > 0
+        ? { refs: info.envFallbacks, source: "AI_PATTERNS_FALLBACK" }
+        : undefined;
+  if (fallbackRefs) {
+    lines.push(
+      `Fallbacks:  ${fallbackRefs.refs.join(", ")} (${fallbackRefs.source})`,
+    );
+  }
   lines.push("");
   lines.push("Providers:");
   for (const p of info.catalog.providers()) {

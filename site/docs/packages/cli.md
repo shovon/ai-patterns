@@ -2,7 +2,7 @@
 
 ## Overview & Install
 
-`@ai-patterns/cli` (`aip`) is a headless multi-provider CLI and bidirectional JSONL RPC stdio server (`--mode rpc`) built on [`@ai-patterns/conversation`](/guide/), [`@ai-patterns/agent-loop`](/packages/agent-loop), [`@ai-patterns/resilience`](/packages/resilience), and [`@ai-patterns/catalog`](/packages/catalog).
+`@ai-patterns/cli` (`aip`) is a headless multi-provider CLI and bidirectional JSONL RPC stdio server (`--mode rpc`) built on [`@ai-patterns/conversation`](/guide/), [`@ai-patterns/agent-loop`](/packages/agent-loop), [`@ai-patterns/resilience`](/packages/resilience), [`@ai-patterns/fallback`](/packages/fallback), and [`@ai-patterns/catalog`](/packages/catalog).
 
 ```sh
 npx @ai-patterns/cli "Summarize this repo"
@@ -33,6 +33,7 @@ Requirements:
 | `--mode rpc` | Start the bidirectional JSONL RPC server over `stdin`/`stdout` (cannot be combined with structured I/O flags or a positional prompt). |
 | `-q`, `--quiet` | Suppress non-error progress, thinking, and tool output on `stderr` in one-shot mode so `stdout` is pure assistant text (failed/denied tool diagnostics, `--post-turn` hook errors, transcript revert notices, and fatal errors still write to `stderr`). |
 | `-m`, `--model <ref>` | Override model (`<provider>[/<model>[:variant]]`, e.g., `openai/gpt-6-astra:high`; falls back to `AI_PATTERNS_MODEL` or catalog default). |
+| `--fallback <ref>` | Repeatable ordered fallback model ref (`<provider>[/<model>[:variant]]`) backed by `@ai-patterns/fallback` (overrides comma-separated `AI_PATTERNS_FALLBACK`). Validated up front via the catalog before spawning tools/observers; fails over on pre-chunk outage/rate-limit/network/auth errors (`429`, `5xx`, `408`, `401`/`402`/`403`/`404`), sticks to the fallen-back model for remaining turns of that run, and resets to primary on the next run. |
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
 | `--schema <json\|@file>` | Constrain final assistant output to a JSON Schema or exact `ShapeSpec` envelope (`{ schema, settings?, details? }`) from inline JSON (`{...}`), `@path`, or an existing regular file path (resolved relative to `--cwd` with `~/` expansion). Fails fast on startup before spawning tools/observers, buffers plain-mode `stdout`, validates final output with `JSON.parse()` + `parse()`, and populates `output` on `--emit-result`, `--emit-events`, and `--mode rpc` `run_end`. |
@@ -46,8 +47,8 @@ Requirements:
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
 | `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Continues without a positional prompt when ending in `user`, `tool`, `pause`, or pending `tool_call` turns; requires a positional prompt when empty or ending in a completed `model` turn. |
 | `--emit-messages` | Write the full updated portable `AnyMessage[]` (`stripForStorage`) to `stdout` in one-shot mode (writes nothing to `stdout` on runtime error/abort so shell pipelines stay fail-safe). |
-| `--emit-result` | Write a compact JSON run summary `{ status, text, output?, model?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, parsed `output` present only when `--schema` succeeds, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
-| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input? }`, omitting `input` on prompt-less continuations), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `output?`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
+| `--emit-result` | Write a compact JSON run summary `{ status, text, output?, model?, primaryModel?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, parsed `output` present only when `--schema` succeeds, `model` reflects the actual last-serving model with `primaryModel` included only when failover occurred, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
+| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, fallbacks?, sessionFile?, cwd, input? }`, omitting `input` on prompt-less continuations), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `output?`, `model?`, `primaryModel?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
 | `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
 | `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (without it, tool calls fail safe to denying in one-shot mode or pausing with `approval_needed` in `--mode rpc` unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`). |
@@ -597,9 +598,27 @@ out=$(git diff | aip -q --no-session \
 - **Resumed runs & error precedence:** Prompt-less `--resume` / `-c` (including idempotent replays of already-completed transcripts) validates the final answer against `--schema`. Aborts, `HookStopError` (`--post-turn` exit `2`), `TurnLimitError` (`--max-turns`), budget errors (`--max-dollars`), provider/tool errors, and RPC `approval_needed` pauses always take precedence over schema validation; completed turns with `end.reason !== "stop"` (such as `"length"` or `"refusal"`) fail with an explicit end-reason diagnostic.
 - **Cross-vendor schema caveats:** `aip` forwards `shape.schema` verbatim with no Anthropic-specific `fitted()` rewriting. For portable schemas accepted by Anthropic, OpenAI, and Gemini alike, use a root `object` with `additionalProperties: false` on every object, list every property in `required` (using `anyOf: [<type>, { type: "null" }]` for nullable fields), and avoid numeric/array bounds (`minimum`/`maximum`/`minItems`/`maxItems`) when targeting Anthropic (enforce extra bounds downstream with `jq` if needed). See [Structured Outputs & Partial JSON](/guide/structured-outputs) for full vendor rules.
 
+### Cross-Provider Failover (`--fallback`)
+
+Pass repeatable `--fallback <ref>` flags (or set comma-separated `AI_PATTERNS_FALLBACK` in the environment / `./.env`) to fail over across models and providers mid-run when the primary provider is down, rate-limited, or rejected for auth/billing/missing-model errors:
+
+```sh
+aip -q --model anthropic/claude-opus-5-5 \
+  --fallback anthropic/claude-sonnet-4-6 \
+  --fallback openai/gpt-6-astra \
+  --tool-server aip-bash-mcp --auto-approve \
+  "Triage the failing nightly build"
+```
+
+- **Up-front startup validation & deduplication:** Every `--fallback` (or `AI_PATTERNS_FALLBACK`) ref is resolved via `catalog.resolve()` before spawning `--tool-server` or `--observer` subprocesses, exiting `1` with empty `stdout` on unknown refs or missing credentials (inspection flags `--list-models`, `--list-sessions`, and `--doctor` stay unblocked). Explicit `--fallback` flags completely override `AI_PATTERNS_FALLBACK`; resolved IDs are deduplicated against the primary and against each other in first-seen order.
+- **Error gating & retry ordering:** Each candidate runs `retryTransient()` (`2` retries, `1s` + `2s` backoff on errors matched by `@ai-patterns/resilience`'s `isTransientError()`: `429`, `5xx`, and transient timeout/socket/`fetch failed` messages) before failing over via `@ai-patterns/fallback`. Non-transient failover errors—HTTP `401`, `402`, `403`, `404`, `408`, SDK `APIConnectionError`/`APIConnectionTimeoutError`, and socket errors carrying only network error codes such as `ECONNREFUSED`/`ENOTFOUND`/`UND_ERR_*`—fail over immediately without transient retry delays. HTTP `400` (`invalid_request_error` / `INVALID_ARGUMENT`), `SchemaError`, generic programming `TypeError`s, `AbortSignal` / `APIUserAbortError` cancellations, and mid-stream errors after any chunk has been yielded **never** trigger failover—preserving `withRollback(session)` for corrupt local `transcript.json` edits and preventing non-portable `--schema` errors from silently routing to another vendor.
+- **Sticky per run, reset on subsequent runs:** Once a candidate fails over to fallback `k` within a run, subsequent tool turns (and approval `resume` turns) in that same run stick to candidate `k`—preserving prompt caches and avoiding repeated primary-outage stalls—while still advancing to `k + 1` if `k` fails pre-chunk. Every subsequent invocation or RPC `prompt` resets to the configured primary first and fails over again if needed.
+- **Mixed-provider history, metering & observability:** `@ai-patterns/catalog` wraps each resolved candidate with its provider's `cleaned()` helper and bound settings, and `Runner` resolves `shape.settings[providerId].name` per candidate. Token spend (`stats.dollars`, `--max-dollars`, including discarded `retryEmpty` turns) is billed using the `Price` of the model that actually served each turn, and `AIP_MODEL` / `AIP_CONTEXT_WINDOW` update to the serving model. Failover emits a `model_fallback` notice (`{ type: "model_fallback", from, to, error }`) on `stderr` (suppressed under `-q`), `--emit-events`, `--observer`, and `--mode rpc`; `PrintResult` / `run_end` report `model` as the last serving model and include `primaryModel` only when failover occurred.
+- **Cross-vendor `--schema` & RPC `set_model` notes:** Because `aip` forwards `shape.schema` verbatim with no `fitted()` rewriting, combine `--fallback` + `--schema` using the portable JSON Schema subset above when Anthropic is in the candidate chain. In `--mode rpc`, `set_model` swaps out only the primary while preserving the immutable startup fallback list (dynamically deduplicated against the new primary).
+
 ### CI & Evals (`--emit-result`)
 
-For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, output?, model?, sessionFile?, stats, error?, messages? }`):
+For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, output?, model?, primaryModel?, sessionFile?, stats, error?, messages? }`):
 
 ```sh
 rc=0
@@ -1110,7 +1129,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 | Direction | Records |
 | --- | --- |
 | **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`, optional `traceparent?: string`), `resume` (`callId`, `reply`), `continue` (optional `traceparent?: string`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
-| **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `output?` on `"done"` when `--schema` is active, `call`, or `error`) |
+| **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `fallbacks?`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `model_fallback`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `model?`/`primaryModel?` when failover occurred, `output?` on `"done"` when `--schema` is active, `call`, or `error`) |
 
 ## XDG Storage & Environment Isolation
 
@@ -1133,5 +1152,6 @@ When your application crosses these boundaries—custom structured toolsets, non
 - [`@ai-patterns/conversation`](/guide/) — Core `Provider` boundary, `AnyMessage[]`, `parseMessages()`, `stripForStorage()`, `restoreNative()`, and `cleaned()`.
 - [`@ai-patterns/agent-loop`](/packages/agent-loop) — `agentWith()`, `Session`, `createThread()`, typed `tool()` / `resultTool()`, `capped()`, and `withPromptGuard()`.
 - [`@ai-patterns/resilience`](/packages/resilience) — `pipe()`, `retryTransient()`, `retryEmpty()`, and `withRollback()`.
+- [`@ai-patterns/fallback`](/packages/fallback) — `fallback()` pre-chunk provider failover.
 - [`@ai-patterns/catalog`](/packages/catalog) — `buildCatalog()`, `loadCatalogConfig()`, `defaultProtocols()`, and `createMeter()`.
 - [Freehand Agent Harness](/patterns/freehand/) — Step-by-step walkthrough for assembling a custom CLI harness on those primitives.
