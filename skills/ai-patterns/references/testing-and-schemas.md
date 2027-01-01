@@ -125,6 +125,9 @@ const ticket = parse(ticketSchema, JSON.parse(raw));
 // While streaming text chunks, `partial(accumulatedText)` safely parses incomplete JSON for live UI display.
 ```
 
+- **OpenAI & Chat Completions require `shape.settings.<provider>.name`:** Anthropic, native Gemini, and Cohere accept `{ schema }` directly, but `@ai-patterns/provider-openai` and `@ai-patterns/provider-chat-completions` (including `@ai-patterns/catalog`'s built-in `openai` and `gemini` models) throw before sending unless `shape.settings[providerName].name` is set. Pass `settings: { [providerName]: { name: "ticket" } }` on `shape`, or attach a default `name` inside your portable `Provider` wrapper closure.
+- **Verify vendor requirements with `params()`:** `standIn()` does not enforce vendor-specific metadata such as `shape.settings.<provider>.name` or non-image `file.settings.<provider>.filename`; test with the target provider's `params(request)` when writing cross-vendor structured-output or file-upload code.
+
 ## 3. History Boundary Validation & Cleaning (`parseMessages`, `stripped`)
 
 - **`parseMessages(json)`:** Always validate untrusted conversation histories loaded from disk, databases, or HTTP bodies before passing them to a `Provider` or `Session`. Checks envelopes, built-in `Part` shapes, non-empty `ToolMessage`s, and bidirectional `tool_call` / `tool_result` pairing (while preserving trailing pending calls for stop-and-resume).
