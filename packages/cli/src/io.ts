@@ -188,6 +188,7 @@ export function parseMessagesStdin(
 
 export type PrintResult = {
   readonly status: "done" | "aborted" | "error";
+  readonly reason?: "timeout";
   readonly text: string;
   readonly output?: unknown;
   readonly model?: string;

@@ -37,8 +37,8 @@ cat history.json \
 out=$(git diff | aip -q --no-session --schema @review.schema.json \
   --tool-server aip-bash-mcp --auto-approve "Audit this diff") && jq -e '.approved == true' <<<"$out"
 
-# Cross-provider failover for unattended cron/CI tool loops (sticky per run, resets to primary on next run)
-aip -q --model anthropic --fallback openai --fallback gemini \
+# Cross-provider failover + wall-clock timeout for unattended cron/CI tool loops (exits 124 on timeout)
+aip -q --model anthropic --fallback openai --fallback gemini --timeout 2m --emit-result \
   --tool-server aip-bash-mcp --auto-approve "Triage the failing nightly build"
 ```
 
@@ -54,6 +54,7 @@ aip --doctor
 
 `aip` ships with zero built-in tools (`tools: []`), a minimal neutral default prompt, and clean tool outputs by default. Bring tools, custom prompts, metering, compaction, or stop guards out-of-band:
 
+- `--timeout <duration>` — wall-clock budget for one-shot runs (rejected with `--mode rpc` and inspection flags). Accepts positive decimals with optional lowercase suffixes (`ms`, `s`, `m`, `h`, `d`; bare numbers default to seconds) up to `2_147_483_647 ms`. Starts after piped `stdin` is read, aborts `--tool-server` startup, LLM streams, retry backoff, MCP `tools/call` / `aip/assess` (sending `notifications/cancelled` with `reason: "timed out"`), and `--post-turn` hooks cleanly via `AbortSignal` while keeping teardown on its own bounded cleanup policies, emits `{ status: "aborted", reason: "timeout", error: "timed out after <duration>" }` on `--emit-result` / `--emit-events` / `--observer`, and exits **`124`**.
 - `--fallback <ref>` (or comma-separated `AI_PATTERNS_FALLBACK`) — repeatable ordered fallback model ref backed by `@ai-patterns/fallback`; validates refs and credentials at startup, fails over on pre-chunk outage/quota/auth errors (`429`, `5xx`, `408`, `401`/`402`/`403`/`404`) while letting HTTP `400` rollback/schema errors fail fast, sticks to the serving fallback for remaining turns of that run, resets to primary on the next run, meters spend per serving model, and emits `model_fallback` notices (see [cross-provider failover & caveats](https://shovon.github.io/ai-patterns/packages/cli#cross-provider-failover-fallback)).
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.

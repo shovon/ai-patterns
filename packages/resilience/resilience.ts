@@ -213,7 +213,7 @@ export type RollbackHandle = {
  */
 export const withRollback =
   (handle: RollbackHandle, shouldRevert: (err: unknown) => boolean = isRevertable) =>
-  <R extends { messages: readonly AnyMessage[] }, Out extends Part>(
+  <R extends { messages: readonly AnyMessage[]; signal?: AbortSignal }, Out extends Part>(
     model: Takes<R, Out>,
   ): Takes<R, Out> =>
   async function* (request) {
@@ -232,7 +232,12 @@ export const withRollback =
         }
         return;
       } catch (err) {
-        if (!accepted && !rollbackUsed && shouldRevert(err)) {
+        if (
+          !accepted &&
+          !rollbackUsed &&
+          !request.signal?.aborted &&
+          shouldRevert(err)
+        ) {
           const recovered = await handle.rollback(err);
           if (recovered) {
             messages = recovered;
