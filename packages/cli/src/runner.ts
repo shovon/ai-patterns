@@ -697,7 +697,7 @@ export function createRunner(options: RunnerOptions): Runner {
       const launched: Promise<void>[] = [];
 
       const failSlice = (err: unknown) => {
-        if (!failure) failure = { err };
+        if (!failure && !sliceAc.signal.aborted) failure = { err };
         if (!sliceAc.signal.aborted) {
           sliceAc.abort(err);
         }
@@ -733,7 +733,6 @@ export function createRunner(options: RunnerOptions): Runner {
                 enqueued ? undefined : { discard: true },
               );
               activeCount--;
-              launchNext();
               wake();
             }
           })();
@@ -747,12 +746,15 @@ export function createRunner(options: RunnerOptions): Runner {
             sliceAc.signal.reason ?? new DOMException("Aborted", "AbortError")
           );
         }
-        launchNext();
 
         for (;;) {
           while (ready.length > 0 && !failure && !sliceAc.signal.aborted) {
             const item = ready.shift()!;
             yield emitAndBuildResult(item.call, item.res, item.elapsedMs);
+          }
+
+          if (!failure && !sliceAc.signal.aborted) {
+            launchNext();
           }
 
           if (failure || sliceAc.signal.aborted) {
@@ -762,6 +764,10 @@ export function createRunner(options: RunnerOptions): Runner {
               sliceAc.signal.reason ??
               new DOMException("Aborted", "AbortError")
             );
+          }
+
+          if (ready.length > 0) {
+            continue;
           }
 
           if (activeCount === 0 && nextToLaunch >= slice.length) {

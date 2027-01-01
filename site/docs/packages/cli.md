@@ -746,16 +746,20 @@ const [bin, ...args] = process.argv.slice(2);
 if (!bin) process.exit(1);
 
 const child = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"] });
+child.on("error", (err) => {
+  process.stderr.write(`aip-parallel-proxy: failed to spawn ${bin}: ${err.message}\n`);
+  process.exit(1);
+});
 child.on("exit", (code) => process.exit(code ?? 1));
 process.stdin.on("end", () => child.stdin.end());
 
 const write = (stream, obj) => stream.write(`${JSON.stringify(obj)}\n`);
 let initId;
-let listId;
+const pendingLists = new Map();
 const readOnlyTools = new Set();
 
 // Forward child stdout -> aip, injecting `experimental.aipAssess: true` on `initialize`
-// and recording `readOnlyHint: true` tools from `tools/list`.
+// and refreshing `readOnlyHint: true` tools from `tools/list` (clearing on first-page refreshes).
 createInterface({ input: child.stdout }).on("line", (line) => {
   if (!line.trim()) return;
   let msg;
@@ -766,9 +770,14 @@ createInterface({ input: child.stdout }).on("line", (line) => {
       experimental: { ...msg.result.capabilities?.experimental, aipAssess: true },
     };
   }
-  if (msg.id !== undefined && msg.id === listId && Array.isArray(msg.result?.tools)) {
-    for (const t of msg.result.tools) {
-      if (t.annotations?.readOnlyHint === true) readOnlyTools.add(t.name);
+  if (msg.id !== undefined && pendingLists.has(msg.id)) {
+    const { reset } = pendingLists.get(msg.id);
+    pendingLists.delete(msg.id);
+    if (Array.isArray(msg.result?.tools)) {
+      if (reset) readOnlyTools.clear();
+      for (const t of msg.result.tools) {
+        if (t.annotations?.readOnlyHint === true) readOnlyTools.add(t.name);
+      }
     }
   }
   write(process.stdout, msg);
@@ -777,7 +786,8 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 // Handle aip stdin -> child without awaiting responses so pipelined `tools/call` frames overlap.
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
-  const msg = JSON.parse(line);
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === "aip/assess") {
     const name = msg.params?.call?.name;
     const isReadOnly = readOnlyTools.has(name);
@@ -791,7 +801,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   if (msg.method === "initialize") initId = msg.id;
-  if (msg.method === "tools/list") listId = msg.id;
+  if (msg.method === "tools/list" && msg.id !== undefined) {
+    pendingLists.set(msg.id, { reset: !msg.params?.cursor });
+  }
   child.stdin.write(`${line}\n`);
 });
 ```

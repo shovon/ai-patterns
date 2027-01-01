@@ -39,6 +39,11 @@ export type ToolOutputChunk = {
 
 export type HarnessToolRuntime = {
   readonly emitOutput: (callId: string, chunk: ToolOutputChunk) => void;
+  /**
+   * Returns current turn/meter metadata. Pass the active `call.id` to correlate
+   * `traceparent` with the call's tool span; omitting `callId` (or passing `""`)
+   * falls back to the enclosing run span.
+   */
   readonly meterContext: (callId?: string) => MeterContext;
 };
 

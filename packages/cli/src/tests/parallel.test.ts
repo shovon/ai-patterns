@@ -367,9 +367,16 @@ test("issue #407: contiguous batching [P, P, S, P, P] runs parallel slices concu
       }),
     });
 
+    let openSpans = 0;
+    let peakOpenSpans = 0;
     const runPromise = (async () => {
-      for await (const _ev of boundedRunner.run("go")) {
-        // drain
+      for await (const ev of boundedRunner.run("go")) {
+        if (ev.type === "tool_start") {
+          openSpans++;
+          peakOpenSpans = Math.max(peakOpenSpans, openSpans);
+        } else if (ev.type === "tool_done") {
+          openSpans--;
+        }
       }
     })();
 
@@ -389,6 +396,126 @@ test("issue #407: contiguous batching [P, P, S, P, P] runs parallel slices concu
     gates.get("w5")!.resolve();
     await runPromise;
     assert.equal(peak, 2, "peak concurrency must never exceed maxToolConcurrency");
+    assert.equal(
+      peakOpenSpans,
+      2,
+      "open tool_start - tool_done count must never exceed maxToolConcurrency",
+    );
+
+    // 3. maxToolConcurrency: 1 strictly finishes tool_done(c1) + WAL commit before tool_start(c2)
+    // and runPrint() does not duplicate call labels.
+    const cap1Session = join(dir, "cap1.json");
+    let sawC1CommittedBeforeC2 = false;
+    const cap1Tool: HarnessTool = {
+      name: "read",
+      assess: (call) => {
+        const id = String((call.input as { id?: string }).id ?? "");
+        return {
+          concern: { level: "none" },
+          parallel: true,
+          presentation: { prefix: "read", detail: id, label: `read ${id}` },
+        };
+      },
+      build: () =>
+        tool(
+          {
+            name: "read",
+            description: "Read",
+            schema: {
+              type: "object",
+              properties: { id: { type: "string" } },
+              required: ["id"],
+            },
+          },
+          async ({ id }) => {
+            if (id === "second") {
+              const onDisk = parseMessages(
+                JSON.parse(readFileSync(cap1Session, "utf8")),
+              );
+              const last = onDisk.at(-1);
+              sawC1CommittedBeforeC2 =
+                last?.from === "tool" &&
+                last.content.some((r) => r.id === "cap1_a");
+            }
+            return [textPart(`body:${id}`)];
+          },
+        ),
+    };
+
+    let c1Turn = 0;
+    const cap1Runner = createRunner({
+      cwd: dir,
+      session: diskSession(cap1Session),
+      tools: [cap1Tool],
+      maxToolConcurrency: 1,
+      model: makeModel(async function* () {
+        c1Turn++;
+        if (c1Turn === 1) {
+          yield { type: "tool_call", id: "cap1_a", name: "read", input: { id: "first" } };
+          yield { type: "tool_call", id: "cap1_b", name: "read", input: { id: "second" } };
+          yield stopEnd();
+          return;
+        }
+        yield textPart("cap1-done");
+        yield stopEnd();
+      }),
+    });
+
+    const cap1Order: string[] = [];
+    for await (const ev of cap1Runner.run("cap1")) {
+      if (ev.type === "tool_start") cap1Order.push(`start:${ev.call.id}`);
+      if (ev.type === "tool_done") cap1Order.push(`done:${ev.call.id}`);
+    }
+    assert.deepEqual(cap1Order, [
+      "start:cap1_a",
+      "done:cap1_a",
+      "start:cap1_b",
+      "done:cap1_b",
+    ]);
+    assert.equal(
+      sawC1CommittedBeforeC2,
+      true,
+      "c1 must be WAL-checkpointed on disk before c2 launches under maxToolConcurrency: 1",
+    );
+
+    let p1Turn = 0;
+    const p1Catalog = makeCatalog(async function* () {
+      p1Turn++;
+      if (p1Turn === 1) {
+        yield { type: "tool_call", id: "p1_a", name: "read", input: { id: "first.ts" } };
+        yield { type: "tool_call", id: "p1_b", name: "read", input: { id: "second.ts" } };
+        yield stopEnd();
+        return;
+      }
+      yield textPart("ok");
+      yield stopEnd();
+    });
+    let p1Stderr = "";
+    const p1Rc = await runPrint(
+      dir,
+      p1Catalog,
+      join(dir, "cap1-print.json"),
+      "go",
+      "test/m1",
+      false,
+      {
+        tools: [cap1Tool],
+        maxToolConcurrency: 1,
+        stdout: { write: () => true },
+        stderr: { write: (s: string) => ((p1Stderr += s), true) },
+      },
+    );
+    assert.equal(p1Rc, 0);
+    assert.equal(
+      p1Stderr.split("read first.ts").length - 1,
+      1,
+      "maxToolConcurrency: 1 must not duplicate first call label in runPrint()",
+    );
+    assert.equal(
+      p1Stderr.split("read second.ts").length - 1,
+      1,
+      "maxToolConcurrency: 1 must not duplicate second call label in runPrint()",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -965,6 +1092,55 @@ appendFileSync(${JSON.stringify(hookLog)}, JSON.stringify({ willContinue: ctx.wi
       true,
       "parallel slice must await sibling abort teardown before rethrowing",
     );
+
+    // 5. Parent abort reason is preserved even if a sibling rejects with a different Error during teardown
+    const maskFile = join(dir, "mask-abort.json");
+    const maskStarted = new Set<string>();
+    const maskBothStarted = deferred();
+    const maskAc = new AbortController();
+    const maskTool: HarnessTool = {
+      name: "mask",
+      assess: () => ({ concern: { level: "none" }, parallel: true }),
+      answer: () => async (call, signal) => {
+        maskStarted.add(call.id);
+        if (maskStarted.size === 2) maskBothStarted.resolve();
+        await new Promise<void>((_, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new Error(`sibling-teardown-error:${call.id}`));
+            },
+            { once: true },
+          );
+        });
+        return toolResult(call, [textPart("never")]);
+      },
+      build: () =>
+        resultTool(
+          { name: "mask", description: "Mask", schema: { type: "object" } },
+          async () => ({ content: [textPart("ok")] }),
+        ),
+    };
+
+    const runnerMask = createRunner({
+      cwd: dir,
+      session: diskSession(maskFile),
+      tools: [maskTool],
+      model: makeModel(async function* () {
+        yield { type: "tool_call", id: "m1", name: "mask", input: {} };
+        yield { type: "tool_call", id: "m2", name: "mask", input: {} };
+        yield stopEnd();
+      }),
+    });
+
+    const pMask = (async () => {
+      for await (const _ev of runnerMask.run("abort mask", maskAc.signal)) {
+        // drain
+      }
+    })();
+    await maskBothStarted.promise;
+    maskAc.abort(new DOMException("parent-abort-reason", "AbortError"));
+    await assert.rejects(pMask, /parent-abort-reason/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
