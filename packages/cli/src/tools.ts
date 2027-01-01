@@ -29,6 +29,7 @@ export type ToolAssessment = {
   readonly presentation?: ToolPresentation;
   readonly concern?: ToolConcern;
   readonly scope?: ToolScope;
+  readonly parallel?: boolean;
 };
 
 export type ToolOutputChunk = {
@@ -38,7 +39,7 @@ export type ToolOutputChunk = {
 
 export type HarnessToolRuntime = {
   readonly emitOutput: (callId: string, chunk: ToolOutputChunk) => void;
-  readonly meterContext: () => MeterContext;
+  readonly meterContext: (callId?: string) => MeterContext;
 };
 
 export type ToolAssessContext = {
