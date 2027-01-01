@@ -35,6 +35,7 @@ Requirements:
 | `-m`, `--model <ref>` | Override model (`<provider>[/<model>[:variant]]`, e.g., `openai/gpt-6-astra:high`; falls back to `AI_PATTERNS_MODEL` or catalog default). |
 | `--system <text\|@file>` | Replace the default system prompt (inline text, existing regular file path, or strict `@path`). |
 | `--append-system <text\|@file>` | Append instructions to the active system prompt. |
+| `--schema <json\|@file>` | Constrain final assistant output to a JSON Schema or exact `ShapeSpec` envelope (`{ schema, settings?, details? }`) from inline JSON (`{...}`), `@path`, or an existing regular file path (resolved relative to `--cwd` with `~/` expansion). Fails fast on startup before spawning tools/observers, buffers plain-mode `stdout`, validates final output with `JSON.parse()` + `parse()`, and populates `output` on `--emit-result`, `--emit-events`, and `--mode rpc` `run_end`. |
 | `--post-turn <cmd>` | Run an external hook after every completed turn (flushes `transcript.json` first; JSON on `stdin` + `AIP_*` env; optional `stdout` footer, disk reconciliation, and exit `2` stop guard). |
 | `--tool-server <cmd>` | Persistent stdio MCP tool server (repeatable; `aip` ships with zero built-in tools (`tools: []`); wrap remote HTTP MCP servers with a local stdio bridge such as `mcp-remote`). Parsed with quote-aware argv splitting and invoked directly without a shell wrapper. |
 | `--observer <cmd>` | Persistent stdio NDJSON monitor (repeatable; falls back to `AIP_OBSERVER` env var). Streams timestamped, trace-correlated events (`run_start`, `RunnerEvent`s, `run_end`) to the monitor's `stdin` without touching `stdout`; propagates `AIP_OBSERVER` to `--tool-server` and `--post-turn` children while stripping it inside the observer's own env. |
@@ -45,8 +46,8 @@ Requirements:
 | `--parts` | Parse `stdin` as a JSON `(TextPart \| FilePart)[]` array for one user turn (text, inline base64 files, URL files, per-part `settings`/`details`). Composes with `-c`/`--resume` and appends any positional prompt as a trailing `TextPart`. |
 | `--messages` | Parse `stdin` as a portable `AnyMessage[]` history (mutually exclusive with `-c`, `--resume`, and `--parts`; ephemeral by default). Continues without a positional prompt when ending in `user`, `tool`, `pause`, or pending `tool_call` turns; requires a positional prompt when empty or ending in a completed `model` turn. |
 | `--emit-messages` | Write the full updated portable `AnyMessage[]` (`stripForStorage`) to `stdout` in one-shot mode (writes nothing to `stdout` on runtime error/abort so shell pipelines stay fail-safe). |
-| `--emit-result` | Write a compact JSON run summary `{ status, text, model?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
-| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input? }`, omitting `input` on prompt-less continuations), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
+| `--emit-result` | Write a compact JSON run summary `{ status, text, output?, model?, sessionFile?, stats, error?, messages? }` to `stdout` in one-shot mode (`status`: `"done" \| "aborted" \| "error"`, parsed `output` present only when `--schema` succeeds, omitted `sessionFile` when ephemeral; embeds `messages` when combined with `--emit-messages`; still emitted on runtime error/abort). |
+| `--emit-events` | Stream LF-delimited NDJSON events to `stdout` in one-shot mode: `run_start` (`{ ts, traceId, spanId, parentSpanId?, model, sessionFile?, cwd, input? }`, omitting `input` on prompt-less continuations), canonical `RunnerEvent`s matching `--mode rpc` (each stamped with `ts`, `traceId`, `spanId`, `parentSpanId?`; `approval_needed` suppressed), and terminal `run_end` carrying `ts`/`traceId`/`spanId`/`parentSpanId?` plus the same summary fields as `--emit-result` (`status`, `text`, `output?`, `model?`, `sessionFile?`, `stats`, `error?`, `messages?`, still emitted on runtime error/abort). Composes with `--parts`, `--messages`, and `--emit-messages` (embeds `messages` on `run_end`); mutually exclusive with `--emit-result` and `--mode rpc`. |
 | `--list-models` / `--list-sessions` / `--doctor` | Headless inspection flags (exit `0`): list models/variants/auth status, list saved sessions for `--cwd`, or print runtime/XDG paths, credential sources, and config warnings. |
 | `--max-turns <n>` / `--max-dollars <usd>` | Per-prompt turn cap (default `40`) and cumulative session spend cap in USD (default `20`). |
 | `--auto-approve`, `--yolo` | Auto-approve all tool calls without prompting (without it, tool calls fail safe to denying in one-shot mode or pausing with `approval_needed` in `--mode rpc` unless a `--tool-server` opts into `aip/assess` and returns `concern: "none"`). |
@@ -55,7 +56,7 @@ Requirements:
 ### Exit Codes
 
 - **`0`:** Completed normally (or `--help` / `--version` / `--list-models` / `--list-sessions` / `--doctor`).
-- **`1`:** Invalid flags, missing prompt/stdin, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
+- **`1`:** Invalid flags, invalid `--schema` JSON/schema definition or structured output validation failure, missing prompt/stdin, missing model/credentials, missing `--resume` file, runtime error, `--max-turns`/`--max-dollars` budget limit reached, or `--post-turn` hook exit `2` (`HookStopError`).
 - **`128 + signal`:** Terminated by `SIGINT` (`130`), `SIGTERM` (`143`), `SIGHUP` (`129`), or broken `stdout` pipe (`SIGPIPE` / `141` in one-shot mode), after tearing down any running `--tool-server`, `--observer`, or `--post-turn` subprocess trees and rolling back dangling turns via `createThread()`.
 
 ## Custom Approval Policies (`--mode rpc`)
@@ -565,9 +566,40 @@ If the downstream pipe closes early (e.g. `| head` or a dropped consumer), `aip`
 | **WebSockets, IDE plugins, custom TUIs** | `aip --mode rpc` | Bidirectional long-lived server; supports interactive `approval_needed` → `resume`, mid-process `set_model`, and warm multi-turn sessions. |
 | **In-process Node/TS HTTP or SSE API** | [`@ai-patterns/endpoint-*`](/endpoints/vercel-ui/) | Direct streaming over HTTP/SSE without subprocess startup overhead or shell isolation. |
 
+### Structured Final Output (`--schema`)
+
+Pass `--schema <json|@file>` to constrain the model's final answer via `@ai-patterns/conversation`'s `request.shape` and validate it at runtime with `JSON.parse()` + `parse(schema, value)`—turning `aip` into a typed Unix filter even at the end of a multi-turn `--tool-server` loop:
+
+```sh
+cat > review.schema.json <<'JSON'
+{
+  "type": "object",
+  "properties": {
+    "approved": { "type": "boolean" },
+    "summary": { "type": "string" },
+    "issues": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["approved", "summary", "issues"],
+  "additionalProperties": false
+}
+JSON
+
+out=$(git diff | aip -q --no-session \
+  --schema @review.schema.json \
+  --tool-server aip-bash-mcp --auto-approve \
+  "Audit this diff and run the relevant tests") \
+  && jq -e '.approved == true' <<<"$out"
+```
+
+- **Input resolution & startup fail-fast:** Values starting with `{` are parsed directly as inline JSON; `@path` and bare file paths are read relative to `--cwd` (with `~/` expansion). Accepts either a raw JSON Schema object (normalized to `{ schema }`) or an exact `ShapeSpec` envelope (`{ schema, settings?, details? }`, rejecting unknown top-level keys). `aip` eagerly compiles the schema with `@ai-patterns/conversation`'s `parse()` before spawning `--tool-server` or `--observer` subprocesses, exiting `1` with empty `stdout` on bad JSON or unsupported assertion keywords (`$ref`, `$defs`, `pattern`, `format`, `oneOf`, `allOf`; metadata keywords like `$schema`, `title`, `description`, `default`, `examples`, and `$comment` are ignored).
+- **Automatic cross-provider `name` fallback:** When you pass a raw JSON Schema (or a `ShapeSpec` with no `settings`, or a `settings[providerId]` object without a string `name`), `aip` synthesizes `settings[providerId].name` inside `Runner` from the sanitized file stem (`review.schema.json` → `"review"`, or `"response"` for inline JSON) right before each model call—so one schema file works across Anthropic, OpenAI, Gemini, custom `models.json` providers, and mid-session RPC `set_model` swaps. If you explicitly supply `settings` for a different provider (e.g., `settings.openai`) and run against another provider (e.g., `openrouter`), `aip` does **not** synthesize a fallback so vendor hints are never silently dropped.
+- **Plain-mode buffering & parsed `output`:** In plain one-shot mode with `--schema`, `aip` suppresses intermediate tool-turn narration and buffers `stdout` until the run completes cleanly and passes validation—leaving `stdout` empty on failure. Under `--emit-result`, `--emit-events`, and `--mode rpc`, successful `run_end` payloads include the parsed `output` alongside `text` (e.g. `jq -e '.output.approved == true'`), while failures set `status: "error"` and omit `output`.
+- **Resumed runs & error precedence:** Prompt-less `--resume` / `-c` (including idempotent replays of already-completed transcripts) validates the final answer against `--schema`. Aborts, `HookStopError` (`--post-turn` exit `2`), `TurnLimitError` (`--max-turns`), budget errors (`--max-dollars`), provider/tool errors, and RPC `approval_needed` pauses always take precedence over schema validation; completed turns with `end.reason !== "stop"` (such as `"length"` or `"refusal"`) fail with an explicit end-reason diagnostic.
+- **Cross-vendor schema caveats:** `aip` forwards `shape.schema` verbatim with no Anthropic-specific `fitted()` rewriting. For portable schemas accepted by Anthropic, OpenAI, and Gemini alike, use a root `object` with `additionalProperties: false` on every object, list every property in `required` (using `anyOf: [<type>, { type: "null" }]` for nullable fields), and avoid numeric/array bounds (`minimum`/`maximum`/`minItems`/`maxItems`) when targeting Anthropic (enforce extra bounds downstream with `jq` if needed). See [Structured Outputs & Partial JSON](/guide/structured-outputs) for full vendor rules.
+
 ### CI & Evals (`--emit-result`)
 
-For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, model?, sessionFile?, stats, error?, messages? }`):
+For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, output?, model?, sessionFile?, stats, error?, messages? }`):
 
 ```sh
 rc=0
@@ -1078,7 +1110,7 @@ Treat `aip --mode rpc` as a headless LSP-style engine for custom TUIs, editor pl
 | Direction | Records |
 | --- | --- |
 | **Commands (`stdin`)** | `prompt` (`input: string \| (TextPart \| FilePart)[]`, optional `traceparent?: string`), `resume` (`callId`, `reply`), `continue` (optional `traceparent?: string`), `cancel_pending`, `abort`, `get_state`, `get_messages`, `list_models`, `set_model` (`model`, process-scoped), `set_auto_approve` (`autoApprove`), `new_session`, `load_session` (`sessionId`), `list_sessions` |
-| **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `call` or `error`) |
+| **Events (`stdout`)** | `run_start` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `model`, `sessionId`, `sessionFile?`, `cwd`, `input?`), `turn_start`, `reasoning_delta`, `text_delta`, `tool_call`, `tool_start`, `tool_output`, `tool_done`, `approval_needed`, `notice` (`retry_transient`, `retry_empty`, `transcript_edited`, `transcript_reverted`, `post_turn_error`), `turn_end`, `run_end` (`ts`, `traceId`, `spanId`, `parentSpanId?`, `status: "done" \| "approval_needed" \| "aborted" \| "error"`, `stats`, plus `output?` on `"done"` when `--schema` is active, `call`, or `error`) |
 
 ## XDG Storage & Environment Isolation
 

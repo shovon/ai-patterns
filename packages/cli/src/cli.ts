@@ -4,14 +4,15 @@
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import {
-  isText,
   stripForStorage,
   type AnyMessage,
   type FilePart,
+  type Reason,
+  type ShapeSpec,
   type TextPart,
   type ToolCall,
 } from "@ai-patterns/conversation";
@@ -35,12 +36,16 @@ import {
   type McpToolDefinition,
 } from "./tool-server.ts";
 import {
+  extractTrailingModelEndReason,
+  extractTrailingModelText,
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
   parseMessagesStdin,
   parsePartsStdin,
   serializeRunnerEvent,
+  validateSchemaDefinition,
+  validateStructuredOutput,
   type DoctorInfo,
   type ParsedMessagesInput,
   type PrintEvent,
@@ -65,6 +70,7 @@ import {
 import {
   classifyTranscript,
   createRunner,
+  resolveShapeForModel,
   type RunnerEvent,
   type RunnerTools,
   type TranscriptState,
@@ -98,6 +104,8 @@ export {
   clipTextParts,
   createRunTrace,
   encodeObserverEnv,
+  extractTrailingModelEndReason,
+  extractTrailingModelText,
   formatDoctorReport,
   formatModelsList,
   formatSessionsList,
@@ -115,11 +123,14 @@ export {
   parseToolCommand,
   parseTraceparent,
   resolveObserverCommands,
+  resolveShapeForModel,
   RollingByteBuffer,
   sanitizePromptInput,
   serializeRunnerEvent,
   startObservers,
   staticAssessmentForMcpTool,
+  validateSchemaDefinition,
+  validateStructuredOutput,
   type DoctorInfo,
   type LoadedToolServers,
   type LoadToolServersOptions,
@@ -174,6 +185,7 @@ export type CliArgs = {
   model?: string;
   system?: string;
   appendSystem?: string;
+  schema?: string;
   postTurn?: string;
   toolServers?: readonly string[];
   observers?: readonly string[];
@@ -236,6 +248,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       model: { type: "string", short: "m" },
       system: { type: "string" },
       "append-system": { type: "string" },
+      schema: { type: "string" },
       "post-turn": { type: "string" },
       "tool-server": { type: "string", multiple: true },
       observer: { type: "string", multiple: true },
@@ -295,6 +308,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values["append-system"] !== undefined && {
       appendSystem: values["append-system"],
     }),
+    ...(values.schema !== undefined && { schema: values.schema }),
     ...(values["post-turn"] !== undefined && {
       postTurn: values["post-turn"],
     }),
@@ -360,6 +374,149 @@ export const resolvePostTurnCmd = (raw?: string): string | undefined => {
   return raw;
 };
 
+const isRegularFile = (filePath: string): boolean => {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+};
+
+export const defaultSchemaName = (filePath?: string): string => {
+  if (!filePath) return "response";
+  const base = basename(filePath);
+  const stem = base.toLowerCase().endsWith(".schema.json")
+    ? base.slice(0, -".schema.json".length)
+    : base.replace(/\.[^.]+$/, "");
+  const sanitized = stem
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  return sanitized.length > 0 ? sanitized : "response";
+};
+
+export type ResolvedSchema = {
+  readonly shape: ShapeSpec;
+  readonly defaultName: string;
+};
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const SHAPE_ENVELOPE_KEYS = new Set(["schema", "settings", "details"]);
+
+/**
+ * Resolves a `--schema <json|@file>` argument into a validated `ShapeSpec` and
+ * sanitized default format name:
+ * - Trimmed value starting with `{`: parsed directly as inline JSON (skips filesystem checks)
+ * - Starting with `@`: strict file read relative to `baseDir` (with `~/` expansion)
+ * - Bare file path: reads an existing regular file relative to `baseDir` (with `~/` expansion)
+ *
+ * Accepts either a raw JSON Schema object (normalized to `{ schema }`) or an
+ * exact `ShapeSpec` envelope (`{ schema, settings?, details? }`), failing fast
+ * on malformed JSON, unknown envelope keys, or unsupported JSON Schema keywords.
+ */
+export const resolveSchemaArg = (
+  raw: string,
+  baseDir = process.cwd(),
+): ResolvedSchema => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error("--schema must be a non-empty JSON object or file path.");
+  }
+
+  let jsonText: string;
+  let sourceFile: string | undefined;
+
+  if (trimmed.startsWith("{")) {
+    jsonText = trimmed;
+  } else if (trimmed.startsWith("@")) {
+    const rel = trimmed.slice(1);
+    if (rel.length === 0) {
+      throw new Error("--schema file path after '@' cannot be empty.");
+    }
+    const file = resolve(baseDir, expandHome(rel));
+    if (!isRegularFile(file)) {
+      throw new Error(`schema file not found: ${file}`);
+    }
+    jsonText = readFileSync(file, "utf8");
+    sourceFile = file;
+  } else {
+    const candidate = resolve(baseDir, expandHome(trimmed));
+    if (isRegularFile(candidate)) {
+      jsonText = readFileSync(candidate, "utf8");
+      sourceFile = candidate;
+    } else {
+      let maybeJson = false;
+      try {
+        JSON.parse(trimmed);
+        maybeJson = true;
+      } catch {
+        // Not valid JSON; report missing schema file below.
+      }
+      if (maybeJson) {
+        throw new Error("--schema must be a JSON object.");
+      }
+      throw new Error(`schema file not found: ${candidate}`);
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    const where = sourceFile ? ` in ${sourceFile}` : "";
+    throw new Error(
+      `Invalid JSON for --schema${where}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (!isPlainObject(parsed)) {
+    const where = sourceFile ? ` in ${sourceFile}` : "";
+    throw new Error(`--schema${where} must be a JSON object.`);
+  }
+
+  let shape: ShapeSpec;
+  if (Object.hasOwn(parsed, "schema")) {
+    const unknownKeys = Object.keys(parsed).filter(
+      (k) => !SHAPE_ENVELOPE_KEYS.has(k),
+    );
+    if (unknownKeys.length > 0) {
+      throw new Error(
+        `Invalid --schema ShapeSpec envelope: unexpected top-level key${unknownKeys.length === 1 ? "" : "s"} ${unknownKeys.map((k) => `"${k}"`).join(", ")} (allowed keys: schema, settings, details).`,
+      );
+    }
+    if (!isPlainObject(parsed.schema)) {
+      throw new Error(
+        'Invalid --schema ShapeSpec envelope: "schema" must be a JSON object.',
+      );
+    }
+    if (parsed.settings !== undefined && !isPlainObject(parsed.settings)) {
+      throw new Error(
+        'Invalid --schema ShapeSpec envelope: "settings" must be a JSON object.',
+      );
+    }
+    if (parsed.details !== undefined && !isPlainObject(parsed.details)) {
+      throw new Error(
+        'Invalid --schema ShapeSpec envelope: "details" must be a JSON object.',
+      );
+    }
+    shape = {
+      schema: parsed.schema,
+      ...(parsed.settings !== undefined && { settings: parsed.settings }),
+      ...(parsed.details !== undefined && { details: parsed.details }),
+    };
+  } else {
+    shape = { schema: parsed };
+  }
+
+  validateSchemaDefinition(shape.schema);
+  return {
+    shape,
+    defaultName: defaultSchemaName(sourceFile),
+  };
+};
+
 const USAGE = `Usage: aip [options] [--] [prompt]
        npx @ai-patterns/cli [options] [--] [prompt]
 
@@ -372,6 +529,7 @@ Options:
       --system <text|@file>  Replace the default system prompt (inline text or file path)
       --append-system <text|@file>
                              Append to the system prompt (inline text or file path)
+      --schema <json|@file>  Constrain final output to a JSON Schema or ShapeSpec (inline JSON, @path, or file path)
       --post-turn <cmd>      Run hook after each completed turn (JSON on stdin + AIP_* env; stdout footer, exit 2 stops)
       --tool-server <cmd>    Persistent stdio MCP tool server (repeatable; wrap remote HTTP MCP servers with a stdio bridge)
       --observer <cmd>       Persistent stdio NDJSON monitor (repeatable; falls back to AIP_OBSERVER)
@@ -390,7 +548,7 @@ Structured I/O (one-shot mode):
       --parts                Read stdin as JSON (TextPart | FilePart)[] for one user turn
       --messages             Read stdin as JSON AnyMessage[] history (ephemeral by default)
       --emit-messages        Write full updated portable AnyMessage[] to stdout
-      --emit-result          Write run summary { status, text, model?, sessionFile?, stats, error?, messages? } to stdout
+      --emit-result          Write run summary { status, text, output?, model?, sessionFile?, stats, error?, messages? } to stdout
       --emit-events          Stream LF-delimited NDJSON run_start, RunnerEvent, and run_end records to stdout
 
 Inspection:
@@ -457,6 +615,8 @@ export type RunPrintOptions = {
   readonly tools?: RunnerTools;
   readonly system?: string;
   readonly appendSystem?: string;
+  readonly shape?: ShapeSpec;
+  readonly shapeDefaultName?: string;
   readonly postTurnCmd?: string;
   readonly postTurnTimeoutMs?: number;
   readonly maxTurns?: number;
@@ -477,23 +637,6 @@ export type RunPrintOptions = {
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
 
-const extractTrailingModelText = (messages: readonly AnyMessage[]): string => {
-  const chunks: string[] = [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!;
-    if (msg.from !== "model") break;
-    chunks.push(
-      msg.content
-        .filter(isText)
-        .map((p) => p.text)
-        .join(""),
-    );
-    const prev = i > 0 ? messages[i - 1] : undefined;
-    if (!prev || prev.from !== "model" || prev.end !== "pause") break;
-  }
-  return chunks.reverse().join("");
-};
-
 export async function runPrint(
   cwd: string,
   catalog: ResolvedCatalog,
@@ -511,7 +654,9 @@ export async function runPrint(
   if (emitEvents && emitResult) {
     throw new Error("runPrint: emitEvents and emitResult cannot be combined.");
   }
+  const shape = options.shape;
   const structuredOut = emitMessages || emitResult || emitEvents;
+  const bufferPlainStdout = !structuredOut && shape !== undefined;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const log = (text: string) => {
@@ -667,6 +812,14 @@ export async function runPrint(
     return 1;
   };
 
+  if (shape !== undefined) {
+    try {
+      validateSchemaDefinition(shape.schema);
+    } catch (err) {
+      return emitEarlyError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   let entry;
   try {
     entry = catalog.resolve(initialModel);
@@ -696,6 +849,8 @@ export async function runPrint(
     }
     if (state === "completed") {
       const completedText = extractTrailingModelText(existingMessages);
+      const completedEndReason =
+        extractTrailingModelEndReason(existingMessages);
       const startEv: PrintRunStartEvent = {
         type: "run_start",
         ...runTrace.startRun(),
@@ -707,17 +862,48 @@ export async function runPrint(
       if (emitEvents) {
         await writeEvent(startEv, ac.signal, true);
       }
-      if (!structuredOut && completedText.length > 0 && !brokenPipe) {
+      let validatedOutput: { readonly value: unknown } | undefined;
+      let validationError: string | undefined;
+      if (!brokenPipe && !ac.signal.aborted && shape !== undefined) {
+        try {
+          validatedOutput = {
+            value: validateStructuredOutput(
+              shape,
+              completedText,
+              completedEndReason,
+            ),
+          };
+        } catch (err) {
+          validationError = err instanceof Error ? err.message : String(err);
+          stderr.write(`[harness] error: ${validationError}\n`);
+        }
+      }
+      if (
+        validationError === undefined &&
+        !structuredOut &&
+        completedText.length > 0 &&
+        !brokenPipe &&
+        !ac.signal.aborted
+      ) {
         await writeStdout(`${completedText}\n`, ac.signal, true);
       }
       const endTrace = runTrace.endRun();
       const abortedBeforeEnd = brokenPipe || ac.signal.aborted;
+      const status: PrintResult["status"] = abortedBeforeEnd
+        ? "aborted"
+        : validationError !== undefined
+          ? "error"
+          : "done";
       const baseOutcome: PrintResult = {
-        status: abortedBeforeEnd ? "aborted" : "done",
+        status,
         text: completedText,
+        ...(validatedOutput !== undefined &&
+          status === "done" && { output: validatedOutput.value }),
         model: entry.id,
         ...(!ephemeral && { sessionFile }),
         stats: { ...EMPTY_SPENT, elapsedMs: 0 },
+        ...(validationError !== undefined &&
+          status === "error" && { error: validationError }),
       };
       observer?.emit({
         type: "run_end",
@@ -742,15 +928,14 @@ export async function runPrint(
             ...baseOutcome,
             ...(msgs !== undefined && { messages: msgs }),
           });
-        } else if (emitMessages) {
+        } else if (emitMessages && status === "done") {
           await writeStdout(`${JSON.stringify(msgs, null, 2)}\n`, undefined, true);
         }
       }
-      return brokenPipe || ac.signal.aborted
-        ? exitSignal
-          ? signalExitCode(exitSignal)
-          : 130
-        : 0;
+      if (abortedBeforeEnd) {
+        return exitSignal ? signalExitCode(exitSignal) : 130;
+      }
+      return validationError !== undefined ? 1 : 0;
     }
   }
 
@@ -763,6 +948,10 @@ export async function runPrint(
     ...(options.system !== undefined && { system: options.system }),
     ...(options.appendSystem !== undefined && {
       appendSystem: options.appendSystem,
+    }),
+    ...(shape !== undefined && { shape }),
+    ...(options.shapeDefaultName !== undefined && {
+      shapeDefaultName: options.shapeDefaultName,
     }),
     ...(options.postTurnCmd !== undefined && {
       postTurnCmd: options.postTurnCmd,
@@ -824,6 +1013,7 @@ export async function runPrint(
     : "";
   let finalText = currentTurnText;
   let continueTextAfterPause = resumingPausedTurn;
+  let lastEndReason: Reason | undefined;
   const toolStates = new Map<
     string,
     { streamed: string; hasStdout: boolean; readonly label: string }
@@ -903,7 +1093,7 @@ export async function runPrint(
             if (currentTurnText.length > 0) {
               finalText = currentTurnText;
             }
-            if (!structuredOut) {
+            if (!structuredOut && !bufferPlainStdout) {
               wroteText = true;
               await writeStdout(ev.text, ac.signal);
             }
@@ -977,13 +1167,14 @@ export async function runPrint(
             pending = ev.call;
             break;
           case "turn_end":
+            lastEndReason = ev.end.reason;
             lastPrintedCallId = undefined;
             continueTextAfterPause = ev.end.reason === "pause";
             if (inReasoning) {
               inReasoning = false;
               log("\n");
             }
-            if (!structuredOut && wroteText) {
+            if (!structuredOut && !bufferPlainStdout && wroteText) {
               await writeStdout("\n", ac.signal, true);
               wroteText = false;
             }
@@ -1006,14 +1197,20 @@ export async function runPrint(
   const emitStructuredOutcome = async (
     status: "done" | "aborted" | "error",
     error?: string,
+    validatedOutput?: { readonly value: unknown },
   ): Promise<void> => {
     const endTrace = runTrace.endRun();
+    const outputField =
+      validatedOutput !== undefined && status === "done"
+        ? { output: validatedOutput.value }
+        : {};
     if (observer) {
       observer.emit({
         type: "run_end",
         ...endTrace,
         status,
         text: finalText,
+        ...outputField,
         model: entry.id,
         ...(!ephemeral && { sessionFile }),
         stats: runner.snapshot().stats,
@@ -1031,6 +1228,7 @@ export async function runPrint(
           ...endTrace,
           status,
           text: finalText,
+          ...outputField,
           model: entry.id,
           ...(!ephemeral && { sessionFile }),
           stats: runner.snapshot().stats,
@@ -1049,6 +1247,7 @@ export async function runPrint(
       await writeResult({
         status,
         text: finalText,
+        ...outputField,
         model: entry.id,
         ...(!ephemeral && { sessionFile }),
         stats: runner.snapshot().stats,
@@ -1087,10 +1286,31 @@ export async function runPrint(
       await emitStructuredOutcome("aborted");
       return exitSignal ? signalExitCode(exitSignal) : 130;
     }
+    let validatedOutput: { readonly value: unknown } | undefined;
+    if (shape !== undefined) {
+      const finalMessages = await runner.messages();
+      const completedText = extractTrailingModelText(finalMessages);
+      const finalEndReason = extractTrailingModelEndReason(
+        finalMessages,
+        lastEndReason,
+      );
+      finalText = completedText;
+      validatedOutput = {
+        value: validateStructuredOutput(shape, completedText, finalEndReason),
+      };
+      if (bufferPlainStdout) {
+        await writeStdout(`${completedText}\n`, ac.signal, true);
+        if (brokenPipe || ac.signal.aborted) {
+          log("[harness] aborted.\n");
+          await emitStructuredOutcome("aborted");
+          return exitSignal ? signalExitCode(exitSignal) : 130;
+        }
+      }
+    }
     if (!ephemeral) {
       log(`[harness] transcript: ${sessionFile}\n`);
     }
-    await emitStructuredOutcome("done");
+    await emitStructuredOutcome("done", undefined, validatedOutput);
     return 0;
   } catch (err) {
     if (ac.signal.aborted) {
@@ -1246,6 +1466,7 @@ export async function main(
   let postTurnCmd: string | undefined;
   let resolvedSystem: string | undefined;
   let resolvedAppendSystem: string | undefined;
+  let resolvedSchema: ResolvedSchema | undefined;
   try {
     postTurnCmd = resolvePostTurnCmd(args.postTurn);
     if (args.system !== undefined) {
@@ -1253,6 +1474,9 @@ export async function main(
     }
     if (args.appendSystem !== undefined) {
       resolvedAppendSystem = resolvePromptArg(args.appendSystem);
+    }
+    if (args.schema !== undefined) {
+      resolvedSchema = resolveSchemaArg(args.schema, cwd);
     }
   } catch (err) {
     process.stderr.write(
@@ -1426,6 +1650,10 @@ export async function main(
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
         }),
+        ...(resolvedSchema !== undefined && {
+          shape: resolvedSchema.shape,
+          shapeDefaultName: resolvedSchema.defaultName,
+        }),
         ...(postTurnCmd !== undefined && { postTurnCmd }),
         autoApprove: args.autoApprove,
         ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
@@ -1539,6 +1767,10 @@ export async function main(
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
+        }),
+        ...(resolvedSchema !== undefined && {
+          shape: resolvedSchema.shape,
+          shapeDefaultName: resolvedSchema.defaultName,
         }),
         ...(postTurnCmd !== undefined && { postTurnCmd }),
         quiet: args.quiet,
