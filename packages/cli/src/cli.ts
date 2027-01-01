@@ -729,6 +729,16 @@ export type CreateRunDeadlineOptions = {
 export function createRunDeadline(
   options: CreateRunDeadlineOptions = {},
 ): RunDeadline {
+  if (
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) ||
+      options.timeoutMs < 1 ||
+      options.timeoutMs > MAX_TIMEOUT_MS)
+  ) {
+    throw new Error(
+      `Invalid --timeout value "${options.timeoutMs}": duration must be between 1ms and ${MAX_TIMEOUT_MS}ms.`,
+    );
+  }
   const timeoutMs =
     options.timeoutMs !== undefined
       ? Math.round(options.timeoutMs)

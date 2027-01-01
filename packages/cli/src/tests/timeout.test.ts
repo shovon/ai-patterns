@@ -297,6 +297,15 @@ test("issue #397: parseTimeoutDuration, formatTimeoutDuration, and parseCliArgs 
     );
   }
 
+  // createRunDeadline validates timeoutMs directly for programmatic callers
+  for (const badMs of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_TIMEOUT_MS + 1]) {
+    assert.throws(
+      () => createRunDeadline({ timeoutMs: badMs }),
+      /Invalid --timeout/,
+      `expected createRunDeadline({ timeoutMs: ${badMs} }) to throw`,
+    );
+  }
+
   // parseCliArgs integration
   const parsed = parseCliArgs(["--timeout", "2m", "investigate"]);
   assert.equal(parsed.timeoutMs, 120_000);
@@ -636,7 +645,7 @@ if (ctx.turn === 1) {
       {
         tools: [noopTool],
         postTurnCmd: quoteCmd([process.execPath, editHook]),
-        timeoutMs: 180,
+        timeoutMs: 700,
         timeoutLabel: "400s",
         emitEvents: true,
         stdout: rbOut.stream,

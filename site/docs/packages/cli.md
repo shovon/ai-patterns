@@ -620,15 +620,15 @@ aip -q --model anthropic/claude-opus-5-5 \
 
 ### CI & Evals (`--emit-result`)
 
-For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, text, output?, model?, primaryModel?, sessionFile?, stats, error?, messages? }`):
+For CI jobs, GitHub Actions bots, and regression evals that want one structured JSON summary (`{ status, reason?, text, output?, model?, primaryModel?, sessionFile?, stats, error?, messages? }`):
 
 ```sh
 rc=0
-result=$(aip -q --no-session --max-turns 10 --max-dollars 1.50 --emit-result -- "Triage this failure") || rc=$?
-echo "$result" | jq -r '"status=\(.status) turns=\(.stats.turn) cost=$\(.stats.dollars)"'
+result=$(aip -q --no-session --max-turns 10 --max-dollars 1.50 --timeout 2m --emit-result -- "Triage this failure") || rc=$?
+echo "$result" | jq -r '"status=\(.status) reason=\(.reason // "-") turns=\(.stats.turn) cost=$\(.stats.dollars)"'
 ```
 
-- Runtime failures (`catalog.resolve` errors, API errors, `--max-turns`, `--max-dollars`, `HookStopError`, `SIGINT`/`SIGTERM`) **still emit** the summary JSON on `stdout` (`status: "error"` with `error`, or `status: "aborted"`) while preserving POSIX non-zero exit codes (`1`, `128 + sig`).
+- Runtime failures and aborts (`catalog.resolve` errors, API errors, `--max-turns`, `--max-dollars`, `HookStopError`, `--timeout`, `SIGINT`/`SIGTERM`) **still emit** the summary JSON on `stdout` (`status: "error"` with `error`, `status: "aborted"` with `reason: "timeout"` and `error` on wall-clock timeout, or `status: "aborted"` on signals) while preserving POSIX non-zero exit codes (`1`, `124`, `128 + sig`).
 - Pre-run usage errors (invalid flags, bad `--parts`/`--messages` JSON, flag conflicts) write to `stderr` only with empty `stdout` and exit `1`.
 - Add `--emit-messages` alongside `--emit-result` to embed the full `messages: AnyMessage[]` array in the same JSON document, or omit it to keep CI logs compact (`sessionFile` is included when persisted and omitted under `--no-session` / `--messages`).
 
@@ -649,10 +649,10 @@ aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp" --auto-approve
 | Concern | Behavior |
 | --- | --- |
 | **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped (passing active `AIP_OBSERVER` when observers are enabled). |
-| **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
+| **Startup handshake** | `30s` timeout (wired to `--timeout` and `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
 | **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams from MCP `notifications/progress` (keyed per `progressToken`, safe under concurrent calls) and from `notifications/message` when a single call is active on the server (`activeCallSinks.size === 1`). When multiple calls overlap on the same server (`activeCallSinks.size > 1`), `notifications/message` writes once to `stderr` (respecting `-q`) and the rolling `stderr` buffer instead of duplicating across `tool_output` streams. |
 | **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, callId?, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }` (`callId` is omitted only on synthetic empty IDs; each concurrent call receives its own tool span `traceparent`). Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
-| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with each in-flight `requestId` without killing the server. |
+| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `--timeout`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with each in-flight `requestId` (`reason: "timed out"` for `--timeout` and per-call timeouts, `"aborted"` for signals/RPC `abort`) without killing the server. |
 | **Annotations & `aip/assess`** | Static MCP annotations fail safe to `concern: "confirm"` and sequential execution (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback) returning `{ concern?, presentation?, scope?, parallel? }`. |
 | **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across RPC `new_session` and `load_session`, never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
 

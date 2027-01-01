@@ -156,11 +156,11 @@ const inspectCauseChain = (
  * - SDK connection & timeout errors (`APIConnectionError`, `APIConnectionTimeoutError`)
  * - Provider auth, billing, permission, and missing-model errors (`401`, `402`, `403`, `404`)
  *
- * Explicitly returns `false` for `AbortError` / `APIUserAbortError`, `SchemaError`,
- * generic programming `TypeError`s, and HTTP `400` (`invalid_request_error` /
- * `INVALID_ARGUMENT`) so corrupt-transcript rollback (`withRollback`) and
- * non-portable `--schema` errors fail fast instead of silently routing around
- * client-side bugs.
+ * Explicitly returns `false` for `AbortError` / `APIUserAbortError` / `RunTimeoutError`,
+ * `SchemaError`, generic programming `TypeError`s, and HTTP `400` (`invalid_request_error` /
+ * `INVALID_ARGUMENT`) so wall-clock aborts stop immediately and corrupt-transcript rollback
+ * (`withRollback`) and non-portable `--schema` errors fail fast instead of silently routing
+ * around client-side bugs.
  */
 export const isFailoverError = (err: unknown): boolean => {
   if (err == null) return false;
