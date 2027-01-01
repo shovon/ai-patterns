@@ -55,6 +55,42 @@ Every provider forwards your schema verbatim without silent rewriting. To write 
 - List all `properties` and set `additionalProperties: false` on every object.
 - List every property in `required`; represent optional fields as `{ anyOf: [<type>, { type: "null" }] }`.
 
+### Required Format Name on OpenAI & Chat Completions
+
+Anthropic, native Gemini (`@ai-patterns/provider-gemini`), and Cohere accept `shape: { schema }` directly. `@ai-patterns/provider-openai` (Responses API) and `@ai-patterns/provider-chat-completions` (including `@ai-patterns/catalog`'s built-in `openai` and `gemini` models) do not fabricate a schema format name and throw before sending unless `shape.settings[providerName].name` is set.
+
+Pass the name directly on `request.shape.settings`, or attach a default inside your portable `Provider` closure when callers omit it:
+
+```ts
+import OpenAI from "openai";
+import type { PortableMessage, Provider } from "@ai-patterns/conversation";
+import { openai, type OpenAIOut } from "@ai-patterns/provider-openai";
+
+const gpt = openai(new OpenAI());
+
+const portableGpt: Provider<PortableMessage, OpenAIOut> = (request) => {
+  const own = request.shape?.settings?.openai;
+  return gpt({
+    ...request,
+    ...(request.shape && {
+      shape: {
+        ...request.shape,
+        settings: {
+          ...request.shape.settings,
+          openai: {
+            name: "answer",
+            ...(typeof own === "object" && own !== null ? own : undefined),
+          },
+        },
+      },
+    }),
+    settings: { model: "gpt-5.5" },
+  });
+};
+```
+
+See [OpenAI Structured Output Rules](/providers/openai/#structured-output-rules) and [Chat Completions Structured Outputs](/providers/chat-completions/#structured-outputs) for provider-specific options such as `strict` and `description`.
+
 ### Vendor Enforcement Differences
 
 | Schema form | Anthropic | OpenAI (Responses) | OpenAI (Chat Completions) |

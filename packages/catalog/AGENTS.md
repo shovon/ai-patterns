@@ -4,6 +4,7 @@
 
 - Import core types, registry, and metering from `@ai-patterns/catalog` (zero provider SDK or filesystem dependencies).
 - Import `loadCatalogConfig` (disk `models.json` overlay, expanding leading `~`) and `await defaultProtocols()` (lazy optional-peer bindings for Anthropic, OpenAI Responses, and Chat Completions) from `@ai-patterns/catalog/defaults`.
+- **Verbatim `request.shape` forwarding:** `catalog.resolve(ref).model` binds `request.settings` and applies `cleaned(request.messages)`, while forwarding `request.shape` unchanged. Because built-in `openai` (`api: "openai"`) and built-in `gemini` (`api: "chat-completions"`, `providerId: "gemini"`) both require a schema format name, passing `shape: { schema }` without `shape.settings[providerId].name` throws unless your wrapper supplies a default `name`.
 
 ## Core Guide
 
