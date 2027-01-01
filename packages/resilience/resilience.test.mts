@@ -169,3 +169,34 @@ test("isRevertable excludes prohibited_content and context-length 400s; withRoll
   assert.equal(accepted, 1);
   assert.deepEqual(seen, [badHistory, goodHistory]);
 });
+
+test("withRollback skips rollback when request.signal is already aborted", async () => {
+  const ac = new AbortController();
+  let rollbacks = 0;
+  let attempts = 0;
+  const api: Provider<AnyMessage, Part> = async function* ({ signal }) {
+    attempts++;
+    ac.abort(new Error("timed out after 400"));
+    signal?.throwIfAborted();
+    yield stopEnd;
+  };
+
+  const wrapped = withRollback({
+    accept: () => {},
+    rollback: () => {
+      rollbacks++;
+      return [];
+    },
+  })(api);
+
+  await assert.rejects(
+    async () => {
+      for await (const _ of wrapped({ messages: [user(textPart("hi"))], signal: ac.signal })) {
+        // consume
+      }
+    },
+    /timed out after 400/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(rollbacks, 0);
+});

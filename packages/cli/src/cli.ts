@@ -25,6 +25,8 @@ import {
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
 import {
   isFailoverError,
+  isRunTimeoutError,
+  RunTimeoutError,
   type ResilientOptions,
 } from "./decorators.ts";
 import {
@@ -120,6 +122,7 @@ export {
   generateSpanId,
   generateTraceId,
   isFailoverError,
+  isRunTimeoutError,
   loadToolServers,
   mapMcpContentBlocks,
   NOOP_OBSERVER,
@@ -135,6 +138,7 @@ export {
   resolveShapeForModel,
   resolveStartupFallbacks,
   RollingByteBuffer,
+  RunTimeoutError,
   sanitizePromptInput,
   serializeRunnerEvent,
   startObservers,
@@ -207,6 +211,8 @@ export type CliArgs = {
   cwd?: string;
   maxTurns?: number;
   maxDollars?: number;
+  timeoutMs?: number;
+  timeoutLabel?: string;
   quiet: boolean;
   autoApprove: boolean;
   modelsFile?: string;
@@ -249,6 +255,61 @@ const parsePositiveNumberFlag = (name: string, raw: string): number => {
   return n;
 };
 
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+export const EXIT_CODE_TIMEOUT = 124;
+
+const DURATION_RE = /^(\d+(?:\.\d+)?|\.\d+)(ms|s|m|h|d)?$/;
+const DURATION_UNITS_MS = {
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+} as const;
+
+export type ParsedTimeout = {
+  readonly ms: number;
+  readonly label: string;
+};
+
+export const formatTimeoutDuration = (ms: number): string => {
+  if (ms < 1_000) return `${ms}ms`;
+  if (ms % 86_400_000 === 0) return `${ms / 86_400_000}d`;
+  if (ms % 3_600_000 === 0) return `${ms / 3_600_000}h`;
+  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
+  return `${ms / 1_000}s`;
+};
+
+export const parseTimeoutDuration = (
+  raw: string,
+  flagName = "--timeout",
+): ParsedTimeout => {
+  const trimmed = raw.trim();
+  const match = DURATION_RE.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `Invalid ${flagName} value "${raw}": expected a positive duration with optional unit suffix (ms, s, m, h, d; bare numbers default to seconds).`,
+    );
+  }
+  const num = Number(match[1]);
+  const unit = (match[2] ?? "s") as keyof typeof DURATION_UNITS_MS;
+  const rawMs = num * DURATION_UNITS_MS[unit];
+  if (!Number.isFinite(rawMs) || rawMs < 1 || rawMs > MAX_TIMEOUT_MS) {
+    throw new Error(
+      `Invalid ${flagName} value "${raw}": duration must be between 1ms and ${MAX_TIMEOUT_MS}ms.`,
+    );
+  }
+  const ms = Math.round(rawMs);
+  const numText = String(num);
+  const label =
+    unit === "ms"
+      ? `${ms}ms`
+      : numText.includes("e") || numText.includes("E")
+        ? formatTimeoutDuration(ms)
+        : `${numText}${unit}`;
+  return { ms, label };
+};
+
 export function parseCliArgs(argv: readonly string[]): CliArgs {
   const { values, positionals } = parseArgs({
     args: [...argv],
@@ -271,6 +332,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       cwd: { type: "string", short: "C" },
       "max-turns": { type: "string" },
       "max-dollars": { type: "string" },
+      timeout: { type: "string" },
       quiet: { type: "boolean", short: "q", default: false },
       "auto-approve": { type: "boolean", default: false },
       yolo: { type: "boolean", default: false },
@@ -295,6 +357,10 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   const maxDollars =
     values["max-dollars"] !== undefined
       ? parsePositiveNumberFlag("--max-dollars", values["max-dollars"])
+      : undefined;
+  const timeout =
+    values.timeout !== undefined
+      ? parseTimeoutDuration(values.timeout, "--timeout")
       : undefined;
 
   const fallbacks =
@@ -345,6 +411,10 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     ...(values.cwd !== undefined && { cwd: values.cwd }),
     ...(maxTurns !== undefined && { maxTurns }),
     ...(maxDollars !== undefined && { maxDollars }),
+    ...(timeout !== undefined && {
+      timeoutMs: timeout.ms,
+      timeoutLabel: timeout.label,
+    }),
     quiet: values.quiet,
     autoApprove: values["auto-approve"] || values.yolo,
     ...(values["models-file"] !== undefined && {
@@ -565,6 +635,7 @@ Options:
       --no-session           Run ephemerally without saving a persistent session transcript
       --max-turns <n>        Maximum model turns per prompt (default: 40)
       --max-dollars <usd>    Maximum cumulative session spend in USD (default: 20)
+      --timeout <duration>   Wall-clock timeout for one-shot runs (e.g. 120, 30s, 2m; bare numbers are seconds)
   -q, --quiet                Suppress non-error status/tool output on stderr in one-shot mode
       --auto-approve, --yolo Auto-approve all tool calls without prompting
       --models-file <path>   Override models.json path (default: ~/.config/ai-patterns/models.json)
@@ -636,6 +707,125 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
   return num !== undefined ? 128 + num : 1;
 };
 
+export type RunDeadline = {
+  readonly signal: AbortSignal;
+  readonly startedAt: number;
+  readonly timeoutMs?: number;
+  readonly label?: string;
+  readonly isTimedOut: () => boolean;
+  readonly exitSignal: () => NodeJS.Signals | undefined;
+  readonly abortFromPipe: (err: NodeJS.ErrnoException) => void;
+  readonly disarm: () => void;
+  readonly dispose: () => void;
+};
+
+export type CreateRunDeadlineOptions = {
+  readonly timeoutMs?: number;
+  readonly timeoutLabel?: string;
+  readonly attachSignals?: boolean;
+  readonly onSignal?: (sig: NodeJS.Signals) => void;
+};
+
+export function createRunDeadline(
+  options: CreateRunDeadlineOptions = {},
+): RunDeadline {
+  if (
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) ||
+      options.timeoutMs < 1 ||
+      options.timeoutMs > MAX_TIMEOUT_MS)
+  ) {
+    throw new Error(
+      `Invalid --timeout value "${options.timeoutMs}": duration must be between 1ms and ${MAX_TIMEOUT_MS}ms.`,
+    );
+  }
+  const timeoutMs =
+    options.timeoutMs !== undefined
+      ? Math.round(options.timeoutMs)
+      : undefined;
+  const label =
+    timeoutMs !== undefined
+      ? (options.timeoutLabel ?? formatTimeoutDuration(timeoutMs))
+      : undefined;
+  const ac = new AbortController();
+  const startedAt = Date.now();
+  let timedOut = false;
+  let caughtSignal: NodeJS.Signals | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  if (timeoutMs !== undefined) {
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (ac.signal.aborted || caughtSignal !== undefined) return;
+      timedOut = true;
+      ac.abort(new RunTimeoutError(timeoutMs, label!));
+    }, timeoutMs);
+    timer.unref();
+  }
+
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (caughtSignal !== undefined || timedOut || ac.signal.aborted) return;
+    caughtSignal = sig;
+    clearTimer();
+    options.onSignal?.(sig);
+    ac.abort(new DOMException(`Received ${sig}`, "AbortError"));
+  };
+  const onSigint = () => onSignal("SIGINT");
+  const onSigterm = () => onSignal("SIGTERM");
+  const onSighup = () => onSignal("SIGHUP");
+
+  const attachSignals = options.attachSignals ?? false;
+  if (attachSignals) {
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    process.on("SIGHUP", onSighup);
+  }
+
+  return {
+    signal: ac.signal,
+    startedAt,
+    ...(timeoutMs !== undefined && { timeoutMs }),
+    ...(label !== undefined && { label }),
+    isTimedOut: () => timedOut,
+    exitSignal: () => caughtSignal,
+    abortFromPipe(err) {
+      clearTimer();
+      if (!caughtSignal && !timedOut && err.code === "EPIPE") {
+        caughtSignal = "SIGPIPE";
+      }
+      if (!ac.signal.aborted) {
+        ac.abort(
+          new DOMException(
+            err.code === "EPIPE" ? "Broken pipe" : err.message,
+            "AbortError",
+          ),
+        );
+      }
+    },
+    disarm() {
+      clearTimer();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimer();
+      if (attachSignals) {
+        process.removeListener("SIGINT", onSigint);
+        process.removeListener("SIGTERM", onSigterm);
+        process.removeListener("SIGHUP", onSighup);
+      }
+    },
+  };
+}
+
 export type RunPrintOptions = {
   readonly tools?: RunnerTools;
   readonly fallbacks?: readonly string[];
@@ -647,6 +837,9 @@ export type RunPrintOptions = {
   readonly postTurnTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly timeoutMs?: number;
+  readonly timeoutLabel?: string;
+  readonly deadline?: RunDeadline;
   readonly maxToolConcurrency?: number;
   readonly resilient?: ResilientOptions;
   readonly quiet?: boolean;
@@ -663,6 +856,71 @@ export type RunPrintOptions = {
   readonly stdout?: Pick<NodeJS.WriteStream, "write">;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
 };
+
+const isWritableStream = (
+  s: Pick<NodeJS.WriteStream, "write">,
+): s is Writable =>
+  typeof (s as Partial<Writable>).once === "function" &&
+  typeof (s as Partial<Writable>).off === "function" &&
+  "writableEnded" in s;
+
+const writeStreamChunk = (
+  target: Pick<NodeJS.WriteStream, "write">,
+  chunk: string,
+  signal?: AbortSignal,
+  flush = false,
+): Promise<void> => {
+  if (signal?.aborted) return Promise.resolve();
+  if (!isWritableStream(target)) {
+    target.write(chunk);
+    return Promise.resolve();
+  }
+  if (target.writableEnded || target.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolveWrite) => {
+    let settled = false;
+    let writeDone = false;
+    let writeReturned = false;
+    let needDrain = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      target.off("drain", onDrain);
+      target.off("close", done);
+      target.off("error", done);
+      signal?.removeEventListener("abort", done);
+      resolveWrite();
+    };
+    const onDrain = () => {
+      needDrain = false;
+      if (!flush || writeDone) done();
+    };
+    target.once("close", done);
+    target.once("error", done);
+    signal?.addEventListener("abort", done, { once: true });
+    const ok = target.write(chunk, (err) => {
+      if (err) {
+        done();
+        return;
+      }
+      writeDone = true;
+      if (writeReturned && !needDrain) done();
+    });
+    writeReturned = true;
+    if (!ok) {
+      needDrain = true;
+      target.once("drain", onDrain);
+    } else if (!flush || writeDone) {
+      done();
+    }
+  });
+};
+
+const formatSignalNotice = (sig: NodeJS.Signals): string =>
+  sig === "SIGINT"
+    ? "\n[harness] interrupting…\n"
+    : `\n[harness] received ${sig}, shutting down…\n`;
 
 export async function runPrint(
   cwd: string,
@@ -690,31 +948,35 @@ export async function runPrint(
     if (!quiet) stderr.write(text);
   };
 
-  const isWritableStream = (
-    s: Pick<NodeJS.WriteStream, "write">,
-  ): s is Writable =>
-    typeof (s as Partial<Writable>).once === "function" &&
-    typeof (s as Partial<Writable>).off === "function" &&
-    "writableEnded" in s;
-
   const stdoutStream = isWritableStream(stdout) ? stdout : undefined;
   let brokenPipe = false;
-  const ac = new AbortController();
-  let exitSignal: NodeJS.Signals | undefined;
+
+  const invalidTimeoutMsg =
+    !options.deadline &&
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) ||
+      options.timeoutMs < 1 ||
+      options.timeoutMs > MAX_TIMEOUT_MS)
+      ? `Invalid --timeout value "${options.timeoutMs}": duration must be between 1ms and ${MAX_TIMEOUT_MS}ms.`
+      : undefined;
+
+  const ownsDeadline = options.deadline === undefined;
+  const deadline =
+    options.deadline ??
+    createRunDeadline({
+      ...(invalidTimeoutMsg === undefined &&
+        options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+      ...(options.timeoutLabel !== undefined && {
+        timeoutLabel: options.timeoutLabel,
+      }),
+      attachSignals: true,
+      onSignal: (sig) => log(formatSignalNotice(sig)),
+    });
+  const runSignal = deadline.signal;
 
   const onStdoutError = (err: NodeJS.ErrnoException) => {
     brokenPipe = true;
-    if (!exitSignal && err.code === "EPIPE") {
-      exitSignal = "SIGPIPE";
-    }
-    if (!ac.signal.aborted) {
-      ac.abort(
-        new DOMException(
-          err.code === "EPIPE" ? "Broken pipe" : err.message,
-          "AbortError",
-        ),
-      );
-    }
+    deadline.abortFromPipe(err);
   };
   stdoutStream?.on("error", onStdoutError);
 
@@ -725,51 +987,11 @@ export async function runPrint(
     flush = false,
   ): Promise<void> => {
     if (brokenPipe || signal?.aborted) return Promise.resolve();
-    if (!stdoutStream) {
-      stdout.write(chunk);
-      return Promise.resolve();
-    }
-    if (stdoutStream.writableEnded || stdoutStream.destroyed) {
+    if (stdoutStream && (stdoutStream.writableEnded || stdoutStream.destroyed)) {
       brokenPipe = true;
       return Promise.resolve();
     }
-    return new Promise<void>((resolveWrite) => {
-      let settled = false;
-      let writeDone = false;
-      let writeReturned = false;
-      let needDrain = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        stdoutStream.off("drain", onDrain);
-        stdoutStream.off("close", done);
-        stdoutStream.off("error", done);
-        signal?.removeEventListener("abort", done);
-        resolveWrite();
-      };
-      const onDrain = () => {
-        needDrain = false;
-        if (!flush || writeDone) done();
-      };
-      stdoutStream.once("close", done);
-      stdoutStream.once("error", done);
-      signal?.addEventListener("abort", done, { once: true });
-      const ok = stdoutStream.write(chunk, (err) => {
-        if (err) {
-          done();
-          return;
-        }
-        writeDone = true;
-        if (writeReturned && !needDrain) done();
-      });
-      writeReturned = true;
-      if (!ok) {
-        needDrain = true;
-        stdoutStream.once("drain", onDrain);
-      } else if (!flush || writeDone) {
-        done();
-      }
-    });
+    return writeStreamChunk(stdout, chunk, signal, flush);
   };
 
   const writeResult = (payload: PrintResult): Promise<void> =>
@@ -796,6 +1018,7 @@ export async function runPrint(
     errMsg: string,
     modelId?: string,
   ): Promise<number> => {
+    deadline.disarm();
     stderr.write(`[harness] error: ${errMsg}\n`);
     const endTrace = runTrace.endRun();
     if (emitResult || emitEvents || observer) {
@@ -838,6 +1061,63 @@ export async function runPrint(
     }
     return 1;
   };
+
+  const emitEarlyAbort = async (modelId?: string): Promise<number> => {
+    deadline.disarm();
+    const timedOut = deadline.isTimedOut();
+    const errMsg = timedOut ? `timed out after ${deadline.label}` : undefined;
+    if (timedOut) {
+      log(`[harness] ${errMsg}.\n`);
+    } else {
+      log("[harness] aborted.\n");
+    }
+    const endTrace = runTrace.endRun();
+    const elapsedMs = Math.max(0, Date.now() - deadline.startedAt);
+    const baseOutcome: PrintResult = {
+      status: "aborted",
+      ...(timedOut && { reason: "timeout" as const }),
+      text: "",
+      ...(modelId !== undefined && { model: modelId }),
+      ...(!ephemeral && existsSync(sessionFile) && { sessionFile }),
+      stats: { ...EMPTY_SPENT, elapsedMs },
+      ...(errMsg !== undefined && { error: errMsg }),
+    };
+    observer?.emit({
+      type: "run_end",
+      ...endTrace,
+      ...baseOutcome,
+    } satisfies PrintRunEndEvent);
+    if (!brokenPipe && (emitResult || emitEvents)) {
+      let existingMsgs: readonly AnyMessage[] | undefined;
+      if (emitMessages) {
+        try {
+          existingMsgs = stripForStorage(readTranscript(sessionFile));
+        } catch {
+          existingMsgs = [];
+        }
+      }
+      const outcome: PrintResult = {
+        ...baseOutcome,
+        ...(emitMessages && { messages: existingMsgs ?? [] }),
+      };
+      if (emitEvents) {
+        await writeEvent(
+          { type: "run_end", ...endTrace, ...outcome },
+          undefined,
+          true,
+        );
+      } else {
+        await writeResult(outcome);
+      }
+    }
+    if (timedOut) return EXIT_CODE_TIMEOUT;
+    const sig = deadline.exitSignal();
+    return sig ? signalExitCode(sig) : 130;
+  };
+
+  if (invalidTimeoutMsg !== undefined) {
+    return emitEarlyError(invalidTimeoutMsg);
+  }
 
   if (shape !== undefined) {
     try {
@@ -887,6 +1167,12 @@ export async function runPrint(
       );
     }
     if (state === "completed") {
+      if (deadline.isTimedOut() || runSignal.aborted) {
+        return emitEarlyAbort(entry.id);
+      }
+      // Disarm the wall-clock deadline before validating/serializing an
+      // already-completed transcript so output flushing never falsely exits 124.
+      deadline.disarm();
       const completedText = extractTrailingModelText(existingMessages);
       const completedEndReason =
         extractTrailingModelEndReason(existingMessages);
@@ -902,11 +1188,11 @@ export async function runPrint(
       };
       observer?.emit(startEv);
       if (emitEvents) {
-        await writeEvent(startEv, ac.signal, true);
+        await writeEvent(startEv, runSignal, true);
       }
       let validatedOutput: { readonly value: unknown } | undefined;
       let validationError: string | undefined;
-      if (!brokenPipe && !ac.signal.aborted && shape !== undefined) {
+      if (!brokenPipe && !runSignal.aborted && shape !== undefined) {
         try {
           validatedOutput = {
             value: validateStructuredOutput(
@@ -925,12 +1211,12 @@ export async function runPrint(
         !structuredOut &&
         completedText.length > 0 &&
         !brokenPipe &&
-        !ac.signal.aborted
+        !runSignal.aborted
       ) {
-        await writeStdout(`${completedText}\n`, ac.signal, true);
+        await writeStdout(`${completedText}\n`, runSignal, true);
       }
       const endTrace = runTrace.endRun();
-      const abortedBeforeEnd = brokenPipe || ac.signal.aborted;
+      const abortedBeforeEnd = brokenPipe || runSignal.aborted;
       const status: PrintResult["status"] = abortedBeforeEnd
         ? "aborted"
         : validationError !== undefined
@@ -975,10 +1261,15 @@ export async function runPrint(
         }
       }
       if (abortedBeforeEnd) {
-        return exitSignal ? signalExitCode(exitSignal) : 130;
+        const sig = deadline.exitSignal();
+        return sig ? signalExitCode(sig) : 130;
       }
       return validationError !== undefined ? 1 : 0;
     }
+  }
+
+  if (deadline.isTimedOut() || runSignal.aborted) {
+    return emitEarlyAbort(entry.id);
   }
 
   const tools = options.tools ?? [];
@@ -1015,23 +1306,6 @@ export async function runPrint(
     }),
   });
 
-  const onSignal = (sig: NodeJS.Signals) => {
-    if (exitSignal) return;
-    exitSignal = sig;
-    log(
-      sig === "SIGINT"
-        ? "\n[harness] interrupting…\n"
-        : `\n[harness] received ${sig}, shutting down…\n`,
-    );
-    ac.abort(new DOMException(`Received ${sig}`, "AbortError"));
-  };
-  const onSigint = () => onSignal("SIGINT");
-  const onSigterm = () => onSignal("SIGTERM");
-  const onSighup = () => onSignal("SIGHUP");
-  process.on("SIGINT", onSigint);
-  process.on("SIGTERM", onSigterm);
-  process.on("SIGHUP", onSighup);
-
   log(`[harness] model: ${entry.id}\n`);
   if (effectiveFallbackIds.length > 0) {
     log(`[harness] fallbacks: ${effectiveFallbackIds.join(", ")}\n`);
@@ -1049,7 +1323,7 @@ export async function runPrint(
   };
   observer?.emit(runStartEv);
   if (emitEvents) {
-    await writeEvent(runStartEv, ac.signal);
+    await writeEvent(runStartEv, runSignal);
   }
   const lastExisting = existingMessages.at(-1);
   const resumingPausedTurn =
@@ -1086,7 +1360,7 @@ export async function runPrint(
           if (serialized) {
             observer?.emit(serialized);
             if (emitEvents && serialized.type !== "approval_needed") {
-              await writeEvent(serialized, ac.signal);
+              await writeEvent(serialized, runSignal);
             }
           }
         }
@@ -1150,7 +1424,7 @@ export async function runPrint(
             }
             if (!structuredOut && !bufferPlainStdout) {
               wroteText = true;
-              await writeStdout(ev.text, ac.signal);
+              await writeStdout(ev.text, runSignal);
             }
             break;
           case "tool_start": {
@@ -1230,7 +1504,7 @@ export async function runPrint(
               log("\n");
             }
             if (!structuredOut && !bufferPlainStdout && wroteText) {
-              await writeStdout("\n", ac.signal, true);
+              await writeStdout("\n", runSignal, true);
               wroteText = false;
             }
             log(`${defaultLine(runner.snapshot().stats)}\n`);
@@ -1243,7 +1517,7 @@ export async function runPrint(
       stream = runner.resume(
         pending.id,
         autoApprove ? { kind: "allow" } : printDenyReply,
-        ac.signal,
+        runSignal,
         { trace: runTrace },
       );
     }
@@ -1253,6 +1527,7 @@ export async function runPrint(
     status: "done" | "aborted" | "error",
     error?: string,
     validatedOutput?: { readonly value: unknown },
+    reason?: PrintResult["reason"],
   ): Promise<void> => {
     const endTrace = runTrace.endRun();
     const snap = runner.snapshot();
@@ -1263,11 +1538,13 @@ export async function runPrint(
       validatedOutput !== undefined && status === "done"
         ? { output: validatedOutput.value }
         : {};
+    const reasonField = reason !== undefined ? { reason } : {};
     if (observer) {
       observer.emit({
         type: "run_end",
         ...endTrace,
         status,
+        ...reasonField,
         text: finalText,
         ...outputField,
         model: servedModelId,
@@ -1287,6 +1564,7 @@ export async function runPrint(
           type: "run_end",
           ...endTrace,
           status,
+          ...reasonField,
           text: finalText,
           ...outputField,
           model: servedModelId,
@@ -1307,6 +1585,7 @@ export async function runPrint(
         : undefined;
       await writeResult({
         status,
+        ...reasonField,
         text: finalText,
         ...outputField,
         model: servedModelId,
@@ -1324,29 +1603,45 @@ export async function runPrint(
     }
   };
 
+  const finishAborted = async (): Promise<number> => {
+    if (deadline.isTimedOut()) {
+      const errMsg = `timed out after ${deadline.label}`;
+      log(`[harness] ${errMsg}.\n`);
+      await emitStructuredOutcome("aborted", errMsg, undefined, "timeout");
+      return EXIT_CODE_TIMEOUT;
+    }
+    log("[harness] aborted.\n");
+    await emitStructuredOutcome("aborted");
+    const sig = deadline.exitSignal();
+    return sig ? signalExitCode(sig) : 130;
+  };
+
   try {
     if (fullPrompt === undefined) {
-      await drainStream(runner.continue(ac.signal, { trace: runTrace }));
+      await drainStream(runner.continue(runSignal, { trace: runTrace }));
     } else {
-      const persisted = await runner.pendingApproval();
+      const persisted = await runner.pendingApproval(runSignal);
       if (persisted) {
         await drainStream(
           runner.resume(
             persisted.id,
             autoApprove ? { kind: "allow" } : printDenyReply,
-            ac.signal,
+            runSignal,
             { trace: runTrace },
           ),
         );
       }
-      if (!ac.signal.aborted) {
-        await drainStream(runner.run(fullPrompt, ac.signal, { trace: runTrace }));
+      if (!runSignal.aborted) {
+        await drainStream(
+          runner.run(fullPrompt, runSignal, { trace: runTrace }),
+        );
       }
     }
-    if (ac.signal.aborted) {
-      log("[harness] aborted.\n");
-      await emitStructuredOutcome("aborted");
-      return exitSignal ? signalExitCode(exitSignal) : 130;
+    // Disarm immediately after execution finishes so `--schema` validation and
+    // final stdout flushing cannot spuriously trigger a 124 timeout exit.
+    deadline.disarm();
+    if (runSignal.aborted) {
+      return await finishAborted();
     }
     let validatedOutput: { readonly value: unknown } | undefined;
     if (shape !== undefined) {
@@ -1361,11 +1656,9 @@ export async function runPrint(
         value: validateStructuredOutput(shape, completedText, finalEndReason),
       };
       if (bufferPlainStdout) {
-        await writeStdout(`${completedText}\n`, ac.signal, true);
-        if (brokenPipe || ac.signal.aborted) {
-          log("[harness] aborted.\n");
-          await emitStructuredOutcome("aborted");
-          return exitSignal ? signalExitCode(exitSignal) : 130;
+        await writeStdout(`${completedText}\n`, runSignal, true);
+        if (brokenPipe || runSignal.aborted) {
+          return await finishAborted();
         }
       }
     }
@@ -1375,21 +1668,20 @@ export async function runPrint(
     await emitStructuredOutcome("done", undefined, validatedOutput);
     return 0;
   } catch (err) {
-    if (ac.signal.aborted) {
-      log("[harness] aborted.\n");
-      await emitStructuredOutcome("aborted");
-      return exitSignal ? signalExitCode(exitSignal) : 130;
+    deadline.disarm();
+    if (runSignal.aborted) {
+      return await finishAborted();
     }
     const errMsg = err instanceof Error ? err.message : String(err);
     stderr.write(`[harness] error: ${errMsg}\n`);
     await emitStructuredOutcome("error", errMsg);
     return 1;
-  } finally {
-    process.removeListener("SIGINT", onSigint);
-    process.removeListener("SIGTERM", onSigterm);
-    process.removeListener("SIGHUP", onSighup);
   }
   } finally {
+    deadline.disarm();
+    if (ownsDeadline) {
+      deadline.dispose();
+    }
     stdoutStream?.off("error", onStdoutError);
   }
 }
@@ -1430,6 +1722,7 @@ export async function main(
   if (inspectFlags.length === 1) {
     if (
       args.mode !== undefined ||
+      args.timeoutMs !== undefined ||
       args.parts ||
       args.messages ||
       args.emitMessages ||
@@ -1441,7 +1734,7 @@ export async function main(
       args.prompt.length > 0
     ) {
       process.stderr.write(
-        `Error: ${inspectFlags[0]} cannot be combined with run modes, session flags, or a prompt.\n\n` +
+        `Error: ${inspectFlags[0]} cannot be combined with run modes, --timeout, session flags, or a prompt.\n\n` +
           USAGE,
       );
       process.exit(1);
@@ -1452,6 +1745,12 @@ export async function main(
     process.stderr.write(
       `Error: unsupported --mode "${args.mode}". Supported modes: rpc.\n\n` +
         USAGE,
+    );
+    process.exit(1);
+  }
+  if (args.mode === "rpc" && args.timeoutMs !== undefined) {
+    process.stderr.write(
+      "Error: --timeout is not supported with --mode rpc.\n\n" + USAGE,
     );
     process.exit(1);
   }
@@ -1656,7 +1955,9 @@ export async function main(
     }
   }
 
-  const startConfiguredTools = async (): Promise<{
+  const startConfiguredTools = async (
+    signal?: AbortSignal,
+  ): Promise<{
     readonly tools: RunnerTools;
     readonly dispose: () => Promise<void>;
   }> => {
@@ -1666,52 +1967,43 @@ export async function main(
         dispose: async () => {},
       };
     }
-    const startupAc = new AbortController();
-    let startupSignal: NodeJS.Signals | undefined;
-    const onStartupSignal = (sig: NodeJS.Signals) => {
-      if (startupSignal) return;
-      startupSignal = sig;
-      startupAc.abort(new DOMException(`Received ${sig}`, "AbortError"));
+    const loaded = await loadToolServers(args.toolServers, {
+      cwd,
+      env: baseEnv,
+      ...(observerEnv !== undefined && { observerEnv }),
+      clientVersion: CLI_VERSION,
+      quiet: args.quiet,
+      ...(signal !== undefined && { signal }),
+    });
+    return {
+      tools: loaded,
+      dispose: loaded.dispose,
     };
-    const onSigint = () => onStartupSignal("SIGINT");
-    const onSigterm = () => onStartupSignal("SIGTERM");
-    const onSighup = () => onStartupSignal("SIGHUP");
-    process.on("SIGINT", onSigint);
-    process.on("SIGTERM", onSigterm);
-    process.on("SIGHUP", onSighup);
+  };
+
+  // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
+  if (args.mode === "rpc") {
+    emitStartupWarnings();
+    const startupDeadline = createRunDeadline({ attachSignals: true });
+    let activeTools: RunnerTools = [];
+    let disposeTools: () => Promise<void> = async () => {};
     try {
-      const loaded = await loadToolServers(args.toolServers, {
-        cwd,
-        env: baseEnv,
-        ...(observerEnv !== undefined && { observerEnv }),
-        clientVersion: CLI_VERSION,
-        quiet: args.quiet,
-        signal: startupAc.signal,
-      });
-      return {
-        tools: loaded,
-        dispose: loaded.dispose,
-      };
+      const loaded = await startConfiguredTools(startupDeadline.signal);
+      activeTools = loaded.tools;
+      disposeTools = loaded.dispose;
     } catch (err) {
-      if (startupSignal) {
-        process.exit(signalExitCode(startupSignal));
+      const sig = startupDeadline.exitSignal();
+      startupDeadline.dispose();
+      if (sig) {
+        process.exit(signalExitCode(sig));
       }
       process.stderr.write(
         `Error: ${err instanceof Error ? err.message : String(err)}\n`,
       );
       process.exit(1);
     } finally {
-      process.removeListener("SIGINT", onSigint);
-      process.removeListener("SIGTERM", onSigterm);
-      process.removeListener("SIGHUP", onSighup);
+      startupDeadline.dispose();
     }
-  };
-
-  // Branch into RPC mode BEFORE touching `stdin` — RPC clients always spawn with a piped non-TTY stdin.
-  if (args.mode === "rpc") {
-    emitStartupWarnings();
-    const { tools: activeTools, dispose: disposeTools } =
-      await startConfiguredTools();
     const observer = startObservers(observerCommands, {
       cwd,
       env: baseEnv,
@@ -1828,62 +2120,161 @@ export async function main(
     emitStartupWarnings();
   }
 
-  const { tools: activeTools, dispose: disposeTools } =
-    await startConfiguredTools();
   const observer = startObservers(observerCommands, {
     cwd,
     env: baseEnv,
     quiet: args.quiet,
   });
+  const deadline = createRunDeadline({
+    ...(args.timeoutMs !== undefined && { timeoutMs: args.timeoutMs }),
+    ...(args.timeoutLabel !== undefined && { timeoutLabel: args.timeoutLabel }),
+    attachSignals: true,
+    onSignal: (sig) => {
+      if (!args.quiet) process.stderr.write(formatSignalNotice(sig));
+    },
+  });
+  let disposeTools: () => Promise<void> = async () => {};
   let ephemeral: ReturnType<typeof createEphemeralSessionFile> | undefined;
   let exitCode = 0;
   try {
-    ephemeral =
-      args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
-    const sessionFile = ephemeral
-      ? ephemeral.file
-      : resolvedResumeFile
-        ? resolvedResumeFile
-        : args.continueLast
-          ? (latestSavedSession?.file ?? newSessionFile(cwd, xdgPaths))
-          : newSessionFile(cwd, xdgPaths);
-    if (seedMessages !== undefined) {
-      writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
+    let activeTools: RunnerTools;
+    try {
+      const loaded = await startConfiguredTools(deadline.signal);
+      activeTools = loaded.tools;
+      disposeTools = loaded.dispose;
+    } catch (err) {
+      if (deadline.isTimedOut()) {
+        const errMsg = `timed out after ${deadline.label}`;
+        if (!args.quiet) {
+          process.stderr.write(`[harness] ${errMsg}.\n`);
+        }
+        let bestEffortModel: string | undefined;
+        try {
+          bestEffortModel = catalog.resolve(initialModel).id;
+        } catch {
+          // Omit model if it cannot be resolved cleanly.
+        }
+        const isEphemeralRun = args.noSession || args.messages;
+        const existingSessionFile = !isEphemeralRun
+          ? (resolvedResumeFile ??
+            (args.continueLast ? latestSavedSession?.file : undefined))
+          : undefined;
+        const startupTrace = createRunTrace({
+          ...(baseEnv.TRACEPARENT !== undefined && {
+            traceparent: baseEnv.TRACEPARENT,
+          }),
+        });
+        const endTrace = startupTrace.endRun();
+        const baseOutcome: PrintResult = {
+          status: "aborted",
+          reason: "timeout",
+          text: "",
+          ...(bestEffortModel !== undefined && { model: bestEffortModel }),
+          ...(existingSessionFile !== undefined && {
+            sessionFile: existingSessionFile,
+          }),
+          stats: {
+            ...EMPTY_SPENT,
+            elapsedMs: Math.max(0, Date.now() - deadline.startedAt),
+          },
+          error: errMsg,
+        };
+        if (observerCommands.length > 0) {
+          observer.emit({
+            type: "run_end",
+            ...endTrace,
+            ...baseOutcome,
+          } satisfies PrintRunEndEvent);
+        }
+        if (args.emitResult || args.emitEvents) {
+          let msgs: readonly AnyMessage[] | undefined;
+          if (args.emitMessages) {
+            if (seedMessages !== undefined) {
+              msgs = stripForStorage(seedMessages);
+            } else if (existingSessionFile !== undefined) {
+              try {
+                msgs = stripForStorage(readTranscript(existingSessionFile));
+              } catch {
+                msgs = [];
+              }
+            } else {
+              msgs = [];
+            }
+          }
+          const outcome: PrintResult = {
+            ...baseOutcome,
+            ...(msgs !== undefined && { messages: msgs }),
+          };
+          const payload = args.emitEvents
+            ? `${JSON.stringify({ type: "run_end", ...endTrace, ...outcome } satisfies PrintRunEndEvent)}\n`
+            : `${JSON.stringify(outcome, null, 2)}\n`;
+          await writeStreamChunk(process.stdout, payload, undefined, true);
+        }
+        exitCode = EXIT_CODE_TIMEOUT;
+      } else {
+        const sig = deadline.exitSignal();
+        if (sig) {
+          exitCode = signalExitCode(sig);
+        } else {
+          process.stderr.write(
+            `Error: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+          exitCode = 1;
+        }
+      }
+      activeTools = [];
     }
-    exitCode = await runPrint(
-      cwd,
-      catalog,
-      sessionFile,
-      printPrompt,
-      initialModel,
-      args.autoApprove,
-      {
-        tools: activeTools,
-        ...(configuredFallbacks !== undefined && {
-          fallbacks: configuredFallbacks,
-        }),
-        ...(resolvedSystem !== undefined && { system: resolvedSystem }),
-        ...(resolvedAppendSystem !== undefined && {
-          appendSystem: resolvedAppendSystem,
-        }),
-        ...(resolvedSchema !== undefined && {
-          shape: resolvedSchema.shape,
-          shapeDefaultName: resolvedSchema.defaultName,
-        }),
-        ...(postTurnCmd !== undefined && { postTurnCmd }),
-        quiet: args.quiet,
-        ephemeral: ephemeral !== undefined,
-        emitMessages: args.emitMessages,
-        emitResult: args.emitResult,
-        emitEvents: args.emitEvents,
-        ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
-        ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
-        env: baseEnv,
-        ...(observerCommands.length > 0 && { observer }),
-        ...(observerEnv !== undefined && { observerEnv }),
-      },
-    );
+
+    if (exitCode === 0) {
+      ephemeral =
+        args.noSession || args.messages ? createEphemeralSessionFile() : undefined;
+      const sessionFile = ephemeral
+        ? ephemeral.file
+        : resolvedResumeFile
+          ? resolvedResumeFile
+          : args.continueLast
+            ? (latestSavedSession?.file ?? newSessionFile(cwd, xdgPaths))
+            : newSessionFile(cwd, xdgPaths);
+      if (seedMessages !== undefined) {
+        writeFileSync(sessionFile, JSON.stringify(seedMessages, null, 2), "utf8");
+      }
+      exitCode = await runPrint(
+        cwd,
+        catalog,
+        sessionFile,
+        printPrompt,
+        initialModel,
+        args.autoApprove,
+        {
+          tools: activeTools,
+          ...(configuredFallbacks !== undefined && {
+            fallbacks: configuredFallbacks,
+          }),
+          ...(resolvedSystem !== undefined && { system: resolvedSystem }),
+          ...(resolvedAppendSystem !== undefined && {
+            appendSystem: resolvedAppendSystem,
+          }),
+          ...(resolvedSchema !== undefined && {
+            shape: resolvedSchema.shape,
+            shapeDefaultName: resolvedSchema.defaultName,
+          }),
+          ...(postTurnCmd !== undefined && { postTurnCmd }),
+          quiet: args.quiet,
+          ephemeral: ephemeral !== undefined,
+          emitMessages: args.emitMessages,
+          emitResult: args.emitResult,
+          emitEvents: args.emitEvents,
+          ...(args.maxTurns !== undefined && { maxTurns: args.maxTurns }),
+          ...(args.maxDollars !== undefined && { maxDollars: args.maxDollars }),
+          deadline,
+          env: baseEnv,
+          ...(observerCommands.length > 0 && { observer }),
+          ...(observerEnv !== undefined && { observerEnv }),
+        },
+      );
+    }
   } finally {
+    deadline.dispose();
     await disposeTools();
     await observer.dispose();
     ephemeral?.cleanup();

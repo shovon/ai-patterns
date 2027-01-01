@@ -34,6 +34,7 @@ import {
   MAX_OUTPUT_CHARS,
   terminateProcessTree,
 } from "./process.ts";
+import { isRunTimeoutError } from "./decorators.ts";
 import { stripAipEnv } from "./meter.ts";
 import type {
   ConcernLevel,
@@ -751,7 +752,9 @@ const startSingleToolServer = async (
         if (opts.sendCancelOnAbort) {
           sendNotification("notifications/cancelled", {
             requestId: id,
-            reason: "aborted",
+            reason: isRunTimeoutError(opts.signal?.reason)
+              ? "timed out"
+              : "aborted",
           });
         }
         rejectReq(

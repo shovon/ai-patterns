@@ -105,7 +105,10 @@ const inspectCauseChain = (
     const { value, depth } = stack.pop()!;
     if (value == null || typeof value !== "object" || seen.has(value)) continue;
     seen.add(value);
-    if (errorNameMatches(value, ABORT_ERROR_NAMES)) {
+    if (
+      isRunTimeoutError(value) ||
+      errorNameMatches(value, ABORT_ERROR_NAMES)
+    ) {
       return { aborted: true, networkTransport: false };
     }
 
@@ -153,11 +156,11 @@ const inspectCauseChain = (
  * - SDK connection & timeout errors (`APIConnectionError`, `APIConnectionTimeoutError`)
  * - Provider auth, billing, permission, and missing-model errors (`401`, `402`, `403`, `404`)
  *
- * Explicitly returns `false` for `AbortError` / `APIUserAbortError`, `SchemaError`,
- * generic programming `TypeError`s, and HTTP `400` (`invalid_request_error` /
- * `INVALID_ARGUMENT`) so corrupt-transcript rollback (`withRollback`) and
- * non-portable `--schema` errors fail fast instead of silently routing around
- * client-side bugs.
+ * Explicitly returns `false` for `AbortError` / `APIUserAbortError` / `RunTimeoutError`,
+ * `SchemaError`, generic programming `TypeError`s, and HTTP `400` (`invalid_request_error` /
+ * `INVALID_ARGUMENT`) so wall-clock aborts stop immediately and corrupt-transcript rollback
+ * (`withRollback`) and non-portable `--schema` errors fail fast instead of silently routing
+ * around client-side bugs.
  */
 export const isFailoverError = (err: unknown): boolean => {
   if (err == null) return false;
@@ -213,6 +216,20 @@ export class HookStopError extends Error {
     this.name = "HookStopError";
   }
 }
+
+export class RunTimeoutError extends Error {
+  readonly timeoutMs: number;
+  readonly label: string;
+  constructor(timeoutMs: number, label: string) {
+    super(`timed out after ${label}`);
+    this.name = "RunTimeoutError";
+    this.timeoutMs = timeoutMs;
+    this.label = label;
+  }
+}
+
+export const isRunTimeoutError = (err: unknown): err is RunTimeoutError =>
+  err instanceof RunTimeoutError;
 
 /**
  * Emits one `turn_start` notice per logical model turn (outside retries/rollbacks)

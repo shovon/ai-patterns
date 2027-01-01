@@ -285,7 +285,7 @@ export type Runner = {
     options?: RunnerRunOptions,
   ) => AsyncIterable<RunnerEvent>;
   readonly cancelPending: () => Promise<void>;
-  readonly pendingApproval: () => Promise<ToolCall | undefined>;
+  readonly pendingApproval: (signal?: AbortSignal) => Promise<ToolCall | undefined>;
   readonly describeCall: (call: ToolCall) => ToolAssessment;
   readonly setModel: (entry: RunnerModel | undefined) => void;
   readonly setAutoApprove: (next: boolean) => void;
@@ -1229,11 +1229,13 @@ export function createRunner(options: RunnerOptions): Runner {
       await thread.cancel("user cancelled command");
     },
 
-    async pendingApproval() {
+    async pendingApproval(signal) {
+      signal?.throwIfAborted();
       const pending = pendingToolCalls(await thread.messages());
       const first = pending[0];
       if (first) {
-        await assessCall(first);
+        signal?.throwIfAborted();
+        await assessCall(first, signal);
       }
       return first;
     },
