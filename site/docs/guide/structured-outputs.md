@@ -64,22 +64,30 @@ Pass the name directly on `request.shape.settings`, or attach a default inside y
 ```ts
 import OpenAI from "openai";
 import type { PortableMessage, Provider } from "@ai-patterns/conversation";
-import { openai, type OpenAIOut } from "@ai-patterns/provider-openai";
+import { cleaned, openai, type OpenAIOut } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
 const portableGpt: Provider<PortableMessage, OpenAIOut> = (request) => {
   const own = request.shape?.settings?.openai;
+  const ownShape =
+    typeof own === "object" && own !== null && !Array.isArray(own)
+      ? own
+      : undefined;
   return gpt({
     ...request,
+    messages: cleaned(request.messages),
     ...(request.shape && {
       shape: {
         ...request.shape,
         settings: {
           ...request.shape.settings,
           openai: {
-            name: "answer",
-            ...(typeof own === "object" && own !== null ? own : undefined),
+            ...ownShape,
+            name:
+              ownShape && "name" in ownShape && typeof ownShape.name === "string"
+                ? ownShape.name
+                : "answer",
           },
         },
       },

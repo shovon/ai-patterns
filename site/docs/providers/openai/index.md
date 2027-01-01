@@ -234,19 +234,37 @@ const ticket = parse(triage, JSON.parse(await text(reply)));
 ```ts
 import OpenAI from "openai";
 import type { PortableMessage, Provider } from "@ai-patterns/conversation";
-import { openai, type OpenAIOut } from "@ai-patterns/provider-openai";
+import { cleaned, openai, type OpenAIOut } from "@ai-patterns/provider-openai";
 
 const gpt = openai(new OpenAI());
 
-const portableGpt: Provider<PortableMessage, OpenAIOut> = (request) =>
-  gpt({
+const portableGpt: Provider<PortableMessage, OpenAIOut> = (request) => {
+  const own = request.shape?.settings?.openai;
+  const ownShape =
+    typeof own === "object" && own !== null && !Array.isArray(own)
+      ? own
+      : undefined;
+  return gpt({
     ...request,
-    shape: request.shape && {
-      ...request.shape,
-      settings: { openai: { name: "answer", ...request.shape.settings?.openai } },
-    },
+    messages: cleaned(request.messages),
+    ...(request.shape && {
+      shape: {
+        ...request.shape,
+        settings: {
+          ...request.shape.settings,
+          openai: {
+            ...ownShape,
+            name:
+              ownShape && "name" in ownShape && typeof ownShape.name === "string"
+                ? ownShape.name
+                : "answer",
+          },
+        },
+      },
+    }),
     settings: { model: "gpt-5.5" },
   });
+};
 ```
 
 ## Files
