@@ -187,6 +187,7 @@ export type PrintResult = {
   readonly text: string;
   readonly output?: unknown;
   readonly model?: string;
+  readonly primaryModel?: string;
   readonly sessionFile?: string;
   readonly stats: MeterStats;
   readonly error?: string;
@@ -287,6 +288,12 @@ export type SerializedNotice =
     }
   | { readonly type: "retry_empty"; readonly attempt: number; readonly max: number }
   | {
+      readonly type: "model_fallback";
+      readonly from: string;
+      readonly to: string;
+      readonly error: string;
+    }
+  | {
       readonly type: "transcript_edited";
       readonly before: number;
       readonly after: number;
@@ -304,6 +311,7 @@ export type SerializedRunnerEvent =
 export type PrintRunStartEvent = TraceFields & {
   readonly type: "run_start";
   readonly model: string;
+  readonly fallbacks?: readonly string[];
   readonly sessionFile?: string;
   readonly cwd: string;
   readonly input?: SanitizedPromptInput;
@@ -334,6 +342,13 @@ export const serializeNotice = (
         type: "retry_transient",
         attempt: notice.attempt,
         max: notice.max,
+        error: errorMessage(notice.error),
+      };
+    case "model_fallback":
+      return {
+        type: "model_fallback",
+        from: notice.from,
+        to: notice.to,
         error: errorMessage(notice.error),
       };
     case "retry_empty":
@@ -495,6 +510,8 @@ export type DoctorInfo = {
   readonly catalog: ResolvedCatalog;
   readonly envModel?: string;
   readonly cliModel?: string;
+  readonly envFallbacks?: readonly string[];
+  readonly cliFallbacks?: readonly string[];
   readonly baseEnv: NodeJS.ProcessEnv;
   readonly mergedEnv: NodeJS.ProcessEnv;
   readonly dotEnvLoaded: boolean;
@@ -569,6 +586,17 @@ export function formatDoctorReport(info: DoctorInfo): string {
     }
   }
   lines.push(`Model:      ${effectiveModel} (${modelSource})`);
+  const fallbackRefs =
+    info.cliFallbacks && info.cliFallbacks.length > 0
+      ? { refs: info.cliFallbacks, source: "--fallback" }
+      : info.envFallbacks && info.envFallbacks.length > 0
+        ? { refs: info.envFallbacks, source: "AI_PATTERNS_FALLBACK" }
+        : undefined;
+  if (fallbackRefs) {
+    lines.push(
+      `Fallbacks:  ${fallbackRefs.refs.join(", ")} (${fallbackRefs.source})`,
+    );
+  }
   lines.push("");
   lines.push("Providers:");
   for (const p of info.catalog.providers()) {

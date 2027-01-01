@@ -19,9 +19,14 @@ import {
 import {
   buildCatalog,
   EMPTY_SPENT,
+  type ModelEntry,
   type ResolvedCatalog,
 } from "@ai-patterns/catalog";
 import { defaultProtocols, loadCatalogConfig } from "@ai-patterns/catalog/defaults";
+import {
+  isFailoverError,
+  type ResilientOptions,
+} from "./decorators.ts";
 import {
   clipTextParts,
   loadToolServers,
@@ -112,6 +117,7 @@ export {
   formatTraceparent,
   generateSpanId,
   generateTraceId,
+  isFailoverError,
   loadToolServers,
   mapMcpContentBlocks,
   NOOP_OBSERVER,
@@ -183,6 +189,7 @@ export const CLI_VERSION = readPackageVersion();
 export type CliArgs = {
   mode?: string;
   model?: string;
+  fallbacks?: readonly string[];
   system?: string;
   appendSystem?: string;
   schema?: string;
@@ -246,6 +253,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     options: {
       mode: { type: "string" },
       model: { type: "string", short: "m" },
+      fallback: { type: "string", multiple: true },
       system: { type: "string" },
       "append-system": { type: "string" },
       schema: { type: "string" },
@@ -285,6 +293,17 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       ? parsePositiveNumberFlag("--max-dollars", values["max-dollars"])
       : undefined;
 
+  const fallbacks =
+    values.fallback !== undefined && values.fallback.length > 0
+      ? values.fallback.map((raw) => {
+          const trimmed = raw.trim();
+          if (trimmed.length === 0) {
+            throw new Error("--fallback requires a non-empty model ref.");
+          }
+          return trimmed;
+        })
+      : undefined;
+
   const toolServers =
     values["tool-server"] !== undefined && values["tool-server"].length > 0
       ? values["tool-server"].map((raw) => {
@@ -304,6 +323,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   return {
     ...(values.mode !== undefined && { mode: values.mode }),
     ...(values.model !== undefined && { model: values.model }),
+    ...(fallbacks !== undefined && { fallbacks }),
     ...(values.system !== undefined && { system: values.system }),
     ...(values["append-system"] !== undefined && {
       appendSystem: values["append-system"],
@@ -517,6 +537,49 @@ export const resolveSchemaArg = (
   };
 };
 
+/**
+ * Parses a comma-separated `AI_PATTERNS_FALLBACK` environment variable into
+ * trimmed model refs. Returns `undefined` when unset or whitespace-only, and
+ * throws on malformed empty entries (such as `"openai,,gemini"`).
+ */
+export function parseFallbackEnv(
+  raw: string | undefined,
+): readonly string[] | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.some((part) => part.length === 0)) {
+    throw new Error(
+      `Invalid AI_PATTERNS_FALLBACK value "${raw}": expected a comma-separated list of non-empty model refs.`,
+    );
+  }
+  return parts;
+}
+
+/**
+ * Resolves and validates every configured fallback model ref up front through
+ * `catalog.resolve()` (failing fast on unknown refs or missing credentials),
+ * deduplicating by resolved `entry.id` while preserving first-seen order.
+ */
+export function resolveStartupFallbacks(
+  catalog: ResolvedCatalog,
+  refs: readonly string[] | undefined,
+): readonly ModelEntry[] {
+  if (!refs || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const resolved: ModelEntry[] = [];
+  for (const ref of refs) {
+    const trimmed = ref.trim();
+    if (trimmed.length === 0) {
+      throw new Error("--fallback requires a non-empty model ref.");
+    }
+    const entry = catalog.resolve(trimmed);
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    resolved.push(entry);
+  }
+  return resolved;
+}
+
 const USAGE = `Usage: aip [options] [--] [prompt]
        npx @ai-patterns/cli [options] [--] [prompt]
 
@@ -526,6 +589,7 @@ Modes:
 
 Options:
   -m, --model <ref>          Model ref (<provider>[/<model>[:variant]]), e.g. openai/gpt-6-astra:high
+      --fallback <ref>       Fallback model ref on pre-chunk outage/quota/auth errors (repeatable; overrides AI_PATTERNS_FALLBACK)
       --system <text|@file>  Replace the default system prompt (inline text or file path)
       --append-system <text|@file>
                              Append to the system prompt (inline text or file path)
@@ -548,7 +612,7 @@ Structured I/O (one-shot mode):
       --parts                Read stdin as JSON (TextPart | FilePart)[] for one user turn
       --messages             Read stdin as JSON AnyMessage[] history (ephemeral by default)
       --emit-messages        Write full updated portable AnyMessage[] to stdout
-      --emit-result          Write run summary { status, text, output?, model?, sessionFile?, stats, error?, messages? } to stdout
+      --emit-result          Write run summary { status, text, output?, model?, primaryModel?, sessionFile?, stats, error?, messages? } to stdout
       --emit-events          Stream LF-delimited NDJSON run_start, RunnerEvent, and run_end records to stdout
 
 Inspection:
@@ -613,6 +677,7 @@ export const signalExitCode = (sig: NodeJS.Signals): number => {
 
 export type RunPrintOptions = {
   readonly tools?: RunnerTools;
+  readonly fallbacks?: readonly string[];
   readonly system?: string;
   readonly appendSystem?: string;
   readonly shape?: ShapeSpec;
@@ -622,6 +687,7 @@ export type RunPrintOptions = {
   readonly maxTurns?: number;
   readonly maxDollars?: number;
   readonly maxToolConcurrency?: number;
+  readonly resilient?: ResilientOptions;
   readonly quiet?: boolean;
   readonly ephemeral?: boolean;
   readonly emitMessages?: boolean;
@@ -820,12 +886,24 @@ export async function runPrint(
     }
   }
 
-  let entry;
+  let entry: ModelEntry;
   try {
     entry = catalog.resolve(initialModel);
   } catch (err) {
     return emitEarlyError(err instanceof Error ? err.message : String(err));
   }
+
+  let fallbackEntries: readonly ModelEntry[];
+  try {
+    fallbackEntries = resolveStartupFallbacks(catalog, options.fallbacks);
+  } catch (err) {
+    return emitEarlyError(
+      err instanceof Error ? err.message : String(err),
+      entry.id,
+    );
+  }
+  const effectiveFallbacks = fallbackEntries.filter((fb) => fb.id !== entry.id);
+  const effectiveFallbackIds = effectiveFallbacks.map((fb) => fb.id);
 
   let session;
   let existingMessages: readonly AnyMessage[];
@@ -855,6 +933,9 @@ export async function runPrint(
         type: "run_start",
         ...runTrace.startRun(),
         model: entry.id,
+        ...(effectiveFallbackIds.length > 0 && {
+          fallbacks: effectiveFallbackIds,
+        }),
         ...(!ephemeral && { sessionFile }),
         cwd,
       };
@@ -945,6 +1026,7 @@ export async function runPrint(
     session,
     tools,
     model: entry,
+    ...(effectiveFallbacks.length > 0 && { fallbacks: effectiveFallbacks }),
     ...(options.system !== undefined && { system: options.system }),
     ...(options.appendSystem !== undefined && {
       appendSystem: options.appendSystem,
@@ -965,6 +1047,7 @@ export async function runPrint(
     ...(options.maxToolConcurrency !== undefined && {
       maxToolConcurrency: options.maxToolConcurrency,
     }),
+    ...(options.resilient !== undefined && { resilient: options.resilient }),
     ...(options.env !== undefined && { env: options.env }),
     ...(options.observerEnv !== undefined && {
       observerEnv: options.observerEnv,
@@ -989,10 +1072,16 @@ export async function runPrint(
   process.on("SIGHUP", onSighup);
 
   log(`[harness] model: ${entry.id}\n`);
+  if (effectiveFallbackIds.length > 0) {
+    log(`[harness] fallbacks: ${effectiveFallbackIds.join(", ")}\n`);
+  }
   const runStartEv: PrintRunStartEvent = {
     type: "run_start",
     ...runTrace.startRun(),
     model: entry.id,
+    ...(effectiveFallbackIds.length > 0 && {
+      fallbacks: effectiveFallbackIds,
+    }),
     ...(!ephemeral && { sessionFile }),
     cwd,
     ...(fullPrompt !== undefined && { input: sanitizePromptInput(fullPrompt) }),
@@ -1060,6 +1149,11 @@ export async function runPrint(
               case "retry_empty":
                 log(
                   `[harness] empty reply, retrying (${ev.notice.attempt}/${ev.notice.max})…\n`,
+                );
+                break;
+              case "model_fallback":
+                log(
+                  `[harness] model fallback (${ev.notice.from} → ${ev.notice.to}): ${ev.notice.error instanceof Error ? ev.notice.error.message : String(ev.notice.error)}\n`,
                 );
                 break;
               case "transcript_edited":
@@ -1200,6 +1294,10 @@ export async function runPrint(
     validatedOutput?: { readonly value: unknown },
   ): Promise<void> => {
     const endTrace = runTrace.endRun();
+    const snap = runner.snapshot();
+    const servedModelId = snap.lastServedModelId ?? entry.id;
+    const primaryModelField =
+      servedModelId !== entry.id ? { primaryModel: entry.id } : {};
     const outputField =
       validatedOutput !== undefined && status === "done"
         ? { output: validatedOutput.value }
@@ -1211,9 +1309,10 @@ export async function runPrint(
         status,
         text: finalText,
         ...outputField,
-        model: entry.id,
+        model: servedModelId,
+        ...primaryModelField,
         ...(!ephemeral && { sessionFile }),
-        stats: runner.snapshot().stats,
+        stats: snap.stats,
         ...(error !== undefined && { error }),
       } satisfies PrintRunEndEvent);
     }
@@ -1229,9 +1328,10 @@ export async function runPrint(
           status,
           text: finalText,
           ...outputField,
-          model: entry.id,
+          model: servedModelId,
+          ...primaryModelField,
           ...(!ephemeral && { sessionFile }),
-          stats: runner.snapshot().stats,
+          stats: snap.stats,
           ...(error !== undefined && { error }),
           ...(msgs !== undefined && { messages: msgs }),
         },
@@ -1248,9 +1348,10 @@ export async function runPrint(
         status,
         text: finalText,
         ...outputField,
-        model: entry.id,
+        model: servedModelId,
+        ...primaryModelField,
         ...(!ephemeral && { sessionFile }),
-        stats: runner.snapshot().stats,
+        stats: snap.stats,
         ...(error !== undefined && { error }),
         ...(msgs !== undefined && { messages: msgs }),
       });
@@ -1529,6 +1630,13 @@ export async function main(
 
   const envModel = process.env.AI_PATTERNS_MODEL?.trim() || undefined;
   const initialModel = args.model ?? envModel;
+  let envFallbacks: readonly string[] | undefined;
+  let envFallbacksError: string | undefined;
+  try {
+    envFallbacks = parseFallbackEnv(process.env.AI_PATTERNS_FALLBACK);
+  } catch (err) {
+    envFallbacksError = err instanceof Error ? err.message : String(err);
+  }
 
   if (args.listModels) {
     emitStartupWarnings();
@@ -1542,6 +1650,13 @@ export async function main(
     process.exit(0);
   }
   if (args.doctor) {
+    const doctorWarnings = [
+      ...configWarnings,
+      ...(observerWarning ? [observerWarning] : []),
+      ...(args.fallbacks === undefined && envFallbacksError
+        ? [envFallbacksError]
+        : []),
+    ];
     process.stdout.write(
       formatDoctorReport({
         version: CLI_VERSION,
@@ -1551,17 +1666,33 @@ export async function main(
         catalog,
         ...(envModel !== undefined && { envModel }),
         ...(args.model !== undefined && { cliModel: args.model }),
+        ...(envFallbacks !== undefined && { envFallbacks }),
+        ...(args.fallbacks !== undefined && { cliFallbacks: args.fallbacks }),
         baseEnv,
         mergedEnv: process.env,
         dotEnvLoaded: dotEnv.loaded,
         ...(dotEnv.error !== undefined && { dotEnvError: dotEnv.error }),
         sessionCount: listSessions(cwd, xdgPaths).length,
-        configWarnings: observerWarning
-          ? [...configWarnings, observerWarning]
-          : configWarnings,
+        configWarnings: doctorWarnings,
       }),
     );
     process.exit(0);
+  }
+
+  if (args.fallbacks === undefined && envFallbacksError !== undefined) {
+    process.stderr.write(`Error: ${envFallbacksError}\n`);
+    process.exit(1);
+  }
+  const configuredFallbacks = args.fallbacks ?? envFallbacks;
+  if (configuredFallbacks !== undefined && configuredFallbacks.length > 0) {
+    try {
+      resolveStartupFallbacks(catalog, configuredFallbacks);
+    } catch (err) {
+      process.stderr.write(
+        `Error: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
   }
 
   const startConfiguredTools = async (): Promise<{
@@ -1646,6 +1777,9 @@ export async function main(
         }),
         tools: activeTools,
         ...(initialModel !== undefined && { initialModel }),
+        ...(configuredFallbacks !== undefined && {
+          fallbacks: configuredFallbacks,
+        }),
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,
@@ -1764,6 +1898,9 @@ export async function main(
       args.autoApprove,
       {
         tools: activeTools,
+        ...(configuredFallbacks !== undefined && {
+          fallbacks: configuredFallbacks,
+        }),
         ...(resolvedSystem !== undefined && { system: resolvedSystem }),
         ...(resolvedAppendSystem !== undefined && {
           appendSystem: resolvedAppendSystem,

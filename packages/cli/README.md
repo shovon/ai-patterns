@@ -36,6 +36,10 @@ cat history.json \
 # Schema-validated structured JSON output at the end of a multi-turn tool loop
 out=$(git diff | aip -q --no-session --schema @review.schema.json \
   --tool-server aip-bash-mcp --auto-approve "Audit this diff") && jq -e '.approved == true' <<<"$out"
+
+# Cross-provider failover for unattended cron/CI tool loops (sticky per run, resets to primary on next run)
+aip -q --model anthropic --fallback openai --fallback gemini \
+  --tool-server aip-bash-mcp --auto-approve "Triage the failing nightly build"
 ```
 
 Inspection flags (`--list-models`, `--list-sessions`, `--doctor`):
@@ -50,6 +54,7 @@ aip --doctor
 
 `aip` ships with zero built-in tools (`tools: []`), a minimal neutral default prompt, and clean tool outputs by default. Bring tools, custom prompts, metering, compaction, or stop guards out-of-band:
 
+- `--fallback <ref>` (or comma-separated `AI_PATTERNS_FALLBACK`) — repeatable ordered fallback model ref backed by `@ai-patterns/fallback`; validates refs and credentials at startup, fails over on pre-chunk outage/quota/auth errors (`429`, `5xx`, `408`, `401`/`402`/`403`/`404`) while letting HTTP `400` rollback/schema errors fail fast, sticks to the serving fallback for remaining turns of that run, resets to primary on the next run, meters spend per serving model, and emits `model_fallback` notices (see [cross-provider failover & caveats](https://shovon.github.io/ai-patterns/packages/cli#cross-provider-failover-fallback)).
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.
 - `--schema <json|@file>` — constrain final output to a JSON Schema or `ShapeSpec` envelope (inline JSON, `@path`, or file path), buffering plain `stdout`, validating via `JSON.parse()` + `parse()`, and populating `output` on `--emit-result` / `--emit-events` / `--mode rpc` `run_end` (see [structured final output & cross-vendor caveats](https://shovon.github.io/ai-patterns/packages/cli#structured-final-output-schema)).
@@ -138,7 +143,7 @@ Each file under `src/` isolates one small, readable seam over `@ai-patterns/conv
 - `src/observer.ts` — Persistent local stdio NDJSON monitor (`--observer <cmd>`, `AIP_OBSERVER`, `--no-observer`): command/env resolution, recursion-safe env stripping, fail-soft bounded backpressure streaming, and `2s` EOF flush teardown.
 - `src/runner.ts` — Tool-agnostic internal `Runner` seam (`run`, `resume`, `continue`, `classifyTranscript`, `cancelPending`, `describeCall`, `setAutoApprove`, `RunnerEvent` with flat `tool_output` and optional `assessment`) decoupling `cli.ts` and `rpc.ts` from `createRunner()` built on `loopWith()`'s native `pendingToolCalls` stop-and-resume with dynamic tool-list support (zero `bash`/`catalog`/`store`/UI imports; not a public extension SDK).
 - `src/process.ts` — Shared output clipping (`clipOutput`, `MAX_OUTPUT_CHARS`) and cross-platform process-tree teardown (`killProcessGroup`, `terminateProcessTree` with POSIX PGID signals and Windows `taskkill /t /f`).
-- `src/decorators.ts` — CLI `resilient()` / `capped()` presets and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`) and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
+- `src/decorators.ts` — CLI `resilient()` / `resilientWithFallbacks()` / `capped()` presets, `isFailoverError()` error gating, and typed `HarnessNotice` / `NoticeSink` telemetry over `@ai-patterns/resilience` (`pipe`, `retryTransient`, `retryEmpty`, `withRollback`), `@ai-patterns/fallback` (`fallback`), and `@ai-patterns/agent-loop` (`capped`, `withPromptGuard`).
 - `src/session.ts` — Disk-backed live `transcript.json` (`diskSession`) and `commit()` outcomes over `@ai-patterns/conversation`'s `stripForStorage` / `restoreNative`.
 - `src/store.ts` — XDG `models.json` and session paths, per-cwd session listing, and ephemeral temp-session lifecycle.
 - `src/io.ts` — Shared `(TextPart | FilePart)[]` prompt validation, `--parts`/`--messages` stdin parsers, shared `RunnerEvent`/`notice` serialization (`--mode rpc` & `--emit-events`), `PrintResult`/`PrintEvent` contracts, and `--list-models`/`--list-sessions`/`--doctor` formatters.

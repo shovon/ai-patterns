@@ -49,8 +49,9 @@ import {
   DEFAULT_MAX_DOLLARS,
   DEFAULT_MAX_TURNS,
   HookStopError,
-  resilient,
+  resilientWithFallbacks,
   TurnLimitError,
+  type FailoverCandidate,
   type HarnessNotice,
   type ResilientOptions,
 } from "./decorators.ts";
@@ -126,6 +127,8 @@ export type RunnerEvent = RunnerEventBody & Partial<TraceFields>;
 
 export type RunnerSnapshot = {
   readonly modelId?: string;
+  readonly lastServedModelId?: string;
+  readonly fallbacks?: readonly string[];
   readonly contextWindow?: number;
   readonly stats: MeterStats;
   readonly autoApprove: boolean;
@@ -148,6 +151,7 @@ export type RunnerOptions = {
   readonly session: DiskSession;
   readonly tools?: RunnerTools;
   readonly model?: RunnerModel;
+  readonly fallbacks?: readonly RunnerModel[];
   readonly system?: string;
   readonly appendSystem?: string;
   readonly shape?: ShapeSpec;
@@ -383,7 +387,25 @@ export function createRunner(options: RunnerOptions): Runner {
   }
 
   let activeModel: RunnerModel | undefined = options.model;
+  const startupFallbacks: readonly RunnerModel[] = options.fallbacks ?? [];
+  let stickyIndex = 0;
+  let lastServedModel: RunnerModel | undefined;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
+
+  const orderedCandidates = (): readonly RunnerModel[] => {
+    if (!activeModel) return [];
+    const seen = new Set<string>([activeModel.id]);
+    const list: RunnerModel[] = [activeModel];
+    for (const fb of startupFallbacks) {
+      if (seen.has(fb.id)) continue;
+      seen.add(fb.id);
+      list.push(fb);
+    }
+    return list;
+  };
+
+  const effectiveModel = (): RunnerModel | undefined =>
+    lastServedModel ?? activeModel;
   const triage = createTriage(options.autoApprove ?? false);
   const toolsInput = options.tools ?? [];
   const isDynamicTools = (v: RunnerTools): v is DynamicTools =>
@@ -416,15 +438,16 @@ export function createRunner(options: RunnerOptions): Runner {
     const traceparent = forTool
       ? activeTrace?.toolTraceparent(callId)
       : activeTrace?.runTraceparent();
+    const current = effectiveModel();
     return {
       ...meter.stats(),
       promptTurn: currentPromptTurns,
       maxTurns,
       maxDollars,
-      ...(activeModel?.meta?.contextWindow !== undefined && {
-        contextWindow: activeModel.meta.contextWindow,
+      ...(current?.meta?.contextWindow !== undefined && {
+        contextWindow: current.meta.contextWindow,
       }),
-      ...(activeModel !== undefined && { modelId: activeModel.id }),
+      ...(current !== undefined && { modelId: current.id }),
       sessionFile: session.file,
       cwd,
       ...(traceparent !== undefined && { traceparent }),
@@ -591,7 +614,7 @@ export function createRunner(options: RunnerOptions): Runner {
       return;
     }
 
-    const check = activeModel?.makeCheck?.(system, currentSpecs());
+    const check = effectiveModel()?.makeCheck?.(system, currentSpecs());
     const footer =
       outcome.kind === "ok" && willContinue ? outcome.footer : undefined;
     if (session.reconcile) {
@@ -639,7 +662,7 @@ export function createRunner(options: RunnerOptions): Runner {
         await session.commitTurn(reply, results);
         return;
       }
-      const check = activeModel?.makeCheck?.(system, currentSpecs());
+      const check = effectiveModel()?.makeCheck?.(system, currentSpecs());
       const outcome = session.commit(reply, results, {
         ...(check !== undefined && { check }),
       });
@@ -662,30 +685,42 @@ export function createRunner(options: RunnerOptions): Runner {
     },
   };
 
-  const model = resilient(
-    (req) => {
-      if (!activeModel) {
-        throw new Error(
-          "No model configured. Pass --model, set AI_PATTERNS_MODEL, or configure provider credentials via environment variables, ./.env, or models.json.",
-        );
-      }
+  const wrapCandidate = (entry: RunnerModel): FailoverCandidate => ({
+    id: entry.id,
+    price: entry.price,
+    model: (req) => {
       const nextReq =
         req.shape !== undefined
           ? {
               ...req,
-              shape: resolveShapeForModel(
-                req.shape,
-                activeModel.id,
-                shapeDefaultName,
-              ),
+              shape: resolveShapeForModel(req.shape, entry.id, shapeDefaultName),
             }
           : req;
-      return activeModel.model(nextReq);
+      return entry.model(nextReq);
+    },
+  });
+
+  const model = resilientWithFallbacks(
+    () => {
+      const all = orderedCandidates();
+      if (all.length === 0) return [];
+      const start = Math.min(stickyIndex, all.length - 1);
+      return all.slice(start).map(wrapCandidate);
     },
     boundSession,
     meter,
     emitNotice,
-    options.resilient,
+    {
+      ...options.resilient,
+      onCandidateServed(candidate) {
+        const all = orderedCandidates();
+        const idx = all.findIndex((entry) => entry.id === candidate.id);
+        if (idx >= 0) {
+          stickyIndex = idx;
+          lastServedModel = all[idx]!;
+        }
+      },
+    },
   );
 
   type RunnerApproval = {
@@ -1117,6 +1152,8 @@ export function createRunner(options: RunnerOptions): Runner {
           );
         }
         callAssessments.clear();
+        stickyIndex = 0;
+        lastServedModel = undefined;
         return {
           stream: thread.send(input, {
             system,
@@ -1164,6 +1201,8 @@ export function createRunner(options: RunnerOptions): Runner {
           );
         }
         callAssessments.clear();
+        stickyIndex = 0;
+        lastServedModel = undefined;
         const pending = pendingToolCalls(existing);
         return {
           stream:
@@ -1219,6 +1258,8 @@ export function createRunner(options: RunnerOptions): Runner {
 
     setModel(entry) {
       activeModel = entry;
+      stickyIndex = 0;
+      lastServedModel = undefined;
       meter.setPrice(entry?.price ?? ZERO_PRICE);
     },
 
@@ -1227,8 +1268,15 @@ export function createRunner(options: RunnerOptions): Runner {
     },
 
     snapshot() {
+      const effectiveFallbacks = orderedCandidates()
+        .slice(1)
+        .map((entry) => entry.id);
       return {
         ...(activeModel !== undefined && { modelId: activeModel.id }),
+        ...(lastServedModel !== undefined && {
+          lastServedModelId: lastServedModel.id,
+        }),
+        ...(effectiveFallbacks.length > 0 && { fallbacks: effectiveFallbacks }),
         ...(activeModel?.meta?.contextWindow !== undefined && {
           contextWindow: activeModel.meta.contextWindow,
         }),
