@@ -12,6 +12,16 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
+  APIConnectionError as AnthropicConnectionError,
+  APIConnectionTimeoutError as AnthropicConnectionTimeoutError,
+  APIUserAbortError as AnthropicUserAbortError,
+} from "@anthropic-ai/sdk";
+import {
+  APIConnectionError as OpenAIConnectionError,
+  APIConnectionTimeoutError as OpenAIConnectionTimeoutError,
+  APIUserAbortError as OpenAIUserAbortError,
+} from "openai";
+import {
   isText,
   textPart,
   type AnyMessage,
@@ -222,7 +232,7 @@ test("issue #396: isFailoverError gates outage/transient/auth errors and exclude
       `HTTP ${status} should trigger failover`,
     );
   }
-  // Network codes & transient error messages
+  // Network codes, Node fetch() TypeErrors, AggregateError causes, and real SDK connection/timeout errors
   assert.equal(
     isFailoverError(Object.assign(new Error("socket closed"), { code: "ECONNRESET" })),
     true,
@@ -230,6 +240,54 @@ test("issue #396: isFailoverError gates outage/transient/auth errors and exclude
   assert.equal(
     isFailoverError(
       Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }),
+    ),
+    true,
+  );
+  assert.equal(isFailoverError(new TypeError("fetch failed")), true);
+  assert.equal(
+    isFailoverError(
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connect timeout"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        }),
+      }),
+    ),
+    true,
+  );
+  const dualStackFetchErr = new TypeError("fetch failed", {
+    cause: new AggregateError(
+      [
+        Object.assign(new Error("connect ECONNREFUSED ::1:443"), {
+          code: "ECONNREFUSED",
+        }),
+        Object.assign(new Error("connect ENETUNREACH 1.2.3.4:443"), {
+          code: "ENETUNREACH",
+        }),
+      ],
+      "AggregateError",
+    ),
+  });
+  assert.equal(isFailoverError(dualStackFetchErr), true);
+  assert.equal(
+    isFailoverError(new AnthropicConnectionError({ cause: dualStackFetchErr })),
+    true,
+  );
+  assert.equal(isFailoverError(new AnthropicConnectionTimeoutError()), true);
+  assert.equal(
+    isFailoverError(new OpenAIConnectionError({ cause: dualStackFetchErr })),
+    true,
+  );
+  assert.equal(isFailoverError(new OpenAIConnectionTimeoutError()), true);
+  // 2-hop nested network code under an arbitrary outer Error message
+  assert.equal(
+    isFailoverError(
+      new Error("upstream unreachable", {
+        cause: new Error("socket layer", {
+          cause: Object.assign(new Error("headers timeout"), {
+            code: "UND_ERR_HEADERS_TIMEOUT",
+          }),
+        }),
+      }),
     ),
     true,
   );
@@ -251,10 +309,28 @@ test("issue #396: isFailoverError gates outage/transient/auth errors and exclude
   );
   assert.equal(isFailoverError(new TypeError("invalid messages")), false);
   assert.equal(
+    isFailoverError(new TypeError("Cannot read properties of undefined")),
+    false,
+  );
+  assert.equal(
     isFailoverError(Object.assign(new Error("schema: bad"), { name: "SchemaError" })),
     false,
   );
   assert.equal(isFailoverError(new DOMException("Aborted", "AbortError")), false);
+  assert.equal(isFailoverError(new AnthropicUserAbortError()), false);
+  assert.equal(isFailoverError(new OpenAIUserAbortError()), false);
+  assert.equal(
+    isFailoverError(
+      new AnthropicConnectionError({
+        cause: new DOMException("Aborted", "AbortError"),
+      }),
+    ),
+    false,
+  );
+  // Cyclic cause chains must terminate cleanly
+  const cyclic: Error & { cause?: unknown } = new Error("non-network cycle");
+  cyclic.cause = cyclic;
+  assert.equal(isFailoverError(cyclic), false);
   assert.equal(isFailoverError(null), false);
 });
 
@@ -463,6 +539,67 @@ test("issue #396: sticky per-run failover, reset on next run, 3-model chain, imm
       }
     });
     assert.equal(abortFallbackCalled, false);
+
+    // 5. End-to-end failover on Node TypeError("fetch failed") and real SDK APIConnectionError / APIConnectionTimeoutError
+    const sdkCalls: string[] = [];
+    const sdkM1: RunnerModel = {
+      id: "anthropic/conn-down",
+      price: ZERO_PRICE,
+      model: async function* () {
+        sdkCalls.push("m1");
+        throw new AnthropicConnectionError({
+          cause: new TypeError("fetch failed", {
+            cause: Object.assign(new Error("connect ECONNREFUSED"), {
+              code: "ECONNREFUSED",
+            }),
+          }),
+        });
+      },
+    };
+    const sdkM2: RunnerModel = {
+      id: "openai/timeout",
+      price: ZERO_PRICE,
+      model: async function* () {
+        sdkCalls.push("m2");
+        throw new OpenAIConnectionTimeoutError();
+      },
+    };
+    const sdkM3: RunnerModel = {
+      id: "gemini/fetch-err",
+      price: ZERO_PRICE,
+      model: async function* () {
+        sdkCalls.push("m3");
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect timeout"), {
+            code: "UND_ERR_CONNECT_TIMEOUT",
+          }),
+        });
+      },
+    };
+    const sdkM4: RunnerModel = {
+      id: "custom/survivor",
+      price: ZERO_PRICE,
+      model: async function* () {
+        sdkCalls.push("m4");
+        yield textPart("survived real transport errors");
+        yield { type: "end", reason: "stop" };
+      },
+    };
+    const sdkRunner = createRunner({
+      cwd: dir,
+      session: diskSession(join(dir, "sdk-transport.json")),
+      model: sdkM1,
+      fallbacks: [sdkM2, sdkM3, sdkM4],
+      resilient: { maxTransientRetries: 1, transientBaseDelayMs: 1 },
+    });
+    let sdkText = "";
+    for await (const ev of sdkRunner.run("ping")) {
+      if (ev.type === "text_delta") sdkText += ev.text;
+    }
+    assert.equal(sdkText, "survived real transport errors");
+    // m1 (APIConnectionError) & m2 (APIConnectionTimeoutError) fail over immediately;
+    // m3 (TypeError("fetch failed")) retries once via isTransientError then fails over to m4
+    assert.deepEqual(sdkCalls, ["m1", "m2", "m3", "m3", "m4"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1026,13 +1163,32 @@ test("issue #396: RPC mode streams model_fallback, sticks across approval resume
         sessionFile: join(dir, "rpc.json"),
         tools: [createTestShellTool({ cwd: dir })],
         initialModel: "anthropic/claude-opus-5-5",
-        fallbacks: ["openai/gpt-6-astra"],
+        fallbacks: [" openai/gpt-6-astra "],
         autoApprove: false,
         resilient: { maxTransientRetries: 0, transientBaseDelayMs: 1 },
         log: () => {},
       },
       input,
       output,
+    );
+
+    // Programmatic createRpcServer rejects empty/whitespace-only fallback refs identically to runPrint
+    assert.throws(
+      () =>
+        createRpcServer(
+          catalog,
+          resolveXdgPaths({ HOME: dir }),
+          {
+            cwd: dir,
+            sessionFile: join(dir, "rpc-bad.json"),
+            initialModel: "anthropic/claude-opus-5-5",
+            fallbacks: ["   "],
+            log: () => {},
+          },
+          new PassThrough(),
+          new PassThrough(),
+        ),
+      /non-empty/i,
     );
 
     const send = (cmd: RpcCommand) => {

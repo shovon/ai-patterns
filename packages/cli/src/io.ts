@@ -19,7 +19,11 @@ import {
   type ShapeSpec,
   type TextPart,
 } from "@ai-patterns/conversation";
-import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
+import type {
+  MeterStats,
+  ModelEntry,
+  ResolvedCatalog,
+} from "@ai-patterns/catalog";
 import type { HarnessNotice } from "./decorators.ts";
 import { classifyTranscript, type RunnerEvent } from "./runner.ts";
 import {
@@ -277,6 +281,50 @@ export function validateStructuredOutput(
       `Structured output failed schema validation: ${errorMessage(err)}`,
     );
   }
+}
+
+/**
+ * Parses a comma-separated `AI_PATTERNS_FALLBACK` environment variable into
+ * trimmed model refs. Returns `undefined` when unset or whitespace-only, and
+ * throws on malformed empty entries (such as `"openai,,gemini"`).
+ */
+export function parseFallbackEnv(
+  raw: string | undefined,
+): readonly string[] | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.some((part) => part.length === 0)) {
+    throw new Error(
+      `Invalid AI_PATTERNS_FALLBACK value "${raw}": expected a comma-separated list of non-empty model refs.`,
+    );
+  }
+  return parts;
+}
+
+/**
+ * Resolves and validates every configured fallback model ref up front through
+ * `catalog.resolve()` (failing fast on empty/unknown refs or missing
+ * credentials), deduplicating by resolved `entry.id` while preserving
+ * first-seen order.
+ */
+export function resolveStartupFallbacks(
+  catalog: ResolvedCatalog,
+  refs: readonly string[] | undefined,
+): readonly ModelEntry[] {
+  if (!refs || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const resolved: ModelEntry[] = [];
+  for (const ref of refs) {
+    const trimmed = ref.trim();
+    if (trimmed.length === 0) {
+      throw new Error("--fallback requires a non-empty model ref.");
+    }
+    const entry = catalog.resolve(trimmed);
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    resolved.push(entry);
+  }
+  return resolved;
 }
 
 export type SerializedNotice =

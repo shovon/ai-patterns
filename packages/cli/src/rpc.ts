@@ -33,6 +33,7 @@ import {
   extractTrailingModelEndReason,
   extractTrailingModelText,
   parsePromptInput,
+  resolveStartupFallbacks,
   serializeRunnerEvent,
   validateSchemaDefinition,
   validateStructuredOutput,
@@ -297,18 +298,10 @@ export function createRpcServer(
   const maxDollars = options.maxDollars ?? DEFAULT_MAX_DOLLARS;
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 
-  const startupFallbacks: readonly ModelEntry[] = (() => {
-    if (!options.fallbacks || options.fallbacks.length === 0) return [];
-    const seen = new Set<string>();
-    const resolved: ModelEntry[] = [];
-    for (const ref of options.fallbacks) {
-      const entry = catalog.resolve(ref);
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      resolved.push(entry);
-    }
-    return resolved;
-  })();
+  const startupFallbacks: readonly ModelEntry[] = resolveStartupFallbacks(
+    catalog,
+    options.fallbacks,
+  );
 
   let activeEntry: ModelEntry | undefined;
   try {

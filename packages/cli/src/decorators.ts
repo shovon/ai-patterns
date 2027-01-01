@@ -61,35 +61,115 @@ const FAILOVER_NETWORK_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
   "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
   "EPIPE",
   "UND_ERR_CONNECT_TIMEOUT",
   "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
 ]);
+const ABORT_ERROR_NAMES = new Set(["AbortError", "APIUserAbortError"]);
+const CONNECTION_ERROR_NAMES = new Set([
+  "APIConnectionError",
+  "APIConnectionTimeoutError",
+]);
+const MAX_CAUSE_DEPTH = 8;
+
+const errorNameMatches = (err: unknown, names: ReadonlySet<string>): boolean => {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { name?: unknown; constructor?: { name?: unknown } };
+  if (typeof e.name === "string" && names.has(e.name)) return true;
+  if (typeof e.constructor?.name === "string" && names.has(e.constructor.name)) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Inspects `root`, its `.cause` chain, and any `AggregateError.errors` entries
+ * (bounded by depth and a visited set) to classify real network/fetch/SDK
+ * connection failures while ensuring any wrapped abort error stays non-failover.
+ */
+const inspectCauseChain = (
+  root: unknown,
+): { readonly aborted: boolean; readonly networkTransport: boolean } => {
+  const seen = new Set<unknown>();
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: root, depth: 0 },
+  ];
+  let networkTransport = false;
+
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (value == null || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    if (errorNameMatches(value, ABORT_ERROR_NAMES)) {
+      return { aborted: true, networkTransport: false };
+    }
+
+    const e = value as {
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+      errors?: unknown;
+    };
+    if (typeof e.code === "string" && FAILOVER_NETWORK_CODES.has(e.code)) {
+      networkTransport = true;
+    }
+    if (errorNameMatches(value, CONNECTION_ERROR_NAMES)) {
+      networkTransport = true;
+    }
+    if (
+      typeof e.message === "string" &&
+      /\bfetch failed\b|\bconnection error\b|\brequest timed out\b/i.test(
+        e.message,
+      )
+    ) {
+      networkTransport = true;
+    }
+
+    if (depth < MAX_CAUSE_DEPTH) {
+      if (e.cause !== undefined) {
+        stack.push({ value: e.cause, depth: depth + 1 });
+      }
+      if (Array.isArray(e.errors)) {
+        for (const inner of e.errors) {
+          stack.push({ value: inner, depth: depth + 1 });
+        }
+      }
+    }
+  }
+
+  return { aborted: false, networkTransport };
+};
 
 /**
  * True when a pre-chunk error should trigger failover to the next configured
  * `--fallback` model:
- * - Transient / outage errors (`429`, `5xx`, network/timeouts via `isTransientError`)
+ * - Transient / outage errors (`429`, `5xx`, `408`, network/timeouts via `isTransientError`)
+ * - Node `fetch()` transport errors (`TypeError("fetch failed")` / `UND_ERR_*` / socket codes across `.cause` and `AggregateError.errors`)
+ * - SDK connection & timeout errors (`APIConnectionError`, `APIConnectionTimeoutError`)
  * - Provider auth, billing, permission, and missing-model errors (`401`, `402`, `403`, `404`)
  *
- * Explicitly returns `false` for `AbortError`, `SchemaError`, `TypeError`, and
- * HTTP `400` (`invalid_request_error` / `INVALID_ARGUMENT`) so corrupt-transcript
- * rollback (`withRollback`) and non-portable `--schema` errors fail fast instead
- * of silently routing around client-side bugs.
+ * Explicitly returns `false` for `AbortError` / `APIUserAbortError`, `SchemaError`,
+ * generic programming `TypeError`s, and HTTP `400` (`invalid_request_error` /
+ * `INVALID_ARGUMENT`) so corrupt-transcript rollback (`withRollback`) and
+ * non-portable `--schema` errors fail fast instead of silently routing around
+ * client-side bugs.
  */
 export const isFailoverError = (err: unknown): boolean => {
   if (err == null) return false;
-  if (isSchemaError(err) || err instanceof TypeError) return false;
+  if (isSchemaError(err)) return false;
+
   const e = err as {
-    name?: unknown;
     status?: unknown;
     statusCode?: unknown;
-    code?: unknown;
     message?: unknown;
-    cause?: { code?: unknown } | undefined;
   };
-  if (e.name === "AbortError") return false;
+  const chain = inspectCauseChain(err);
+  if (chain.aborted) return false;
 
   const status =
     typeof e.status === "number"
@@ -103,20 +183,16 @@ export const isFailoverError = (err: unknown): boolean => {
     return status === 408 || status === 429 || (status >= 500 && status < 600);
   }
 
-  const code =
-    typeof e.code === "string"
-      ? e.code
-      : typeof e.cause?.code === "string"
-        ? e.cause.code
-        : undefined;
-  if (code !== undefined && FAILOVER_NETWORK_CODES.has(code)) {
-    return true;
-  }
-
   const msg = String(e.message ?? "");
   if (/\b400\b|invalid_request_error|INVALID_ARGUMENT/i.test(msg)) {
     return false;
   }
+
+  // Check transport/fetch/SDK connection causes BEFORE rejecting generic TypeError,
+  // because Node fetch() throws `TypeError("fetch failed", { cause: ... })`.
+  if (chain.networkTransport) return true;
+  if (err instanceof TypeError) return false;
+
   if (isTransientError(err)) return true;
   return /\b(?:401|402|403|404)\b|authentication_error|permission_error|not_found_error|insufficient_quota/i.test(
     msg,
