@@ -123,14 +123,19 @@ export type RunTrace = {
   readonly runTraceparent: () => string;
   /** W3C `TRACEPARENT` for the currently executing tool call, falling back to the run. */
   readonly activeToolTraceparent: () => string;
+  /** W3C `TRACEPARENT` for a specific `callId` (concurrent-safe), falling back to the run. */
+  readonly toolTraceparent: (callId?: string) => string;
   /** Stamps `ts` + trace IDs for `run_start` (monotonically clamped; reuses `traceId`/`runSpanId` on RPC resume). */
   readonly startRun: () => TraceFields;
   /** Stamps `ts` + trace IDs for `run_end` (monotonically >= run start timestamp). */
   readonly endRun: () => TraceFields;
   /** Opens a tool span before `answer(call)` so `_meta.aip.traceparent` carries the exact `toolSpanId`. */
   readonly beginTool: (callId: string) => string;
-  /** Clears the active tool pointer after `answer(call)` completes. */
-  readonly endTool: (callId: string) => void;
+  /** Clears the active tool pointer after `answer(call)` completes, optionally discarding its span on abort/error. */
+  readonly endTool: (
+    callId: string,
+    options?: { readonly discard?: boolean },
+  ) => void;
   /** Stamps `ts` + trace/span IDs for a `RunnerEvent` and updates turn/tool span state. */
   readonly stampEvent: (ev: TraceableEventShape) => TraceFields;
 };
@@ -195,6 +200,14 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
     activeToolTraceparent: () =>
       formatTraceparent(traceId, activeToolSpanId ?? runSpanId, flags),
 
+    toolTraceparent: (callId) => {
+      if (callId && callId.length > 0) {
+        const spanId = toolSpans.get(callId);
+        if (spanId) return formatTraceparent(traceId, spanId, flags);
+      }
+      return formatTraceparent(traceId, runSpanId, flags);
+    },
+
     startRun() {
       return runFields(nextTs());
     },
@@ -202,6 +215,7 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
     endRun() {
       activeTurnSpanId = undefined;
       activeToolSpanId = undefined;
+      toolSpans.clear();
       return runFields(nextTs());
     },
 
@@ -211,10 +225,13 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
       return spanId;
     },
 
-    endTool(callId) {
+    endTool(callId, endOptions) {
       const spanId = toolSpans.get(callId);
       if (spanId && activeToolSpanId === spanId) {
         activeToolSpanId = undefined;
+      }
+      if (endOptions?.discard) {
+        toolSpans.delete(callId);
       }
     },
 

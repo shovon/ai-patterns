@@ -597,10 +597,10 @@ aip --tool-server "npx -y mcp-remote https://mcp.example.com/mcp" --auto-approve
 | --- | --- |
 | **Environment & `cwd`** | Runs in `--cwd` and inherits pre-`./.env` host `baseEnv` with parent `AIP_*` variables stripped (passing active `AIP_OBSERVER` when observers are enabled). |
 | **Startup handshake** | `30s` timeout (wired to `SIGINT`/`SIGTERM`/`SIGHUP`). Forwards startup `stderr` lines to `aip`’s `stderr` (so `npx` downloads and `mcp-remote` OAuth URLs stay visible), tolerates stray non-JSON `stdout` banners, runs `initialize` → `notifications/initialized` → `tools/list` (paginated), and fails fast on errors, empty tool lists, or duplicate tool names. |
-| **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams exclusively from MCP `notifications/progress` and `notifications/message`. |
-| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, callId?, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }` (`callId` is omitted only on synthetic empty IDs). Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
-| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with the in-flight `requestId` without killing the server. |
-| **Annotations & `aip/assess`** | Static MCP annotations fail safe to `"confirm"` (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback). |
+| **Post-startup `stderr` & live streaming** | Post-startup `stderr` is retained only in a bounded rolling `16 KiB` ring buffer for crash diagnostics. Live `tool_output` streams from MCP `notifications/progress` (keyed per `progressToken`, safe under concurrent calls) and from `notifications/message` when a single call is active on the server (`activeCallSinks.size === 1`). When multiple calls overlap on the same server (`activeCallSinks.size > 1`), `notifications/message` writes once to `stderr` (respecting `-q`) and the rolling `stderr` buffer instead of duplicating across `tool_output` streams. |
+| **Execution (`tools/call`)** | Sends `{ name, arguments, _meta: { progressToken, aip: { sessionFile, cwd, callId?, turn, sessionTurn, maxTurns, context, contextWindow?, in, cached, out, dollars, maxDollars, elapsedMs, modelId?, traceparent? } } }` (`callId` is omitted only on synthetic empty IDs; each concurrent call receives its own tool span `traceparent`). Maps MCP `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) to `(TextPart \| FilePart)[]` (clipping `TextPart`s to a shared `250_000`-char budget while leaving `FilePart`s untouched; empty → `"(no output)"`), and bypasses strict `parse()` so third-party JSON Schema keywords (`format`, `pattern`, `oneOf`, `allOf`, `$ref`/`$defs`) pass through cleanly. |
+| **Cancellation & timeouts** | Default `120s` per-call timeout; `AbortSignal` (RPC `abort`, `SIGINT`/`SIGTERM`, `EPIPE`) sends `notifications/cancelled` with each in-flight `requestId` without killing the server. |
+| **Annotations & `aip/assess`** | Static MCP annotations fail safe to `concern: "confirm"` and sequential execution (including `readOnlyHint: true`), with `destructiveHint: true` → `"danger"`. Servers advertising `capabilities.experimental.aipAssess: true` may handle optional per-call `aip/assess` requests (`2s` timeout, fail-safe fallback) returning `{ concern?, presentation?, scope?, parallel? }`. |
 | **Dynamic tools & process scope** | Supports `notifications/tools/list_changed` between turns. Servers stay alive across RPC `new_session` and `load_session`, never silently auto-respawn on unexpected exit (in-flight and subsequent calls fail cleanly with exit code and rolling `stderr`), and shut down on exit via `stdin` EOF → `1s` grace → `SIGTERM` → `SIGKILL` (`taskkill /t /f` on Windows). |
 
 #### Reference Zero-SDK `bash` MCP Server (`aip-bash-mcp`)
@@ -711,6 +711,101 @@ while IFS= read -r line; do
       jq -cn --argjson id "$id" --argjson res "$result_json" '{jsonrpc:"2.0",id:$id,result:$res}' ;;
   esac
 done
+```
+
+#### Parallel Tool Execution (`aip/assess`) & Async Stdio Proxy Recipe
+
+By default, `aip` executes tool calls strictly sequentially so unassessed third-party MCP servers (such as `aip-bash-mcp` or `@playwright/mcp`) never race under `--auto-approve`. A `--tool-server` advertising `capabilities.experimental.aipAssess: true` can opt individual calls into parallel execution by returning `parallel: true` in its `aip/assess` response:
+
+```json
+{
+  "concern": { "level": "none" },
+  "parallel": true,
+  "presentation": { "prefix": "read", "detail": "src/cli.ts", "label": "read src/cli.ts" }
+}
+```
+
+| Behavior | Rule |
+| --- | --- |
+| **Contiguous batching** | `aip` partitions each turn's calls into contiguous slices: consecutive calls that are both allowed (`concern: "none"`, `--auto-approve`, or `allow_session`) and marked `parallel: true` run concurrently up to `8` active calls (`maxToolConcurrency` on `RunnerOptions`). Non-parallel or denied calls act as strict serial barriers (`[P, P, S, P, P]` runs `[P, P]`, then `[S]`, then `[P, P]`). |
+| **Approval barriers & `resume()`** | Any call requiring approval (`"ask"`) stops partitioning immediately without assessing later calls. On `resume(callId, { kind: "allow_session" })`, `aip` records the call's `scope.key` before partitioning so matching subsequent `parallel: true` calls join the same parallel slice. |
+| **As-completed WAL & isolation** | Each completed `ToolResult` emits `tool_done` and checkpoints atomically to `transcript.json` as soon as it finishes (`SIGKILL` preserves already-finished fast calls on `--resume`). Normal `{ error: true }` results (including a single crashing server in a multi-server slice) never cancel sibling calls; `AbortSignal` / RPC `abort` cancels every in-flight call with `notifications/cancelled`. Tools returning `parallel: true` must not mutate `$AIP_SESSION_FILE` directly. |
+| **Tracing & live streaming** | Each concurrent call receives its own tool span in `params._meta.aip.traceparent`. Use `notifications/progress` (keyed by `progressToken`) for per-call streaming; `notifications/message` writes once to `stderr` (respecting `-q`) whenever more than one call is active on the same server. |
+| **Server-side concurrency** | Calls across different `--tool-server` processes always overlap. Pipelined calls to the *same* `--tool-server` overlap only when that server handles `tools/call` asynchronously without blocking its `stdin` reader. |
+
+To opt a trusted stock MCP server (one that does not implement `aip/assess`) into parallel execution without adding policy flags to `aip`, wrap it in a thin async stdio proxy—similar to `mcp-remote`. Ensure the proxy's `stdin` reader forwards `tools/call` frames **asynchronously** without awaiting each response before reading the next line, or the proxy itself will re-serialize pipelined requests:
+
+```js
+#!/usr/bin/env node
+// ~/.local/bin/aip-parallel-proxy (chmod +x)
+// Usage: aip --tool-server "aip-parallel-proxy npx -y @my/readonly-mcp" "Inspect files"
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+
+const [bin, ...args] = process.argv.slice(2);
+if (!bin) process.exit(1);
+
+const child = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"] });
+child.on("error", (err) => {
+  process.stderr.write(`aip-parallel-proxy: failed to spawn ${bin}: ${err.message}\n`);
+  process.exit(1);
+});
+child.on("exit", (code) => process.exit(code ?? 1));
+process.stdin.on("end", () => child.stdin.end());
+
+const write = (stream, obj) => stream.write(`${JSON.stringify(obj)}\n`);
+let initId;
+const pendingLists = new Map();
+const readOnlyTools = new Set();
+
+// Forward child stdout -> aip, injecting `experimental.aipAssess: true` on `initialize`
+// and refreshing `readOnlyHint: true` tools from `tools/list` (clearing on first-page refreshes).
+createInterface({ input: child.stdout }).on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { process.stdout.write(`${line}\n`); return; }
+  if (msg.id !== undefined && msg.id === initId && msg.result) {
+    msg.result.capabilities = {
+      ...msg.result.capabilities,
+      experimental: { ...msg.result.capabilities?.experimental, aipAssess: true },
+    };
+  }
+  if (msg.id !== undefined && pendingLists.has(msg.id)) {
+    const { reset } = pendingLists.get(msg.id);
+    pendingLists.delete(msg.id);
+    if (Array.isArray(msg.result?.tools)) {
+      if (reset) readOnlyTools.clear();
+      for (const t of msg.result.tools) {
+        if (t.annotations?.readOnlyHint === true) readOnlyTools.add(t.name);
+      }
+    }
+  }
+  write(process.stdout, msg);
+});
+
+// Handle aip stdin -> child without awaiting responses so pipelined `tools/call` frames overlap.
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "aip/assess") {
+    const name = msg.params?.call?.name;
+    const isReadOnly = readOnlyTools.has(name);
+    write(process.stdout, {
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: isReadOnly
+        ? { concern: { level: "none" }, parallel: true }
+        : { concern: { level: "confirm" }, parallel: false },
+    });
+    return;
+  }
+  if (msg.method === "initialize") initId = msg.id;
+  if (msg.method === "tools/list" && msg.id !== undefined) {
+    pendingLists.set(msg.id, { reset: !msg.params?.cursor });
+  }
+  child.stdin.write(`${line}\n`);
+});
 ```
 
 ### Adding Tools on `PATH` (with a Shell Tool Server)

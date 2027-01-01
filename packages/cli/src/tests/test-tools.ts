@@ -182,14 +182,14 @@ export const createTestShellTool = (options: {
 }): HarnessTool => ({
   name: TEST_SHELL_SPEC.name,
   assess: (call) => assessTestShellCall(call),
-  build: (runtime) => {
-    const exec = testShellExec(options.cwd, () => ({
-      ...stripAipEnv(options.env ?? process.env),
-      ...meterEnvVars(runtime.meterContext()),
-    }));
-    return tool(
+  build: (runtime) =>
+    tool(
       TEST_SHELL_SPEC,
       async ({ command, timeout_s = 120 }, { call, signal }) => {
+        const exec = testShellExec(options.cwd, () => ({
+          ...stripAipEnv(options.env ?? process.env),
+          ...meterEnvVars(runtime.meterContext(call?.id)),
+        }));
         const out = await exec(command, {
           timeoutSec: Math.min(86_400, Math.max(1, timeout_s)),
           signal,
@@ -199,6 +199,5 @@ export const createTestShellTool = (options: {
         });
         return [textPart(out)];
       },
-    );
-  },
+    ),
 });

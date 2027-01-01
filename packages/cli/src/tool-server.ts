@@ -80,6 +80,7 @@ export type LoadToolServersOptions = {
   readonly assessTimeoutMs?: number;
   readonly disposeGraceMs?: number;
   readonly signal?: AbortSignal;
+  readonly quiet?: boolean;
   readonly stderr?: Pick<NodeJS.WriteStream, "write">;
   readonly platform?: NodeJS.Platform;
 };
@@ -301,10 +302,13 @@ export function parseToolAssessmentResponse(
     }
   }
 
+  const parallel = typeof raw.parallel === "boolean" ? raw.parallel : undefined;
+
   return {
     ...(presentation !== undefined && { presentation }),
     concern,
     ...(scope !== undefined && { scope }),
+    ...(parallel !== undefined && { parallel }),
   };
 }
 
@@ -589,6 +593,7 @@ const startSingleToolServer = async (
     readonly assessTimeoutMs: number;
     readonly disposeGraceMs: number;
     readonly signal?: AbortSignal;
+    readonly quiet: boolean;
     readonly stderr: Pick<NodeJS.WriteStream, "write">;
     readonly platform: NodeJS.Platform;
     readonly isNameClaimedByOther: (name: string) => boolean;
@@ -604,6 +609,7 @@ const startSingleToolServer = async (
     assessTimeoutMs,
     disposeGraceMs,
     signal: startupSignal,
+    quiet,
     stderr,
     platform,
     isNameClaimedByOther,
@@ -873,7 +879,7 @@ const startSingleToolServer = async (
         progressSinks.set(progressToken, emitChunk);
         activeCallSinks.add(emitChunk);
 
-        const ctx = runtime.meterContext();
+        const ctx = runtime.meterContext(call.id || undefined);
         const aipMeta = {
           sessionFile: ctx.sessionFile,
           cwd: ctx.cwd,
@@ -1172,8 +1178,14 @@ const startSingleToolServer = async (
       } else if (parsed.method === "notifications/message") {
         const text = formatLogNotification(parsed.params);
         if (text) {
-          for (const sink of activeCallSinks) {
-            sink({ stream: "stderr", text });
+          if (activeCallSinks.size === 1) {
+            const [sink] = activeCallSinks;
+            sink!({ stream: "stderr", text });
+          } else if (activeCallSinks.size > 1) {
+            stderrRing.push(Buffer.from(text, "utf8"));
+            if (!quiet) {
+              stderr.write(text);
+            }
           }
         }
       } else if (parsed.method === "notifications/tools/list_changed") {
@@ -1415,6 +1427,7 @@ export async function loadToolServers(
     assessTimeoutMs = DEFAULT_SERVER_ASSESS_TIMEOUT_MS,
     disposeGraceMs = DEFAULT_SERVER_DISPOSE_GRACE_MS,
     signal,
+    quiet = false,
     stderr = process.stderr,
     platform = process.platform,
   } = options;
@@ -1438,6 +1451,7 @@ export async function loadToolServers(
         assessTimeoutMs,
         disposeGraceMs,
         ...(signal !== undefined && { signal }),
+        quiet,
         stderr,
         platform,
         isNameClaimedByOther: (name) =>

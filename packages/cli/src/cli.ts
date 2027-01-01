@@ -461,6 +461,7 @@ export type RunPrintOptions = {
   readonly postTurnTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly maxToolConcurrency?: number;
   readonly quiet?: boolean;
   readonly ephemeral?: boolean;
   readonly emitMessages?: boolean;
@@ -772,6 +773,9 @@ export async function runPrint(
     autoApprove,
     ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     ...(options.maxDollars !== undefined && { maxDollars: options.maxDollars }),
+    ...(options.maxToolConcurrency !== undefined && {
+      maxToolConcurrency: options.maxToolConcurrency,
+    }),
     ...(options.env !== undefined && { env: options.env }),
     ...(options.observerEnv !== undefined && {
       observerEnv: options.observerEnv,
@@ -820,8 +824,11 @@ export async function runPrint(
     : "";
   let finalText = currentTurnText;
   let continueTextAfterPause = resumingPausedTurn;
-  let toolStreamed = "";
-  let toolHasStdout = false;
+  const toolStates = new Map<
+    string,
+    { streamed: string; hasStdout: boolean; readonly label: string }
+  >();
+  let lastPrintedCallId: string | undefined;
 
   const printDenyReply = {
     kind: "deny" as const,
@@ -845,6 +852,7 @@ export async function runPrint(
         }
         switch (ev.type) {
           case "turn_start":
+            lastPrintedCallId = undefined;
             if (continueTextAfterPause) {
               continueTextAfterPause = false;
             } else {
@@ -901,52 +909,60 @@ export async function runPrint(
             }
             break;
           case "tool_start": {
-            toolStreamed = "";
-            toolHasStdout = false;
             const label = resolvePresentation(
               ev.call,
               ev.assessment ?? runner.describeCall(ev.call),
             ).label;
+            toolStates.set(ev.call.id, { streamed: "", hasStdout: false, label });
             log(`\n${label}\n`);
+            lastPrintedCallId = ev.call.id;
             break;
           }
-          case "tool_output":
-            toolStreamed += ev.text;
-            if (ev.stream === "stdout") toolHasStdout = true;
+          case "tool_output": {
+            const state = toolStates.get(ev.callId);
+            if (state) {
+              state.streamed += ev.text;
+              if (ev.stream === "stdout") state.hasStdout = true;
+              if (lastPrintedCallId !== ev.callId) {
+                log(`\n${state.label}\n`);
+                lastPrintedCallId = ev.callId;
+              }
+            }
             log(ev.text);
             break;
+          }
           case "tool_done": {
-            const streamedTrimmed = toolStreamed.trim();
+            const state = toolStates.get(ev.call.id);
+            toolStates.delete(ev.call.id);
+            const streamedTrimmed = (state?.streamed ?? "").trim();
             const hasUnstreamedOutput =
               ev.output.length > 0 &&
               ev.output !== "(no output)" &&
               (streamedTrimmed.length === 0 ||
-                (!toolHasStdout && !ev.output.startsWith(streamedTrimmed)));
-            toolStreamed = "";
-            toolHasStdout = false;
+                (!state?.hasStdout && !ev.output.startsWith(streamedTrimmed)));
+            const label =
+              state?.label ??
+              resolvePresentation(ev.call, runner.describeCall(ev.call)).label;
+            const needsHeader = lastPrintedCallId !== ev.call.id;
             if (ev.denied) {
-              const label = resolvePresentation(
-                ev.call,
-                runner.describeCall(ev.call),
-              ).label;
               stderr.write(
                 `\n${label}\n[${ev.call.name} denied] ${ev.output}\n`,
               );
             } else if (!ev.ok) {
               if (quiet) {
-                const label = resolvePresentation(
-                  ev.call,
-                  runner.describeCall(ev.call),
-                ).label;
                 stderr.write(
                   `${label}\n${ev.output ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
                 );
               } else {
+                const header = needsHeader ? `\n${label}\n` : "";
                 stderr.write(
-                  `${hasUnstreamedOutput ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
+                  `${header}${hasUnstreamedOutput ? `${ev.output}\n` : ""}[${ev.call.name} error · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
                 );
               }
             } else {
+              if (needsHeader) {
+                log(`\n${label}\n`);
+              }
               if (hasUnstreamedOutput) {
                 log(`${ev.output}\n`);
               }
@@ -954,12 +970,14 @@ export async function runPrint(
                 `[${ev.call.name} ok · ${(ev.elapsedMs / 1000).toFixed(1)}s]\n`,
               );
             }
+            lastPrintedCallId = ev.call.id;
             break;
           }
           case "approval_needed":
             pending = ev.call;
             break;
           case "turn_end":
+            lastPrintedCallId = undefined;
             continueTextAfterPause = ev.end.reason === "pause";
             if (inReasoning) {
               inReasoning = false;
@@ -1351,6 +1369,7 @@ export async function main(
         env: baseEnv,
         ...(observerEnv !== undefined && { observerEnv }),
         clientVersion: CLI_VERSION,
+        quiet: args.quiet,
         signal: startupAc.signal,
       });
       return {

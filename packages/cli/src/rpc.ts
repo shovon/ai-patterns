@@ -158,6 +158,7 @@ export type RpcOptions = {
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly maxToolConcurrency?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
   readonly observer?: ObserverSink;
@@ -300,6 +301,9 @@ export function createRpcServer(
       autoApprove,
       maxTurns,
       maxDollars,
+      ...(options.maxToolConcurrency !== undefined && {
+        maxToolConcurrency: options.maxToolConcurrency,
+      }),
       ...(options.resilient !== undefined && { resilient: options.resilient }),
       ...(options.env !== undefined && { env: options.env }),
       ...(options.observerEnv !== undefined && {

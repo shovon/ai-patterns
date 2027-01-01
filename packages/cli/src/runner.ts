@@ -21,6 +21,7 @@ import {
   type Request,
   type TextPart,
   type ToolCall,
+  type ToolResult,
   type ToolSpec,
 } from "@ai-patterns/conversation";
 import {
@@ -139,6 +140,8 @@ export type RunnerTools =
   | (() => readonly HarnessTool[])
   | DynamicTools;
 
+export const DEFAULT_MAX_TOOL_CONCURRENCY = 8;
+
 export type RunnerOptions = {
   readonly cwd: string;
   readonly session: DiskSession;
@@ -151,6 +154,7 @@ export type RunnerOptions = {
   readonly autoApprove?: boolean;
   readonly maxTurns?: number;
   readonly maxDollars?: number;
+  readonly maxToolConcurrency?: number;
   readonly resilient?: ResilientOptions;
   readonly env?: NodeJS.ProcessEnv;
   /** Propagated `AIP_OBSERVER` value for `--post-turn` hooks when observers are active. */
@@ -288,7 +292,13 @@ export function createRunner(options: RunnerOptions): Runner {
     session,
     maxTurns = DEFAULT_MAX_TURNS,
     maxDollars = DEFAULT_MAX_DOLLARS,
+    maxToolConcurrency = DEFAULT_MAX_TOOL_CONCURRENCY,
   } = options;
+  if (!Number.isSafeInteger(maxToolConcurrency) || maxToolConcurrency < 1) {
+    throw new Error(
+      `Invalid maxToolConcurrency value "${String(maxToolConcurrency)}": expected a positive integer.`,
+    );
+  }
 
   let activeModel: RunnerModel | undefined = options.model;
   const meter = createMeter(activeModel?.price ?? ZERO_PRICE);
@@ -320,9 +330,9 @@ export function createRunner(options: RunnerOptions): Runner {
   let activeSignal: AbortSignal | undefined;
   let activeTrace: RunTrace | undefined;
 
-  const meterContext = (forTool = true): MeterContext => {
+  const meterContext = (forTool = true, callId?: string): MeterContext => {
     const traceparent = forTool
-      ? activeTrace?.activeToolTraceparent()
+      ? activeTrace?.toolTraceparent(callId)
       : activeTrace?.runTraceparent();
     return {
       ...meter.stats(),
@@ -352,7 +362,7 @@ export function createRunner(options: RunnerOptions): Runner {
         text: chunk.text,
       });
     },
-    meterContext: () => meterContext(true),
+    meterContext: (callId) => meterContext(true, callId),
   };
 
   const builtCache = new WeakMap<
@@ -593,12 +603,201 @@ export function createRunner(options: RunnerOptions): Runner {
     readonly approval?: RunnerApproval;
   };
 
-  const execute = (answer: Answer): Execute<RunnerRequest> =>
-    async function* (calls, signal, request) {
+  type PlannedToolCall = {
+    readonly call: ToolCall;
+    readonly assessment: ToolAssessment;
+  };
+  type CompletedParallelCall = {
+    readonly call: ToolCall;
+    readonly res: ToolResult | null;
+    readonly elapsedMs: number;
+  };
+
+  const emitAndBuildResult = (
+    call: ToolCall,
+    res: ToolResult | null,
+    elapsedMs: number,
+  ): ToolResult => {
+    if (res !== null) {
+      const output = res.content
+        .map((p) => (isText(p) ? p.text : `[file: ${p.mediaType}]`))
+        .join("\n");
+      emit({
+        type: "tool_done",
+        call,
+        ok: !res.error,
+        elapsedMs,
+        output,
+      });
+      return res;
+    }
+    const msg = `unknown tool: ${call.name}`;
+    emit({
+      type: "tool_done",
+      call,
+      ok: false,
+      elapsedMs,
+      output: msg,
+    });
+    return toolFailure(call, new Error(msg));
+  };
+
+  const execute = (answer: Answer): Execute<RunnerRequest> => {
+    const runSerialCall = async (
+      call: ToolCall,
+      assessment: ToolAssessment,
+      callSignal?: AbortSignal,
+    ): Promise<ToolResult> => {
+      const startedAt = Date.now();
+      activeTrace?.beginTool(call.id);
+      emit({ type: "tool_start", call, assessment });
+      let res: ToolResult | null;
+      let completed = false;
+      try {
+        res = await answer(call, callSignal);
+        completed = true;
+      } finally {
+        activeTrace?.endTool(call.id, completed ? undefined : { discard: true });
+      }
+      return emitAndBuildResult(call, res, Date.now() - startedAt);
+    };
+
+    const runParallelSlice = async function* (
+      slice: readonly PlannedToolCall[],
+      parentSignal?: AbortSignal,
+    ): AsyncGenerator<ToolResult> {
+      const sliceAc = new AbortController();
+      const ready: CompletedParallelCall[] = [];
+      let notify: (() => void) | undefined;
+      const wake = () => {
+        const fn = notify;
+        notify = undefined;
+        fn?.();
+      };
+
+      const onParentAbort = () => {
+        if (!sliceAc.signal.aborted) {
+          sliceAc.abort(
+            parentSignal?.reason ?? new DOMException("Aborted", "AbortError"),
+          );
+        }
+        wake();
+      };
+      if (parentSignal) {
+        if (parentSignal.aborted) {
+          onParentAbort();
+        } else {
+          parentSignal.addEventListener("abort", onParentAbort, { once: true });
+        }
+      }
+
+      let nextToLaunch = 0;
+      let activeCount = 0;
+      let failure: { readonly err: unknown } | undefined;
+      const launched: Promise<void>[] = [];
+
+      const failSlice = (err: unknown) => {
+        if (!failure && !sliceAc.signal.aborted) failure = { err };
+        if (!sliceAc.signal.aborted) {
+          sliceAc.abort(err);
+        }
+      };
+
+      const launchNext = (): void => {
+        while (
+          !sliceAc.signal.aborted &&
+          !failure &&
+          activeCount < maxToolConcurrency &&
+          nextToLaunch < slice.length
+        ) {
+          const { call, assessment } = slice[nextToLaunch++]!;
+          activeCount++;
+          const startedAt = Date.now();
+          activeTrace?.beginTool(call.id);
+          emit({ type: "tool_start", call, assessment });
+
+          const task = (async () => {
+            let enqueued = false;
+            try {
+              const res = await answer(call, sliceAc.signal);
+              const elapsedMs = Date.now() - startedAt;
+              if (!sliceAc.signal.aborted && !failure) {
+                ready.push({ call, res, elapsedMs });
+                enqueued = true;
+              }
+            } catch (err) {
+              failSlice(err);
+            } finally {
+              activeTrace?.endTool(
+                call.id,
+                enqueued ? undefined : { discard: true },
+              );
+              activeCount--;
+              wake();
+            }
+          })();
+          launched.push(task);
+        }
+      };
+
+      try {
+        if (sliceAc.signal.aborted) {
+          throw (
+            sliceAc.signal.reason ?? new DOMException("Aborted", "AbortError")
+          );
+        }
+
+        for (;;) {
+          while (ready.length > 0 && !failure && !sliceAc.signal.aborted) {
+            const item = ready.shift()!;
+            yield emitAndBuildResult(item.call, item.res, item.elapsedMs);
+          }
+
+          if (!failure && !sliceAc.signal.aborted) {
+            launchNext();
+          }
+
+          if (failure || sliceAc.signal.aborted) {
+            await Promise.allSettled(launched);
+            throw (
+              failure?.err ??
+              sliceAc.signal.reason ??
+              new DOMException("Aborted", "AbortError")
+            );
+          }
+
+          if (ready.length > 0) {
+            continue;
+          }
+
+          if (activeCount === 0 && nextToLaunch >= slice.length) {
+            break;
+          }
+
+          await new Promise<void>((resolve) => {
+            notify = resolve;
+          });
+        }
+      } finally {
+        if (!sliceAc.signal.aborted && activeCount > 0) {
+          sliceAc.abort(new DOMException("Consumer stopped", "AbortError"));
+        }
+        await Promise.allSettled(launched);
+        while (ready.length > 0) {
+          const dropped = ready.shift()!;
+          activeTrace?.endTool(dropped.call.id, { discard: true });
+        }
+        parentSignal?.removeEventListener("abort", onParentAbort);
+      }
+    };
+
+    return async function* (calls, signal, request) {
       let approval = request?.approval;
-      for (const call of calls) {
+      let idx = 0;
+      while (idx < calls.length) {
         signal?.throwIfAborted();
 
+        const call = calls[idx]!;
         const assessment = await assessCall(call, signal);
         const decision =
           approval?.callId === call.id ? approval.reply : undefined;
@@ -617,6 +816,7 @@ export function createRunner(options: RunnerOptions): Runner {
               output: msg,
             });
             yield toolFailure(call, new Error(msg));
+            idx++;
             continue;
           }
           if (decision.kind === "allow_session") {
@@ -635,50 +835,56 @@ export function createRunner(options: RunnerOptions): Runner {
               output: msg,
             });
             yield toolFailure(call, new Error(msg));
+            idx++;
             continue;
           }
           if (verdict === "ask") {
-            // Stop the sequential batch here; `loopWith` persists pending
+            // Stop the batch here; `loopWith` persists pending
             // `tool_call`s into `session` and exits cleanly for resume().
             return;
           }
         }
 
-        const startedAt = Date.now();
-        activeTrace?.beginTool(call.id);
-        emit({ type: "tool_start", call, assessment });
-        let res;
-        try {
-          res = await answer(call, signal);
-        } finally {
-          activeTrace?.endTool(call.id);
+        if (!assessment.parallel) {
+          yield await runSerialCall(call, assessment, signal);
+          idx++;
+          continue;
         }
-        const elapsedMs = Date.now() - startedAt;
-        if (res !== null) {
-          const output = res.content
-            .map((p) => (isText(p) ? p.text : `[file: ${p.mediaType}]`))
-            .join("\n");
-          emit({
-            type: "tool_done",
-            call,
-            ok: !res.error,
-            elapsedMs,
-            output,
-          });
-          yield res;
+
+        // Build contiguous parallel slice lazily, stopping at the first
+        // non-parallel, deny, or approval ("ask") barrier.
+        const slice: PlannedToolCall[] = [{ call, assessment }];
+        let nextIdx = idx + 1;
+        let hitAskBarrier = false;
+
+        while (nextIdx < calls.length) {
+          signal?.throwIfAborted();
+          const nextCall = calls[nextIdx]!;
+          const nextAssessment = await assessCall(nextCall, signal);
+          const nextVerdict = triage.decide(nextCall, nextAssessment);
+          if (nextVerdict === "ask") {
+            hitAskBarrier = true;
+            break;
+          }
+          if (nextVerdict !== "allow" || !nextAssessment.parallel) {
+            break;
+          }
+          slice.push({ call: nextCall, assessment: nextAssessment });
+          nextIdx++;
+        }
+
+        if (slice.length === 1) {
+          yield await runSerialCall(call, assessment, signal);
         } else {
-          const msg = `unknown tool: ${call.name}`;
-          emit({
-            type: "tool_done",
-            call,
-            ok: false,
-            elapsedMs,
-            output: msg,
-          });
-          yield toolFailure(call, new Error(msg));
+          yield* runParallelSlice(slice, signal);
+        }
+        idx = nextIdx;
+        if (hitAskBarrier) {
+          return;
         }
       }
     };
+  };
 
   const dynamicModel = async function* (req: RunnerRequest) {
     await waitForToolRefresh(req.signal);
