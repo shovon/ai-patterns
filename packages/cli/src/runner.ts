@@ -185,7 +185,7 @@ const providerIdFromModelId = (modelId: string): string | undefined => {
  *
  * Injects `name` only when:
  * - `shape.settings` is absent or empty, OR
- * - `shape.settings[providerId]` is undefined or a plain object missing a string `name`.
+ * - `shape.settings[providerId]` is undefined or a plain object whose `name` is `undefined`.
  *
  * Guardrail: if the caller explicitly supplied `settings` for other providers
  * (e.g., `settings.openai`) and runs against a different provider, returns
@@ -220,7 +220,7 @@ export function resolveShapeForModel(
       };
     }
     if (!isPlainObject(own)) return shape;
-    if (typeof own.name === "string") return shape;
+    if (own.name !== undefined) return shape;
     return {
       ...shape,
       settings: {

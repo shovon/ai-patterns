@@ -36,6 +36,7 @@ import {
   type McpToolDefinition,
 } from "./tool-server.ts";
 import {
+  extractTrailingModelEndReason,
   extractTrailingModelText,
   formatDoctorReport,
   formatModelsList,
@@ -103,6 +104,7 @@ export {
   clipTextParts,
   createRunTrace,
   encodeObserverEnv,
+  extractTrailingModelEndReason,
   extractTrailingModelText,
   formatDoctorReport,
   formatModelsList,
@@ -847,9 +849,8 @@ export async function runPrint(
     }
     if (state === "completed") {
       const completedText = extractTrailingModelText(existingMessages);
-      const lastMsg = existingMessages.at(-1);
       const completedEndReason =
-        lastMsg?.from === "model" ? lastMsg.end : undefined;
+        extractTrailingModelEndReason(existingMessages);
       const startEv: PrintRunStartEvent = {
         type: "run_start",
         ...runTrace.startRun(),
@@ -1287,10 +1288,15 @@ export async function runPrint(
     }
     let validatedOutput: { readonly value: unknown } | undefined;
     if (shape !== undefined) {
-      const completedText = extractTrailingModelText(await runner.messages());
+      const finalMessages = await runner.messages();
+      const completedText = extractTrailingModelText(finalMessages);
+      const finalEndReason = extractTrailingModelEndReason(
+        finalMessages,
+        lastEndReason,
+      );
       finalText = completedText;
       validatedOutput = {
-        value: validateStructuredOutput(shape, completedText, lastEndReason),
+        value: validateStructuredOutput(shape, completedText, finalEndReason),
       };
       if (bufferPlainStdout) {
         await writeStdout(`${completedText}\n`, ac.signal, true);

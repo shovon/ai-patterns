@@ -30,6 +30,7 @@ import {
   type ResilientOptions,
 } from "./decorators.ts";
 import {
+  extractTrailingModelEndReason,
   extractTrailingModelText,
   parsePromptInput,
   serializeRunnerEvent,
@@ -474,14 +475,17 @@ export function createRpcServer(
           !ac.signal.aborted &&
           !approvalCall
         ) {
-          const completedText = extractTrailingModelText(
-            await runner.messages(),
+          const finalMessages = await runner.messages();
+          const completedText = extractTrailingModelText(finalMessages);
+          const finalEndReason = extractTrailingModelEndReason(
+            finalMessages,
+            lastEndReason,
           );
           validatedOutput = {
             value: validateStructuredOutput(
               options.shape,
               completedText,
-              lastEndReason,
+              finalEndReason,
             ),
           };
         }

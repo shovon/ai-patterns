@@ -217,6 +217,21 @@ export const extractTrailingModelText = (
 };
 
 /**
+ * Extracts the trailing model message's `end` reason from a reconciled
+ * transcript, falling back to `fallback` when the trailing message is not a
+ * model turn or omits `end`.
+ */
+export const extractTrailingModelEndReason = (
+  messages: readonly AnyMessage[],
+  fallback?: Reason,
+): Reason | undefined => {
+  const last = messages.at(-1);
+  return last?.from === "model" && last.end !== undefined
+    ? last.end
+    : fallback;
+};
+
+/**
  * Eagerly compiles `schema` via `@ai-patterns/conversation`'s `parse()` so
  * malformed schemas and unsupported keywords fail fast at startup before
  * spawning tools/observers or making LLM requests.

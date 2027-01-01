@@ -346,6 +346,29 @@ test("issue #395: resolveShapeForModel defaults settings[providerId].name safely
     namedOwn,
   );
 
+  // Explicit non-string name (e.g., number or null) is left untouched so the provider rejects it loudly
+  for (const badName of [123, null]) {
+    const malformedOwn: ShapeSpec = {
+      schema: REVIEW_SCHEMA,
+      settings: { openai: { name: badName } },
+    };
+    const resolvedMalformed = resolveShapeForModel(
+      malformedOwn,
+      "openai/gpt-6-astra",
+      "review",
+    );
+    assert.equal(resolvedMalformed, malformedOwn);
+    assert.throws(
+      () =>
+        openaiParams({
+          messages: [{ from: "user", content: [textPart("audit")] }],
+          shape: resolvedMalformed,
+          settings: { model: "gpt-6-astra" },
+        }),
+      /settings\.openai\.name/,
+    );
+  }
+
   // Non-plain-object settings[providerId] (e.g., array) is not clobbered
   const arrayOwn: ShapeSpec = {
     schema: REVIEW_SCHEMA,
@@ -968,6 +991,145 @@ test("issue #395: runPrint validation failures, non-stop end reasons, idempotent
     );
     assert.equal(msgFailCode, 1);
     assert.equal(msgFailOut, "");
+
+    // 11. --post-turn disk edit on final turn: reconciled text AND end reason are validated together
+    const repairScript = join(dir, "repair-hook.mjs");
+    writeFileSync(
+      repairScript,
+      `import { readFileSync, writeFileSync } from "node:fs";
+const f = process.env.AIP_SESSION_FILE;
+const msgs = JSON.parse(readFileSync(f, "utf8"));
+const last = msgs.at(-1);
+if (last && last.from === "model") {
+  last.content = [{ type: "text", text: JSON.stringify({ approved: true, summary: "repaired" }) }];
+  last.end = "stop";
+}
+writeFileSync(f, JSON.stringify(msgs, null, 2));
+`,
+      "utf8",
+    );
+    const { catalog: truncatedCatalog } = makeSchemaCatalog(async function* () {
+      yield textPart('{"approved": tr');
+      yield { type: "end", reason: "length" };
+    });
+    let repairedOut = "";
+    const repairedCode = await runPrint(
+      dir,
+      truncatedCatalog,
+      join(dir, "repaired.json"),
+      "Audit",
+      "openai/gpt-6-astra",
+      true,
+      {
+        shape: { schema: REVIEW_SCHEMA },
+        postTurnCmd: `${process.execPath} ${JSON.stringify(repairScript)}`,
+        quiet: true,
+        stdout: { write: (s: string) => ((repairedOut += s), true) },
+        stderr: { write: () => true },
+      },
+    );
+    assert.equal(repairedCode, 0);
+    assert.deepEqual(JSON.parse(repairedOut), {
+      approved: true,
+      summary: "repaired",
+    });
+
+    // Reverse: --post-turn edits final turn's `end` to "refusal" -> fails naming "refusal"
+    const markRefusalScript = join(dir, "refusal-hook.mjs");
+    writeFileSync(
+      markRefusalScript,
+      `import { readFileSync, writeFileSync } from "node:fs";
+const f = process.env.AIP_SESSION_FILE;
+const msgs = JSON.parse(readFileSync(f, "utf8"));
+const last = msgs.at(-1);
+if (last && last.from === "model") {
+  last.end = "refusal";
+}
+writeFileSync(f, JSON.stringify(msgs, null, 2));
+`,
+      "utf8",
+    );
+    const { catalog: okCatalog } = makeSchemaCatalog(async function* () {
+      yield textPart('{"approved":true,"summary":"ok"}');
+      yield { type: "end", reason: "stop" };
+    });
+    let refusedOut = "";
+    let refusedErr = "";
+    const refusedCode = await runPrint(
+      dir,
+      okCatalog,
+      join(dir, "refused-by-hook.json"),
+      "Audit",
+      "openai/gpt-6-astra",
+      true,
+      {
+        shape: { schema: REVIEW_SCHEMA },
+        postTurnCmd: `${process.execPath} ${JSON.stringify(markRefusalScript)}`,
+        quiet: true,
+        stdout: { write: (s: string) => ((refusedOut += s), true) },
+        stderr: { write: (s: string) => ((refusedErr += s), true) },
+      },
+    );
+    assert.equal(refusedCode, 1);
+    assert.equal(refusedOut, "");
+    assert.match(refusedErr, /reason "refusal"/i);
+
+    // 12. Abort precedence (SIGTERM): skips schema validation and keeps buffered plain stdout empty
+    const { catalog: abortCatalog } = makeSchemaCatalog(async function* (
+      _c,
+      _idx,
+      signal,
+    ) {
+      yield textPart('{"approved": tr');
+      await new Promise<void>((resolveWait, rejectWait) => {
+        if (signal?.aborted) {
+          rejectWait(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const timer = setTimeout(() => resolveWait(), 5000);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            rejectWait(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+      yield { type: "end", reason: "stop" };
+    });
+    let abortOut = "";
+    let abortErr = "";
+    const abortObs: PrintEvent[] = [];
+    const abortPromise = runPrint(
+      dir,
+      abortCatalog,
+      join(dir, "aborted.json"),
+      "Audit",
+      "openai/gpt-6-astra",
+      true,
+      {
+        shape: { schema: REVIEW_SCHEMA },
+        quiet: true,
+        observer: {
+          emit: (ev) => abortObs.push(ev as PrintEvent),
+          dispose: async () => {},
+        },
+        stdout: { write: (s: string) => ((abortOut += s), true) },
+        stderr: { write: (s: string) => ((abortErr += s), true) },
+      },
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    process.emit("SIGTERM");
+    const abortCode = await abortPromise;
+    assert.equal(abortCode, 143);
+    assert.equal(abortOut, "");
+    assert.equal(abortErr, "");
+    const abortEnd = abortObs.at(-1) as PrintRunEndEvent;
+    assert.equal(abortEnd.type, "run_end");
+    assert.equal(abortEnd.status, "aborted");
+    assert.equal("output" in abortEnd, false);
+    assert.equal("error" in abortEnd, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1233,6 +1395,153 @@ test("issue #395: RPC mode forwards startup --schema across prompt/resume/contin
     }
     hookStdin.end();
     await hookServer.closed;
+
+    // 8. RPC --post-turn disk repair on final turn updates reconciled end reason & text
+    const rpcRepairScript = join(dir, "rpc-repair.mjs");
+    writeFileSync(
+      rpcRepairScript,
+      `import { readFileSync, writeFileSync } from "node:fs";
+const f = process.env.AIP_SESSION_FILE;
+const msgs = JSON.parse(readFileSync(f, "utf8"));
+const last = msgs.at(-1);
+if (last && last.from === "model") {
+  last.content = [{ type: "text", text: JSON.stringify({ approved: true, summary: "rpc repaired" }) }];
+  last.end = "stop";
+}
+writeFileSync(f, JSON.stringify(msgs, null, 2));
+`,
+      "utf8",
+    );
+    const { catalog: rpcTruncCatalog } = makeSchemaCatalog(async function* () {
+      yield textPart('{"approved": tr');
+      yield { type: "end", reason: "length" };
+    });
+    const repairStdin = new PassThrough();
+    const repairStdout = new PassThrough();
+    const repairRecords: RpcOutgoing[] = [];
+    let repairBuf = "";
+    repairStdout.setEncoding("utf8");
+    repairStdout.on("data", (chunk: string) => {
+      repairBuf += chunk;
+      for (;;) {
+        const nl = repairBuf.indexOf("\n");
+        if (nl === -1) break;
+        repairRecords.push(JSON.parse(repairBuf.slice(0, nl)) as RpcOutgoing);
+        repairBuf = repairBuf.slice(nl + 1);
+      }
+    });
+    const repairServer = createRpcServer(
+      rpcTruncCatalog,
+      xdgPaths,
+      {
+        cwd,
+        sessionFile: newSessionFile(cwd, xdgPaths),
+        initialModel: "openai/gpt-6-astra",
+        shape: { schema: REVIEW_SCHEMA },
+        postTurnCmd: `${process.execPath} ${JSON.stringify(rpcRepairScript)}`,
+        log: () => {},
+      },
+      repairStdin,
+      repairStdout,
+    );
+    repairStdin.write(`${JSON.stringify({ type: "prompt", id: "r1", input: "Repair" })}\n`);
+    const repairDeadline = Date.now() + 5000;
+    while (
+      !repairRecords.some((r) => r.type === "run_end") &&
+      Date.now() < repairDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const repairRunEnd = repairRecords.find(
+      (r): r is RpcRunEndEvent => r.type === "run_end",
+    );
+    assert.ok(repairRunEnd);
+    assert.equal(repairRunEnd.status, "done");
+    if (repairRunEnd.status === "done") {
+      assert.deepEqual(repairRunEnd.output, {
+        approved: true,
+        summary: "rpc repaired",
+      });
+    }
+    repairStdin.end();
+    await repairServer.closed;
+
+    // 9. RPC abort skips schema validation and emits status: "aborted" with no output
+    const { catalog: rpcAbortCatalog } = makeSchemaCatalog(async function* (
+      _c,
+      _idx,
+      signal,
+    ) {
+      yield textPart('{"approved": tr');
+      await new Promise<void>((resolveWait, rejectWait) => {
+        if (signal?.aborted) {
+          rejectWait(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const timer = setTimeout(() => resolveWait(), 5000);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            rejectWait(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+      yield { type: "end", reason: "stop" };
+    });
+    const abortStdin = new PassThrough();
+    const abortStdout = new PassThrough();
+    const abortRecords: RpcOutgoing[] = [];
+    let abortBuf = "";
+    abortStdout.setEncoding("utf8");
+    abortStdout.on("data", (chunk: string) => {
+      abortBuf += chunk;
+      for (;;) {
+        const nl = abortBuf.indexOf("\n");
+        if (nl === -1) break;
+        abortRecords.push(JSON.parse(abortBuf.slice(0, nl)) as RpcOutgoing);
+        abortBuf = abortBuf.slice(nl + 1);
+      }
+    });
+    const abortServer = createRpcServer(
+      rpcAbortCatalog,
+      xdgPaths,
+      {
+        cwd,
+        sessionFile: newSessionFile(cwd, xdgPaths),
+        initialModel: "openai/gpt-6-astra",
+        shape: { schema: REVIEW_SCHEMA },
+        log: () => {},
+      },
+      abortStdin,
+      abortStdout,
+    );
+    abortStdin.write(`${JSON.stringify({ type: "prompt", id: "a1", input: "Slow" })}\n`);
+    const deltaDeadline = Date.now() + 5000;
+    while (
+      !abortRecords.some((r) => r.type === "text_delta") &&
+      Date.now() < deltaDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    abortStdin.write(`${JSON.stringify({ type: "abort", id: "a2" })}\n`);
+    const abortDeadline = Date.now() + 5000;
+    while (
+      !abortRecords.some((r) => r.type === "run_end") &&
+      Date.now() < abortDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const abortRunEnd = abortRecords.find(
+      (r): r is RpcRunEndEvent => r.type === "run_end",
+    );
+    assert.ok(abortRunEnd);
+    assert.equal(abortRunEnd.status, "aborted");
+    assert.equal("output" in abortRunEnd, false);
+    assert.equal("error" in abortRunEnd, false);
+    abortStdin.end();
+    await abortServer.closed;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
