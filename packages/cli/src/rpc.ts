@@ -9,7 +9,14 @@ import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import type { AnyMessage, FilePart, TextPart, ToolCall } from "@ai-patterns/conversation";
+import type {
+  AnyMessage,
+  FilePart,
+  Reason,
+  ShapeSpec,
+  TextPart,
+  ToolCall,
+} from "@ai-patterns/conversation";
 import type {
   CatalogListItem,
   MeterStats,
@@ -23,8 +30,11 @@ import {
   type ResilientOptions,
 } from "./decorators.ts";
 import {
+  extractTrailingModelText,
   parsePromptInput,
   serializeRunnerEvent,
+  validateSchemaDefinition,
+  validateStructuredOutput,
   type SerializedNotice,
   type SerializedRunnerEvent,
 } from "./io.ts";
@@ -59,6 +69,7 @@ export type RpcRunEndEvent =
   | (TraceFields & {
       readonly type: "run_end";
       readonly status: "done";
+      readonly output?: unknown;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
@@ -153,6 +164,8 @@ export type RpcOptions = {
   readonly initialModel?: string;
   readonly system?: string;
   readonly appendSystem?: string;
+  readonly shape?: ShapeSpec;
+  readonly shapeDefaultName?: string;
   readonly postTurnCmd?: string;
   readonly postTurnTimeoutMs?: number;
   readonly autoApprove?: boolean;
@@ -266,6 +279,9 @@ export function createRpcServer(
   output: Writable,
 ): RpcServer {
   const cwd = resolve(options.cwd);
+  if (options.shape !== undefined) {
+    validateSchemaDefinition(options.shape.schema);
+  }
   const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
   const maxDollars = options.maxDollars ?? DEFAULT_MAX_DOLLARS;
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
@@ -291,6 +307,10 @@ export function createRpcServer(
       ...(options.system !== undefined && { system: options.system }),
       ...(options.appendSystem !== undefined && {
         appendSystem: options.appendSystem,
+      }),
+      ...(options.shape !== undefined && { shape: options.shape }),
+      ...(options.shapeDefaultName !== undefined && {
+        shapeDefaultName: options.shapeDefaultName,
       }),
       ...(options.postTurnCmd !== undefined && {
         postTurnCmd: options.postTurnCmd,
@@ -431,6 +451,8 @@ export function createRpcServer(
     void (async () => {
       let approvalCall: ToolCall | undefined;
       let approvalAssessment: ToolAssessment | undefined;
+      let lastEndReason: Reason | undefined;
+      let validatedOutput: { readonly value: unknown } | undefined;
       let runError: unknown;
       let failed = false;
       await ack;
@@ -442,8 +464,26 @@ export function createRpcServer(
           if (serialized.type === "approval_needed") {
             approvalCall = serialized.call;
             approvalAssessment = serialized.assessment;
+          } else if (serialized.type === "turn_end") {
+            lastEndReason = serialized.end.reason;
           }
           await emitEvent(serialized, ac.signal);
+        }
+        if (
+          options.shape !== undefined &&
+          !ac.signal.aborted &&
+          !approvalCall
+        ) {
+          const completedText = extractTrailingModelText(
+            await runner.messages(),
+          );
+          validatedOutput = {
+            value: validateStructuredOutput(
+              options.shape,
+              completedText,
+              lastEndReason,
+            ),
+          };
         }
       } catch (err) {
         failed = true;
@@ -489,7 +529,15 @@ export function createRpcServer(
         } else {
           pausedTrace = undefined;
           await emitEvent(
-            { type: "run_end", ...endTrace, status: "done", stats },
+            {
+              type: "run_end",
+              ...endTrace,
+              status: "done",
+              ...(validatedOutput !== undefined && {
+                output: validatedOutput.value,
+              }),
+              stats,
+            },
             ac.signal,
           );
         }

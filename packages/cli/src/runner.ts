@@ -19,6 +19,7 @@ import {
   type Part,
   type Provider,
   type Request,
+  type ShapeSpec,
   type TextPart,
   type ToolCall,
   type ToolResult,
@@ -149,6 +150,8 @@ export type RunnerOptions = {
   readonly model?: RunnerModel;
   readonly system?: string;
   readonly appendSystem?: string;
+  readonly shape?: ShapeSpec;
+  readonly shapeDefaultName?: string;
   readonly postTurnCmd?: string;
   readonly postTurnTimeoutMs?: number;
   readonly autoApprove?: boolean;
@@ -166,6 +169,83 @@ export type RunnerRunOptions = {
 };
 
 export type TranscriptState = "empty" | "resumable" | "completed";
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const providerIdFromModelId = (modelId: string): string | undefined => {
+  const slash = modelId.indexOf("/");
+  return slash > 0 ? modelId.slice(0, slash) : undefined;
+};
+
+/**
+ * Applies the CLI's default `shape.settings[providerId].name` fallback for the
+ * active model right before calling the provider, while leaving `@ai-patterns/catalog`
+ * and provider adapters verbatim.
+ *
+ * Injects `name` only when:
+ * - `shape.settings` is absent or empty, OR
+ * - `shape.settings[providerId]` is undefined or a plain object missing a string `name`.
+ *
+ * Guardrail: if the caller explicitly supplied `settings` for other providers
+ * (e.g., `settings.openai`) and runs against a different provider, returns
+ * `shape` untouched so vendor hints are never silently dropped.
+ */
+export function resolveShapeForModel(
+  shape: ShapeSpec,
+  modelId: string,
+  defaultName = "response",
+): ShapeSpec {
+  const providerId = providerIdFromModelId(modelId);
+  if (!providerId) return shape;
+
+  const settings = shape.settings;
+  if (settings === undefined) {
+    return {
+      ...shape,
+      settings: { [providerId]: { name: defaultName } },
+    };
+  }
+  if (!isPlainObject(settings)) return shape;
+
+  if (Object.hasOwn(settings, providerId)) {
+    const own = settings[providerId];
+    if (own === undefined) {
+      return {
+        ...shape,
+        settings: {
+          ...settings,
+          [providerId]: { name: defaultName },
+        },
+      };
+    }
+    if (!isPlainObject(own)) return shape;
+    if (typeof own.name === "string") return shape;
+    return {
+      ...shape,
+      settings: {
+        ...settings,
+        [providerId]: {
+          ...own,
+          name: defaultName,
+        },
+      },
+    };
+  }
+
+  const hasOtherProviderSettings = Object.entries(settings).some(
+    ([key, val]) => key !== providerId && val !== undefined,
+  );
+  if (hasOtherProviderSettings) return shape;
+
+  return {
+    ...shape,
+    settings: {
+      ...settings,
+      [providerId]: { name: defaultName },
+    },
+  };
+}
 
 /**
  * Classifies a persisted transcript for prompt-less continuation:
@@ -290,6 +370,8 @@ export function createRunner(options: RunnerOptions): Runner {
   const {
     cwd,
     session,
+    shape,
+    shapeDefaultName = "response",
     maxTurns = DEFAULT_MAX_TURNS,
     maxDollars = DEFAULT_MAX_DOLLARS,
     maxToolConcurrency = DEFAULT_MAX_TOOL_CONCURRENCY,
@@ -587,7 +669,18 @@ export function createRunner(options: RunnerOptions): Runner {
           "No model configured. Pass --model, set AI_PATTERNS_MODEL, or configure provider credentials via environment variables, ./.env, or models.json.",
         );
       }
-      return activeModel.model(req);
+      const nextReq =
+        req.shape !== undefined
+          ? {
+              ...req,
+              shape: resolveShapeForModel(
+                req.shape,
+                activeModel.id,
+                shapeDefaultName,
+              ),
+            }
+          : req;
+      return activeModel.model(nextReq);
     },
     boundSession,
     meter,
@@ -1025,7 +1118,11 @@ export function createRunner(options: RunnerOptions): Runner {
         }
         callAssessments.clear();
         return {
-          stream: thread.send(input, { system, signal: combinedSignal }),
+          stream: thread.send(input, {
+            system,
+            ...(shape !== undefined && { shape }),
+            signal: combinedSignal,
+          }),
           initialTurns: 0,
         };
       }, signal, runOptions);
@@ -1042,6 +1139,7 @@ export function createRunner(options: RunnerOptions): Runner {
         return {
           stream: thread.resume([], {
             system,
+            ...(shape !== undefined && { shape }),
             approval: { callId, reply },
             signal: combinedSignal,
           }),
@@ -1070,8 +1168,16 @@ export function createRunner(options: RunnerOptions): Runner {
         return {
           stream:
             pending.length > 0
-              ? thread.resume([], { system, signal: combinedSignal })
-              : thread.send([], { system, signal: combinedSignal }),
+              ? thread.resume([], {
+                  system,
+                  ...(shape !== undefined && { shape }),
+                  signal: combinedSignal,
+                })
+              : thread.send([], {
+                  system,
+                  ...(shape !== undefined && { shape }),
+                  signal: combinedSignal,
+                }),
           initialTurns: turnsSinceLastUser(existing),
         };
       }, signal, runOptions);

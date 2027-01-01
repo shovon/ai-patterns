@@ -8,10 +8,15 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  isSchemaError,
+  isText,
+  parse,
   parseMessages,
   textPart,
   type AnyMessage,
   type FilePart,
+  type Reason,
+  type ShapeSpec,
   type TextPart,
 } from "@ai-patterns/conversation";
 import type { MeterStats, ResolvedCatalog } from "@ai-patterns/catalog";
@@ -180,12 +185,83 @@ export function parseMessagesStdin(
 export type PrintResult = {
   readonly status: "done" | "aborted" | "error";
   readonly text: string;
+  readonly output?: unknown;
   readonly model?: string;
   readonly sessionFile?: string;
   readonly stats: MeterStats;
   readonly error?: string;
   readonly messages?: readonly AnyMessage[];
 };
+
+/**
+ * Extracts the concatenated text of the trailing model turn(s), joining
+ * consecutive `model` messages across `end === "pause"` continuations.
+ */
+export const extractTrailingModelText = (
+  messages: readonly AnyMessage[],
+): string => {
+  const chunks: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.from !== "model") break;
+    chunks.push(
+      msg.content
+        .filter(isText)
+        .map((p) => p.text)
+        .join(""),
+    );
+    const prev = i > 0 ? messages[i - 1] : undefined;
+    if (!prev || prev.from !== "model" || prev.end !== "pause") break;
+  }
+  return chunks.reverse().join("");
+};
+
+/**
+ * Eagerly compiles `schema` via `@ai-patterns/conversation`'s `parse()` so
+ * malformed schemas and unsupported keywords fail fast at startup before
+ * spawning tools/observers or making LLM requests.
+ */
+export function validateSchemaDefinition(schema: object): void {
+  try {
+    parse(schema, null);
+  } catch (err) {
+    if (isSchemaError(err)) throw err;
+  }
+}
+
+/**
+ * Validates a completed model turn's final text against `shape.schema`.
+ * Fails with a clear end-reason diagnostic when `endReason` is present and
+ * not `"stop"` (e.g., `"length"` or `"refusal"`), then runs `JSON.parse()`
+ * and `@ai-patterns/conversation`'s `parse()`.
+ */
+export function validateStructuredOutput(
+  shape: ShapeSpec,
+  text: string,
+  endReason?: Reason,
+): unknown {
+  if (endReason !== undefined && endReason !== "stop") {
+    throw new Error(
+      `Structured output failed: final model turn ended with reason "${endReason}" instead of "stop".`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const emptyHint = text.trim().length === 0 ? " (empty model response)" : "";
+    throw new Error(
+      `Structured output is not valid JSON${emptyHint}: ${errorMessage(err)}`,
+    );
+  }
+  try {
+    return parse(shape.schema, parsed);
+  } catch (err) {
+    throw new Error(
+      `Structured output failed schema validation: ${errorMessage(err)}`,
+    );
+  }
+}
 
 export type SerializedNotice =
   | {

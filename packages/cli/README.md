@@ -32,6 +32,10 @@ until aip -q --tool-server aip-bash-mcp --auto-approve --resume session.json; do
 # One-shot live NDJSON event stream (e.g. VM/SSE passthrough + updated transcript on run_end)
 cat history.json \
   | aip --messages --tool-server aip-bash-mcp --auto-approve --emit-events --emit-messages "fix the failing test"
+
+# Schema-validated structured JSON output at the end of a multi-turn tool loop
+out=$(git diff | aip -q --no-session --schema @review.schema.json \
+  --tool-server aip-bash-mcp --auto-approve "Audit this diff") && jq -e '.approved == true' <<<"$out"
 ```
 
 Inspection flags (`--list-models`, `--list-sessions`, `--doctor`):
@@ -48,6 +52,7 @@ aip --doctor
 
 - `--system <text|@file>` — replace the default system prompt (inline text, existing file path, or strict `@path`).
 - `--append-system <text|@file>` — append instructions to the system prompt.
+- `--schema <json|@file>` — constrain final output to a JSON Schema or `ShapeSpec` envelope (inline JSON, `@path`, or file path), buffering plain `stdout`, validating via `JSON.parse()` + `parse()`, and populating `output` on `--emit-result` / `--emit-events` / `--mode rpc` `run_end` (see [structured final output & cross-vendor caveats](https://shovon.github.io/ai-patterns/packages/cli#structured-final-output-schema)).
 - `--tool-server <cmd>` — attach a persistent local stdio MCP tool server (repeatable; wrap remote HTTP MCP servers with a stdio bridge such as `mcp-remote`). Speaks newline-delimited JSON-RPC 2.0 with zero external MCP SDK dependencies, forwards `params._meta.aip` (including per-call `callId` and `traceparent`), streams `notifications/progress` to `tool_output`, checkpoints each tool result atomically to `transcript.json` for `SIGKILL`-safe `--resume` recovery, supports opt-in contiguous parallel batches via `aip/assess` (`parallel: true`, failing safe to sequential), and stays alive across RPC `new_session` and `load_session` (see [durable tool server](https://shovon.github.io/ai-patterns/packages/cli#durable-tool-server-recipe-memoization-retries-idempotency-key) and [parallel execution / async proxy](https://shovon.github.io/ai-patterns/packages/cli#parallel-tool-execution-aip-assess-async-stdio-proxy-recipe) recipes).
 - `--observer <cmd>` (or `AIP_OBSERVER` env var; `--no-observer` to opt out) — attach a persistent local stdio NDJSON monitor (repeatable) receiving timestamped, W3C `TRACEPARENT`-correlated events (`run_start`, `RunnerEvent`s, `run_end`) on `stdin` without touching `stdout`. Propagates `AIP_OBSERVER` to `--tool-server` and `--post-turn` children for automatic nested trace trees while stripping it inside observer subprocesses to prevent recursion.
 - `--post-turn <cmd>` — run an external hook after every completed model turn (tool turns, final non-tool turns, and `pause` turns; skipped on partial approval pauses). `aip` flushes `transcript.json` first, passes turn context JSON on `stdin` plus `AIP_*` env vars (including `AIP_WILL_CONTINUE`, `AIP_END_REASON`, `AIP_TOOL_COUNT`) and `TRACEPARENT`, and reconciles disk edits after exit `0` or `2`. Trimmed `stdout` is appended to the trailing `ToolResult` when `willContinue` is `true`, exit `2` stops the run cleanly (`HookStopError`), and other failures fail soft with a visible `stderr`/RPC notice.
