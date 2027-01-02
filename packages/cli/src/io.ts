@@ -31,39 +31,17 @@ import {
   type SessionSummary,
   type XdgPaths,
 } from "./store.ts";
-import type { SanitizedPromptInput, TraceFields } from "./trace.ts";
+import {
+  isPromptPart,
+  parsePromptInput,
+  type SanitizedPromptInput,
+  type TraceFields,
+} from "./trace.ts";
+
+export { isPromptPart, parsePromptInput };
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-
-const hasValidOpenFields = (v: Record<string, unknown>): boolean =>
-  (v.settings === undefined || isPlainObject(v.settings)) &&
-  (v.details === undefined || isPlainObject(v.details));
-
-/** Validates a single `(TextPart | FilePart)` prompt part. */
-export const isPromptPart = (v: unknown): v is TextPart | FilePart =>
-  isPlainObject(v) &&
-  hasValidOpenFields(v) &&
-  ((v.type === "text" && typeof v.text === "string") ||
-    (v.type === "file" &&
-      typeof v.mediaType === "string" &&
-      v.mediaType.trim().length > 0 &&
-      (v.data === undefined || typeof v.data === "string") &&
-      (v.url === undefined || typeof v.url === "string") &&
-      (typeof v.data === "string" || typeof v.url === "string")));
-
-/** Parses a prompt input accepted by both `--mode rpc` and `--parts`. */
-export const parsePromptInput = (
-  v: unknown,
-): string | readonly (TextPart | FilePart)[] | undefined => {
-  if (typeof v === "string") return v.trim().length > 0 ? v : undefined;
-  if (Array.isArray(v) && v.length > 0 && v.every(isPromptPart)) {
-    return v.some((p) => p.type === "file" || p.text.trim().length > 0)
-      ? v
-      : undefined;
-  }
-  return undefined;
-};
 
 const parseJsonStdin = (flagName: string, raw: string): unknown => {
   const trimmed = raw.trim();
@@ -373,7 +351,10 @@ export type PrintRunEndEvent = PrintResult &
 
 export type PrintEvent =
   | PrintRunStartEvent
-  | Exclude<SerializedRunnerEvent, { readonly type: "approval_needed" }>
+  | Exclude<
+      SerializedRunnerEvent,
+      { readonly type: "approval_needed" | "steer_applied" }
+    >
   | PrintRunEndEvent;
 
 const errorMessage = (err: unknown): string =>

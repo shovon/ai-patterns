@@ -74,6 +74,7 @@ export type RpcRunEndEvent =
       readonly model?: string;
       readonly primaryModel?: string;
       readonly output?: unknown;
+      readonly droppedSteers?: number;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
@@ -83,6 +84,7 @@ export type RpcRunEndEvent =
       readonly primaryModel?: string;
       readonly call: ToolCall;
       readonly assessment?: ToolAssessment;
+      readonly droppedSteers?: number;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
@@ -90,6 +92,7 @@ export type RpcRunEndEvent =
       readonly status: "aborted";
       readonly model?: string;
       readonly primaryModel?: string;
+      readonly droppedSteers?: number;
       readonly stats: MeterStats;
     })
   | (TraceFields & {
@@ -98,6 +101,7 @@ export type RpcRunEndEvent =
       readonly model?: string;
       readonly primaryModel?: string;
       readonly error: string;
+      readonly droppedSteers?: number;
       readonly stats: MeterStats;
     });
 
@@ -123,6 +127,12 @@ export type RpcCommand =
       readonly input: string | readonly (TextPart | FilePart)[];
       readonly traceparent?: string;
     }
+  | {
+      readonly type: "steer";
+      readonly id?: string;
+      readonly input: string | readonly (TextPart | FilePart)[];
+    }
+  | { readonly type: "clear_steer"; readonly id?: string }
   | { readonly type: "resume"; readonly id?: string; readonly callId: string; readonly reply: ApprovalReply }
   | { readonly type: "continue"; readonly id?: string; readonly traceparent?: string }
   | { readonly type: "cancel_pending"; readonly id?: string }
@@ -281,7 +291,11 @@ function attachLfReader(
   };
 }
 
-type ActiveRun = { readonly ac: AbortController; readonly done: Promise<void> };
+type ActiveRun = {
+  readonly ac: AbortController;
+  readonly done: Promise<void>;
+  droppedSteers: number;
+};
 
 export function createRpcServer(
   catalog: ResolvedCatalog,
@@ -451,7 +465,7 @@ export function createRpcServer(
     const done = new Promise<void>((r) => {
       resolveDone = r;
     });
-    const run: ActiveRun = { ac, done };
+    const run: ActiveRun = { ac, done, droppedSteers: 0 };
     activeRun = run;
 
     const effectiveFallbacks = startupFallbacks
@@ -468,6 +482,14 @@ export function createRpcServer(
       ...(sanitizedInput !== undefined && { input: sanitizedInput }),
     };
 
+    // Enter `Runner.drive()`'s synchronous preamble immediately (after `trace.startRun()`
+    // stamps `run_start`) so `acceptingSteers` is active before `handleLine` returns and
+    // pipelined `prompt` + `steer` commands never race. `createChannel()` buffers early
+    // events until consumed after `ack` and `run_start`.
+    const iter = startStream(ac.signal, trace)[Symbol.asyncIterator]();
+    const firstNext = iter.next();
+    firstNext.catch(() => {});
+
     const ack = sendOk(command, id, undefined, ac.signal);
 
     void (async () => {
@@ -477,19 +499,30 @@ export function createRpcServer(
       let validatedOutput: { readonly value: unknown } | undefined;
       let runError: unknown;
       let failed = false;
-      await ack;
-      await emitEvent(runStart, ac.signal);
+      let iterDone = false;
       try {
-        for await (const ev of startStream(ac.signal, trace)) {
-          const serialized = serializeRunnerEvent(ev);
-          if (!serialized) continue;
-          if (serialized.type === "approval_needed") {
-            approvalCall = serialized.call;
-            approvalAssessment = serialized.assessment;
-          } else if (serialized.type === "turn_end") {
-            lastEndReason = serialized.end.reason;
+        await ack;
+        await emitEvent(runStart, ac.signal);
+        try {
+          for (let step = await firstNext; ; step = await iter.next()) {
+            if (step.done) {
+              iterDone = true;
+              break;
+            }
+            const serialized = serializeRunnerEvent(step.value);
+            if (!serialized) continue;
+            if (serialized.type === "approval_needed") {
+              approvalCall = serialized.call;
+              approvalAssessment = serialized.assessment;
+            } else if (serialized.type === "turn_end") {
+              lastEndReason = serialized.end.reason;
+            }
+            await emitEvent(serialized, ac.signal);
           }
-          await emitEvent(serialized, ac.signal);
+        } finally {
+          if (!iterDone) {
+            await iter.return?.().catch(() => {});
+          }
         }
         if (
           options.shape !== undefined &&
@@ -518,6 +551,8 @@ export function createRpcServer(
         if (activeRun === run) activeRun = undefined;
         const snap = runner.snapshot();
         const stats = snap.stats;
+        const droppedSteers = run.droppedSteers + runner.consumeDroppedSteers();
+        const droppedFields = droppedSteers > 0 ? { droppedSteers } : {};
         const servedModelId = snap.lastServedModelId ?? modelId;
         const failoverFields =
           servedModelId !== modelId
@@ -532,6 +567,7 @@ export function createRpcServer(
               ...endTrace,
               status: "aborted",
               ...failoverFields,
+              ...droppedFields,
               stats,
             },
             ac.signal,
@@ -545,6 +581,7 @@ export function createRpcServer(
               status: "error",
               ...failoverFields,
               error: errorMessage(runError),
+              ...droppedFields,
               stats,
             },
             ac.signal,
@@ -561,6 +598,7 @@ export function createRpcServer(
               ...(approvalAssessment !== undefined && {
                 assessment: approvalAssessment,
               }),
+              ...droppedFields,
               stats,
             },
             ac.signal,
@@ -576,6 +614,7 @@ export function createRpcServer(
               ...(validatedOutput !== undefined && {
                 output: validatedOutput.value,
               }),
+              ...droppedFields,
               stats,
             },
             ac.signal,
@@ -678,16 +717,45 @@ export function createRpcServer(
         return;
       }
 
+      case "steer": {
+        if (!activeRun) {
+          const pending = await runner.pendingApproval();
+          if (pending) {
+            return fail(
+              `no active run to steer; tool call "${pending.id}" is awaiting approval — call resume or cancel_pending instead`,
+            );
+          }
+          return fail("no active run to steer; use prompt instead");
+        }
+        const steerInput = parsePromptInput(parsed.input);
+        if (!steerInput) {
+          return fail(
+            'steer requires non-empty string or (TextPart | FilePart)[] "input"',
+          );
+        }
+        const queued = runner.steer(steerInput);
+        return sendOk("steer", id, { queued });
+      }
+
+      case "clear_steer": {
+        const cleared = runner.clearSteers();
+        return sendOk("clear_steer", id, { cleared });
+      }
+
       case "cancel_pending": {
         if (activeRun) return fail("cannot cancel pending approval while a run is active");
         pausedTrace = undefined;
+        runner.clearSteers();
         await runner.cancelPending();
         return sendOk("cancel_pending", id);
       }
 
       case "abort": {
-        if (activeRun && !activeRun.ac.signal.aborted) {
-          activeRun.ac.abort(new DOMException("Aborted by client", "AbortError"));
+        if (activeRun) {
+          activeRun.droppedSteers += runner.clearSteers();
+          if (!activeRun.ac.signal.aborted) {
+            activeRun.ac.abort(new DOMException("Aborted by client", "AbortError"));
+          }
         }
         return sendOk("abort", id, { aborted: activeRun !== undefined });
       }
@@ -748,6 +816,7 @@ export function createRpcServer(
       case "new_session": {
         if (activeRun) return fail("cannot switch session while a run is active");
         pausedTrace = undefined;
+        runner.clearSteers();
         const hasCustomFactory = options.createSessionFile !== undefined;
         sessionFile = resolve(
           hasCustomFactory
@@ -769,6 +838,7 @@ export function createRpcServer(
         if (!existsSync(targetFile)) return fail(`session not found: ${parsed.sessionId}`);
         try {
           const messages = readTranscript(targetFile);
+          runner.clearSteers();
           sessionFile = targetFile;
           sessionId = parsed.sessionId;
           sessionEphemeral = false;
@@ -822,6 +892,7 @@ export function createRpcServer(
       await lineChain;
       const run = activeRun;
       if (run) {
+        run.droppedSteers += runner.clearSteers();
         if (!run.ac.signal.aborted) {
           run.ac.abort(new DOMException("Server shutting down", "AbortError"));
         }

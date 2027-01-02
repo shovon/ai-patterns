@@ -1359,7 +1359,11 @@ export async function runPrint(
           const serialized = serializeRunnerEvent(ev);
           if (serialized) {
             observer?.emit(serialized);
-            if (emitEvents && serialized.type !== "approval_needed") {
+            if (
+              emitEvents &&
+              serialized.type !== "approval_needed" &&
+              serialized.type !== "steer_applied"
+            ) {
               await writeEvent(serialized, runSignal);
             }
           }
@@ -1510,6 +1514,7 @@ export async function runPrint(
             log(`${defaultLine(runner.snapshot().stats)}\n`);
             break;
           case "tool_call":
+          case "steer_applied":
             break;
         }
       }

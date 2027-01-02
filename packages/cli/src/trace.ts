@@ -59,6 +59,38 @@ export type TraceFields = {
   readonly parentSpanId?: string;
 };
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const hasValidOpenFields = (v: Record<string, unknown>): boolean =>
+  (v.settings === undefined || isPlainObject(v.settings)) &&
+  (v.details === undefined || isPlainObject(v.details));
+
+/** Validates a single `(TextPart | FilePart)` prompt part. */
+export const isPromptPart = (v: unknown): v is TextPart | FilePart =>
+  isPlainObject(v) &&
+  hasValidOpenFields(v) &&
+  ((v.type === "text" && typeof v.text === "string") ||
+    (v.type === "file" &&
+      typeof v.mediaType === "string" &&
+      v.mediaType.trim().length > 0 &&
+      (v.data === undefined || typeof v.data === "string") &&
+      (v.url === undefined || typeof v.url === "string") &&
+      (typeof v.data === "string" || typeof v.url === "string")));
+
+/** Parses a prompt input accepted by `--mode rpc`, `--parts`, and `Runner.steer()`. */
+export const parsePromptInput = (
+  v: unknown,
+): string | readonly (TextPart | FilePart)[] | undefined => {
+  if (typeof v === "string") return v.trim().length > 0 ? v : undefined;
+  if (Array.isArray(v) && v.length > 0 && v.every(isPromptPart)) {
+    return v.some((p) => p.type === "file" || p.text.trim().length > 0)
+      ? v
+      : undefined;
+  }
+  return undefined;
+};
+
 export type SanitizedPromptPart =
   | { readonly type: "text"; readonly text: string }
   | {
@@ -111,6 +143,7 @@ export type TraceableEventShape =
   | { readonly type: "tool_output"; readonly callId: string }
   | { readonly type: "tool_done"; readonly call: { readonly id: string } }
   | { readonly type: "approval_needed" }
+  | { readonly type: "steer_applied" }
   | { readonly type: "notice" }
   | { readonly type: "turn_end" };
 
@@ -284,6 +317,7 @@ export function createRunTrace(options: RunTraceOptions = {}): RunTrace {
           return runFields(nextTs());
         }
         case "approval_needed":
+        case "steer_applied":
           return runFields(nextTs());
       }
     },

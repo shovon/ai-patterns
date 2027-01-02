@@ -83,12 +83,21 @@ const appendRevertNotice = (
   err: unknown,
 ): AnyMessage[] => {
   const last = messages.at(-1);
-  if (last?.from !== "tool" || last.content.length === 0) return [...messages];
+  const targetIdx =
+    last?.from === "tool"
+      ? messages.length - 1
+      : last?.from === "user" && messages.at(-2)?.from === "tool"
+        ? messages.length - 2
+        : -1;
+  if (targetIdx < 0) return [...messages];
+  const target = messages[targetIdx]!;
+  if (target.from !== "tool" || target.content.length === 0) return [...messages];
   const why = err instanceof Error ? err.message : String(err);
   const note = `[harness] your edit to ${file} was reverted: ${why.slice(0, 350)}`;
   return [
-    ...messages.slice(0, -1),
-    { ...last, content: withFooter(last.content, note) },
+    ...messages.slice(0, targetIdx),
+    { ...target, content: withFooter(target.content, note) },
+    ...messages.slice(targetIdx + 1),
   ];
 };
 
