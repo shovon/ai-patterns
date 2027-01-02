@@ -1,5 +1,20 @@
 # @ai-patterns/freehand
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [e8e16dd]
+- Updated dependencies [b32e9b0]
+- Updated dependencies [fa3cbf8]
+- Updated dependencies [25862c9]
+- Updated dependencies [ae62fcd]
+- Updated dependencies [cc5968a]
+- Updated dependencies [729343c]
+- Updated dependencies [f5dca4c]
+- Updated dependencies [e787c06]
+  - @ai-patterns/cli@0.7.0
+
 ## 0.4.3
 
 ### Patch Changes
