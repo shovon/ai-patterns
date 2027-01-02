@@ -172,7 +172,7 @@ Pass the approval tool's `ToolSpec` in `request.tools` without registering a loc
 
 <<< ./durable-workflows.test.ts#human-approval-session
 
-See [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) for full rules on partial answers and turn endings.
+See [Pending Tool Calls (`pendingToolCalls`)](/guide/pending-tool-calls) for full rules on partial answers and turn endings, and [Ephemeral Side Questions (`answerToolCalls`)](/guide/pending-tool-calls#ephemeral-side-questions-answertoolcalls) to let a reviewer ask clarifying questions while paused on approval without closing the pending call.
 
 ## Plain SQL vs. External Orchestrators
 

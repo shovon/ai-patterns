@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 // #region history
 import {
+  answerToolCalls,
   append,
+  parseMessages,
   pendingToolCalls,
   textPart,
   toolResult,
@@ -122,6 +124,72 @@ const twice = [question, asked, first, second];
 
 assert.deepEqual(pendingToolCalls(twice), []);
 // #endregion second-message
+
+// #region side-question
+// Appending a user turn directly after unanswered tool calls fails validation.
+assert.throws(() =>
+  parseMessages([...waiting, user(textPart("What do these calls do?"))]),
+);
+
+const pendingApproval = (call: ToolCall) =>
+  toolResult(call, [
+    textPart("Pending user approval — not executed yet."),
+  ]);
+
+// Build a throwaway copy for the side question; `waiting` stays untouched.
+const sideHistory = [
+  ...answerToolCalls(waiting, pendingApproval),
+  user(textPart("What do these calls do?")),
+];
+
+assert.deepEqual(
+  parseMessages(sideHistory).map((message) => message.from),
+  ["user", "model", "tool", "user"],
+);
+assert.deepEqual(pendingToolCalls(waiting), [toronto, paris, lima]);
+
+// Partially answered histories also fail `parseMessages()` if followed directly
+// by a user turn, while `answerToolCalls()` merges placeholders into the
+// existing trailing tool turn.
+assert.throws(() =>
+  parseMessages([
+    ...some,
+    user(textPart("Why do you also need Toronto and Lima?")),
+  ]),
+);
+
+const sideFromSome = [
+  ...answerToolCalls(some, pendingApproval),
+  user(textPart("Why do you also need Toronto and Lima?")),
+];
+
+assert.deepEqual(
+  parseMessages(sideFromSome).map((message) => message.from),
+  ["user", "model", "tool", "user"],
+);
+assert.equal(sideFromSome[2]?.from, "tool");
+assert.deepEqual(
+  sideFromSome[2].content.map((result) => result.id),
+  ["2", "1", "3"],
+);
+assert.deepEqual(pendingToolCalls(some), [toronto, lima]);
+// #endregion side-question
+
+// Follow-up clarifying turns keep appending to `sideHistory` without touching `waiting`.
+const sideFollowUp: AnyMessage[] = [
+  ...sideHistory,
+  {
+    from: "model",
+    content: [textPart("They look up current temperatures for all three cities.")],
+    end: "stop",
+  },
+  user(textPart("Do they modify any files?")),
+];
+assert.deepEqual(
+  parseMessages(sideFollowUp).map((message) => message.from),
+  ["user", "model", "tool", "user", "model", "user"],
+);
+assert.deepEqual(pendingToolCalls(waiting), [toronto, paris, lima]);
 
 // #region not-yours
 // A call the vendor runs is a `native` part. Only that vendor's
