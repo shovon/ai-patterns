@@ -692,6 +692,17 @@ test("AskEvent captures timing, cancelCause, and non-secret Meta with JSON round
     assert.equal(JSON.stringify(ev).includes("internal-stack-secret"), false);
   }
 
+  const pAllDefault = asks.ask("approve", { cmd: "c" });
+  asks.cancelAll(undefined, { actor: "default-shutdown" });
+  await assert.rejects(
+    pAllDefault,
+    (err) => err instanceof DOMException && err.name === "AbortError",
+  );
+  const closedAllDefault = events.at(-1)!;
+  assert.equal(closedAllDefault.type, "ask_closed");
+  assert.equal(closedAllDefault.cancelCause, "cancel_all");
+  assert.deepEqual(closedAllDefault.meta, { actor: "default-shutdown" });
+
   // 7. In-flight AbortController.abort() (including Symbol reason) -> cancelCause: "abort", no meta key.
   const ac = new AbortController();
   const symAbort = Symbol("abort-sym");

@@ -214,6 +214,28 @@ export type CreateAskChannelOptions = {
   readonly now?: () => number;
 };
 
+export type AskChannel<I extends InteractionMap, Meta = unknown> = {
+  readonly ask: <K extends keyof I>(
+    kind: K,
+    req: I[K]["req"],
+    signal?: AbortSignal,
+    explicitSpanId?: string,
+  ) => Promise<I[K]["res"]>;
+  readonly respond: <K extends keyof I>(
+    askId: string,
+    res: I[K]["res"],
+    meta?: Meta,
+  ) => boolean;
+  readonly cancel: (askId: string, reason?: unknown, meta?: Meta) => boolean;
+  readonly cancelBySpan: (
+    spanId: string,
+    reason?: unknown,
+    meta?: Meta,
+  ) => void;
+  readonly cancelAll: (reason?: unknown, meta?: Meta) => void;
+  readonly pending: () => readonly OpenAsk<I>[];
+};
+
 export function createAskChannel<I extends InteractionMap, Meta = unknown>(
   getSpanId: () => string | undefined,
   onEvent?: (event: AskEvent<I, Meta>) => void,
