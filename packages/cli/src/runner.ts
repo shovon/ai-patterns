@@ -12,7 +12,9 @@ import {
   isText,
   isToolCall,
   pendingToolCalls,
+  textPart,
   toolFailure,
+  user,
   type AnyMessage,
   type End,
   type FilePart,
@@ -71,7 +73,10 @@ import {
 } from "./tools.ts";
 import {
   createRunTrace,
+  parsePromptInput,
+  sanitizePromptInput,
   type RunTrace,
+  type SanitizedPromptInput,
   type TraceFields,
 } from "./trace.ts";
 
@@ -120,6 +125,11 @@ type RunnerEventBody =
       readonly call: ToolCall;
       readonly assessment?: ToolAssessment;
     }
+  | {
+      readonly type: "steer_applied";
+      readonly input: SanitizedPromptInput;
+      readonly count: number;
+    }
   | { readonly type: "notice"; readonly notice: HarnessNotice }
   | { readonly type: "turn_end"; readonly end: End };
 
@@ -132,6 +142,7 @@ export type RunnerSnapshot = {
   readonly contextWindow?: number;
   readonly stats: MeterStats;
   readonly autoApprove: boolean;
+  readonly queuedSteers: number;
 };
 
 export type DynamicTools = {
@@ -284,6 +295,11 @@ export type Runner = {
     signal?: AbortSignal,
     options?: RunnerRunOptions,
   ) => AsyncIterable<RunnerEvent>;
+  readonly steer: (
+    input: string | readonly (TextPart | FilePart)[],
+  ) => number;
+  readonly clearSteers: () => number;
+  readonly consumeDroppedSteers: () => number;
   readonly cancelPending: () => Promise<void>;
   readonly pendingApproval: (signal?: AbortSignal) => Promise<ToolCall | undefined>;
   readonly describeCall: (call: ToolCall) => ToolAssessment;
@@ -291,6 +307,54 @@ export type Runner = {
   readonly setAutoApprove: (next: boolean) => void;
   readonly snapshot: () => RunnerSnapshot;
   readonly messages: () => Promise<readonly AnyMessage[]>;
+};
+
+const isPlainTextPart = (part: TextPart | FilePart): part is TextPart => {
+  if (part.type !== "text") return false;
+  for (const [key, val] of Object.entries(part)) {
+    if (key === "type" || key === "text") continue;
+    if (val !== undefined) return false;
+  }
+  return true;
+};
+
+const coalesceSteers = (
+  steers: readonly (string | readonly (TextPart | FilePart)[])[],
+): {
+  readonly parts: readonly (TextPart | FilePart)[];
+  readonly sanitizedInput: SanitizedPromptInput;
+  readonly count: number;
+} => {
+  const rawParts: (TextPart | FilePart)[] = [];
+  for (const steer of steers) {
+    if (typeof steer === "string") {
+      rawParts.push(textPart(steer));
+    } else {
+      rawParts.push(...steer);
+    }
+  }
+
+  const coalesced: (TextPart | FilePart)[] = [];
+  for (const part of rawParts) {
+    const prev = coalesced.at(-1);
+    if (prev && isPlainTextPart(prev) && isPlainTextPart(part)) {
+      coalesced[coalesced.length - 1] = textPart(`${prev.text}\n\n${part.text}`);
+    } else {
+      coalesced.push(part);
+    }
+  }
+
+  const first = coalesced[0];
+  const sanitizedInput: SanitizedPromptInput =
+    coalesced.length === 1 && first && isPlainTextPart(first)
+      ? first.text
+      : sanitizePromptInput(coalesced);
+
+  return {
+    parts: coalesced,
+    sanitizedInput,
+    count: steers.length,
+  };
 };
 
 /** Counts completed `model` turns since the last `user` message (survives pauses & restarts). */
@@ -433,6 +497,25 @@ export function createRunner(options: RunnerOptions): Runner {
   let activeEmit: ((ev: RunnerEventBody) => void) | undefined;
   let activeSignal: AbortSignal | undefined;
   let activeTrace: RunTrace | undefined;
+  let acceptingSteers = false;
+  const pendingSteers: (string | readonly (TextPart | FilePart)[])[] = [];
+  let droppedSteers = 0;
+
+  const dropPendingSteers = (): void => {
+    if (pendingSteers.length > 0) {
+      droppedSteers += pendingSteers.length;
+      pendingSteers.length = 0;
+    }
+  };
+
+  const applyQueuedSteers = async (): Promise<void> => {
+    const drained = pendingSteers.splice(0, pendingSteers.length);
+    if (drained.length === 0) return;
+    const { parts, sanitizedInput, count } = coalesceSteers(drained);
+    const current = await session.messages();
+    await session.set([...current, user(...parts)]);
+    emit({ type: "steer_applied", input: sanitizedInput, count });
+  };
 
   const meterContext = (forTool = true, callId?: string): MeterContext => {
     const traceparent = forTool
@@ -660,27 +743,35 @@ export function createRunner(options: RunnerOptions): Runner {
     async commitTurn(reply, results) {
       if (!session.commit) {
         await session.commitTurn(reply, results);
-        return;
-      }
-      const check = effectiveModel()?.makeCheck?.(system, currentSpecs());
-      const outcome = session.commit(reply, results, {
-        ...(check !== undefined && { check }),
-      });
-      if (outcome.kind === "edited") {
-        emitNotice({
-          type: "transcript_edited",
-          before: outcome.before,
-          after: outcome.after,
+      } else {
+        const check = effectiveModel()?.makeCheck?.(system, currentSpecs());
+        const outcome = session.commit(reply, results, {
+          ...(check !== undefined && { check }),
         });
-      } else if (outcome.kind === "reverted") {
-        emitNotice({ type: "transcript_reverted", error: outcome.error });
+        if (outcome.kind === "edited") {
+          emitNotice({
+            type: "transcript_edited",
+            before: outcome.before,
+            after: outcome.after,
+          });
+        } else if (outcome.kind === "reverted") {
+          emitNotice({ type: "transcript_reverted", error: outcome.error });
+        }
       }
       if (
-        postTurnCmd &&
         !activeSignal?.aborted &&
         pendingToolCalls(await session.messages()).length === 0
       ) {
-        await invokePostTurn(true);
+        if (postTurnCmd) {
+          await invokePostTurn(true);
+        }
+        if (
+          !activeSignal?.aborted &&
+          pendingSteers.length > 0 &&
+          pendingToolCalls(await session.messages()).length === 0
+        ) {
+          await applyQueuedSteers();
+        }
       }
     },
   };
@@ -1064,6 +1155,9 @@ export function createRunner(options: RunnerOptions): Runner {
       activeEmit = push;
       activeSignal = signal;
       activeTrace = trace;
+      pendingSteers.length = 0;
+      droppedSteers = 0;
+      acceptingSteers = true;
 
       const pump = (async () => {
         try {
@@ -1072,56 +1166,89 @@ export function createRunner(options: RunnerOptions): Runner {
           let completedTurns = initialTurns;
           currentPromptTurns = initialTurns;
           let turnHadToolCalls = false;
+          let currentStream = stream;
+          let currentApprovedCallId = approvedCallId;
 
-          for await (const chunk of stream) {
-            if (isReasoning(chunk)) {
-              push({ type: "reasoning_delta", text: chunk.text });
-            } else if (isText(chunk)) {
-              push({ type: "text_delta", text: chunk.text });
-            } else if (isToolCall(chunk)) {
-              turnHadToolCalls = true;
-              const assessment = await assessCall(chunk, signal);
-              const needsApproval =
-                triage.decide(chunk, assessment) === "ask" &&
-                approvedCallId !== chunk.id;
-              push({
-                type: "tool_call",
-                call: chunk,
-                needsApproval,
-                assessment,
-              });
-            } else if (isEnd(chunk)) {
-              push({ type: "turn_end", end: chunk });
-              completedTurns++;
-              currentPromptTurns = completedTurns;
-              const hadTools = turnHadToolCalls;
-              const willContinue = hadTools || chunk.reason === "pause";
-              turnHadToolCalls = false;
-              if (willContinue) {
-                if (completedTurns >= maxTurns) {
-                  throw new TurnLimitError(maxTurns);
+          for (;;) {
+            for await (const chunk of currentStream) {
+              if (isReasoning(chunk)) {
+                push({ type: "reasoning_delta", text: chunk.text });
+              } else if (isText(chunk)) {
+                push({ type: "text_delta", text: chunk.text });
+              } else if (isToolCall(chunk)) {
+                turnHadToolCalls = true;
+                const assessment = await assessCall(chunk, signal);
+                const needsApproval =
+                  triage.decide(chunk, assessment) === "ask" &&
+                  currentApprovedCallId !== chunk.id;
+                push({
+                  type: "tool_call",
+                  call: chunk,
+                  needsApproval,
+                  assessment,
+                });
+              } else if (isEnd(chunk)) {
+                push({ type: "turn_end", end: chunk });
+                completedTurns++;
+                currentPromptTurns = completedTurns;
+                const hadTools = turnHadToolCalls;
+                const willContinue =
+                  hadTools ||
+                  chunk.reason === "pause" ||
+                  pendingSteers.length > 0;
+                turnHadToolCalls = false;
+                if (willContinue) {
+                  if (completedTurns >= maxTurns) {
+                    throw new TurnLimitError(maxTurns);
+                  }
+                  if (meter.stats().dollars >= maxDollars) {
+                    throw new Error(`maxDollars ($${maxDollars}) reached`);
+                  }
                 }
-                if (meter.stats().dollars >= maxDollars) {
-                  throw new Error(`maxDollars ($${maxDollars}) reached`);
+                if (!hadTools) {
+                  await invokePostTurn(willContinue, chunk.reason);
                 }
-              }
-              if (!hadTools) {
-                await invokePostTurn(willContinue, chunk.reason);
               }
             }
+
+            const remaining = pendingToolCalls(await thread.messages());
+            if (remaining.length > 0) {
+              acceptingSteers = false;
+              const nextPending = remaining[0]!;
+              push({
+                type: "approval_needed",
+                call: nextPending,
+                assessment: await assessCall(nextPending, signal),
+              });
+              break;
+            }
+
+            if (!signal.aborted && pendingSteers.length > 0) {
+              if (completedTurns >= maxTurns) {
+                throw new TurnLimitError(maxTurns);
+              }
+              if (meter.stats().dollars >= maxDollars) {
+                throw new Error(`maxDollars ($${maxDollars}) reached`);
+              }
+              await applyQueuedSteers();
+              currentApprovedCallId = undefined;
+              currentStream = thread.send([], {
+                system,
+                ...(shape !== undefined && { shape }),
+                signal,
+              });
+              continue;
+            }
+
+            break;
           }
 
-          const remaining = pendingToolCalls(await thread.messages());
-          if (remaining.length > 0) {
-            const nextPending = remaining[0]!;
-            push({
-              type: "approval_needed",
-              call: nextPending,
-              assessment: await assessCall(nextPending, signal),
-            });
-          }
+          acceptingSteers = false;
+          dropPendingSteers();
           ch.close();
         } catch (err) {
+          acceptingSteers = false;
+          dropPendingSteers();
           ch.fail(err);
         }
       })();
@@ -1135,6 +1262,8 @@ export function createRunner(options: RunnerOptions): Runner {
           localAc.abort(new DOMException("Consumer stopped", "AbortError"));
         }
         await pump.catch(() => {});
+        acceptingSteers = false;
+        dropPendingSteers();
         activeEmit = undefined;
         activeSignal = undefined;
         activeTrace = undefined;
@@ -1222,10 +1351,37 @@ export function createRunner(options: RunnerOptions): Runner {
       }, signal, runOptions);
     },
 
+    steer(input) {
+      if (!acceptingSteers) {
+        throw new Error("No active run accepting steer messages.");
+      }
+      const parsed = parsePromptInput(input);
+      if (!parsed) {
+        throw new Error(
+          'steer requires non-empty string or (TextPart | FilePart)[] "input".',
+        );
+      }
+      pendingSteers.push(parsed);
+      return pendingSteers.length;
+    },
+
+    clearSteers() {
+      const cleared = pendingSteers.length;
+      pendingSteers.length = 0;
+      return cleared;
+    },
+
+    consumeDroppedSteers() {
+      const dropped = droppedSteers;
+      droppedSteers = 0;
+      return dropped;
+    },
+
     async cancelPending() {
       if (activeEmit) {
         throw new Error("Cannot cancel pending approval while a run is active.");
       }
+      pendingSteers.length = 0;
       await thread.cancel("user cancelled command");
     },
 
@@ -1284,6 +1440,7 @@ export function createRunner(options: RunnerOptions): Runner {
         }),
         stats: meter.stats(),
         autoApprove: triage.isAutoApprove(),
+        queuedSteers: pendingSteers.length,
       };
     },
 
