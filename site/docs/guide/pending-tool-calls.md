@@ -73,6 +73,54 @@ Because the history ends on a `"tool"` message, `pendingToolCalls()` checks the 
 
 Using `append()` prevents this mistake because it always appends into an existing trailing `"tool"` message rather than creating a second one.
 
+## Ephemeral Side Questions (`answerToolCalls`)
+
+When a conversation is paused on pending tool calls (for example, awaiting human approval), a user often wants to ask a clarifying question such as *"What do these calls do?"* before approving or denying them.
+
+Appending a `"user"` message directly after an unanswered `"model"` turn breaks two invariants:
+
+- **`parseMessages()` rejects it:** Mid-history `"model"` turns with unanswered `tool_call` parts violate bidirectional tool pairing. Unlike `pendingToolCalls()` in [Earlier Turns Are Ignored](#earlier-turns-are-ignored) (which accepts `[question, asked, user(textPart("Never mind."))]` in memory and returns `[]`), `parseMessages()` requires every non-trailing `tool_call` to be answered immediately.
+- **Strict vendor APIs reject it (HTTP `400`):** Anthropic, OpenAI (Responses and Chat Completions), and Cohere require every `tool_call` to be followed immediately by a matching `tool_result` before any subsequent `"user"` turn. *(Gemini and Ollama on Chat Completions accept unanswered tool calls as-is, and `@ai-patterns/provider-gemini`'s `cleaned()` intentionally leaves them untouched without exporting `notRun`.)*
+
+To ask a side question without mutating the paused history or closing any pending `call.id`, build a throwaway copy with `answerToolCalls()` from `@ai-patterns/conversation`, append the clarifying `"user"` turn, send that copy to the `Provider`, and discard the side branch once the user decides:
+
+<<< ./pending-tool-calls.test.ts#side-question
+
+### Why `answerToolCalls()` Instead of `cleaned()`
+
+Call `answerToolCalls()` directly rather than treating a provider's `cleaned()` helper as a drop-in substitute:
+
+- **Gemini:** `@ai-patterns/provider-gemini`'s `cleaned()` leaves unanswered calls untouched, so `[...cleaned(history), user(...)]` still fails `parseMessages()` and gives the model no pending-approval placeholder.
+- **Anthropic, OpenAI, Chat Completions, and Cohere:** `cleaned()` fills missing calls with `notRun`, which sets `error: true` (`"Not run: this call was never given a result."`) and frames the pending call as failed or skipped rather than awaiting approval.
+
+Compose `cleaned()` alongside `answerToolCalls()` only when cross-vendor normalization (dropping foreign `native` parts or fitting tool-call IDs) is also needed.
+
+### Prompt Caching, `tools`, and `tool_choice`
+
+Leaving the stored `history` untouched preserves the prompt-cache prefix when the **main loop** resumes after approval. To keep the **side-question call itself** on the warm cache—and avoid HTTP `400` rejections on Anthropic Messages and compatible hosts that reject `tool_use` / `tool_result` histories when `tools` is omitted—pass the same `system` and `tools` as the paused agent and disable tool execution via provider `tool_choice`:
+
+| Provider | Setting to disable tool calls on the side request |
+| --- | --- |
+| Anthropic (`@ai-patterns/provider-anthropic`) | `settings: { tool_choice: { type: "none" } }` |
+| OpenAI Responses (`@ai-patterns/provider-openai`) | `settings: { tool_choice: "none" }` |
+| Chat Completions (`@ai-patterns/provider-chat-completions`) | `settings: { tool_choice: "none" }` |
+| Gemini (`@ai-patterns/provider-gemini`) | `settings: { generation_config: { tool_choice: "none" } }` |
+| Cohere (`@ai-patterns/provider-cohere`) | `settings: { toolChoice: "NONE" }` |
+
+Omitting `tools` (or passing `tools: []`) invalidates the side call's own prompt cache because tool definitions sit ahead of `system` and `messages` in the cached prefix. Conversely, if `tools` are sent without disabling tool choice and the reply is collected with `text()`, `text()` throws `"no final answer: pending tool calls (...)"` whenever the model emits a `tool_call` instead of plain text.
+
+### Multi-Turn Side Q&A and Stateful Server IDs
+
+- **Follow-up clarifying questions:** Keep appending the model's reply and subsequent `"user"` turns to the throwaway `sideHistory` array. Discard the entire side branch once the user approves or denies the original pending `call.id` on `history`.
+- **Stateful server-side IDs (`conversation`, `previous_response_id`, `previous_interaction_id`):** When sending the full `sideHistory`, pass `store: false` **and omit** `conversation`, `previous_response_id`, and `previous_interaction_id`—OpenAI's `conversation` cannot be combined with `store: false` (and mutates the server-managed thread), while OpenAI's `previous_response_id` and Gemini's `previous_interaction_id` treat `messages` as delta inputs on top of the stored turn, duplicating context and tokens. Alternatively, when branching via `previous_response_id` or `previous_interaction_id`, send **only the delta** (the placeholder `"tool"` message plus the clarifying `"user"` turn, including `result.settings.gemini.name` on Gemini) with `store: false`, and discard the returned ID without overwriting the main conversation's saved pointer.
+
+### Ephemeral Side Call vs. In-Transcript Q&A
+
+| Approach | Stored `history` | Pending `call.id` | Trade-off |
+| --- | --- | --- | --- |
+| **Ephemeral side call** (`answerToolCalls()` on a copy) | Unchanged | Remains pending for approve/deny | Best for *"what does this call do?"* checks; side Q&A is discarded after the decision. |
+| **In-transcript Q&A** (`toolResult` / `toolFailure` + `user(...)` on `history`) | Persists the Q&A | Closed/consumed | Keeps the Q&A in the transcript, but the model must emit a new `tool_call` afterward if the user wants it to run. |
+
 ## Vendor-Native Tool Calls
 
 Server-side vendor tools (such as Anthropic's web search) appear as `NativePart` entries rather than `ToolCall` parts and are never returned by `pendingToolCalls()`:

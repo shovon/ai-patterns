@@ -191,6 +191,8 @@ for (const call of calls) {
 messages.push({ from: "tool", content: results });
 ```
 
+To let a reviewer ask what a pending call does before confirming without closing `call.id`, see [Ephemeral Side Questions (`answerToolCalls`)](/guide/pending-tool-calls#ephemeral-side-questions-answertoolcalls).
+
 ### Logging Errors and Failing Fast on Application Bugs
 
 ```ts
