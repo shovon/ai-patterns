@@ -4,10 +4,11 @@
 // the page without scrolling sideways.
 
 import assert from "node:assert/strict";
-import { answerToolCalls, parseMessages } from "@ai-patterns/conversation";
 // #region history
 import {
+  answerToolCalls,
   append,
+  parseMessages,
   pendingToolCalls,
   textPart,
   toolResult,
@@ -147,7 +148,16 @@ assert.deepEqual(
 );
 assert.deepEqual(pendingToolCalls(waiting), [toronto, paris, lima]);
 
-// Partially answered histories merge placeholders into the existing tool turn.
+// Partially answered histories also fail `parseMessages()` if followed directly
+// by a user turn, while `answerToolCalls()` merges placeholders into the
+// existing trailing tool turn.
+assert.throws(() =>
+  parseMessages([
+    ...some,
+    user(textPart("Why do you also need Toronto and Lima?")),
+  ]),
+);
+
 const sideFromSome = [
   ...answerToolCalls(some, pendingApproval),
   user(textPart("Why do you also need Toronto and Lima?")),

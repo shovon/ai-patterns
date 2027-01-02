@@ -86,7 +86,7 @@ To ask a side question without mutating the paused history or closing any pendin
 
 <<< ./pending-tool-calls.test.ts#side-question
 
-### Why `answerToolCalls()` Instead of `cleaned()`
+### `answerToolCalls()` vs. `cleaned()`
 
 Call `answerToolCalls()` directly rather than treating a provider's `cleaned()` helper as a drop-in substitute:
 
@@ -112,7 +112,9 @@ Omitting `tools` (or passing `tools: []`) invalidates the side call's own prompt
 ### Multi-Turn Side Q&A and Stateful Server IDs
 
 - **Follow-up clarifying questions:** Keep appending the model's reply and subsequent `"user"` turns to the throwaway `sideHistory` array. Discard the entire side branch once the user approves or denies the original pending `call.id` on `history`.
-- **Stateful server-side IDs (`conversation`, `previous_response_id`, `previous_interaction_id`):** When sending the full `sideHistory`, pass `store: false` **and omit** `conversation`, `previous_response_id`, and `previous_interaction_id`—OpenAI's `conversation` cannot be combined with `store: false` (and mutates the server-managed thread), while OpenAI's `previous_response_id` and Gemini's `previous_interaction_id` treat `messages` as delta inputs on top of the stored turn, duplicating context and tokens. Alternatively, when branching via `previous_response_id` or `previous_interaction_id`, send **only the delta** (the placeholder `"tool"` message plus the clarifying `"user"` turn, including `result.settings.gemini.name` on Gemini) with `store: false`, and discard the returned ID without overwriting the main conversation's saved pointer.
+- **Stateful server-side IDs (`conversation`, `previous_response_id`, `previous_interaction_id`):**
+  - **Safest default — send full `sideHistory` statelessly:** Pass `store: false` **and omit** `conversation`, `previous_response_id`, and `previous_interaction_id`. OpenAI's `conversation` cannot be combined with `store: false` (and mutates the server-managed thread), while OpenAI's `previous_response_id` and Gemini's `previous_interaction_id` treat `messages` as delta inputs on top of the stored turn, duplicating context and tokens.
+  - **Delta-only branching caveat (`previous_response_id` / `previous_interaction_id`):** Only use delta branching for standard function calls when you send the **entire trailing `"tool"` message** produced by `answerToolCalls(history, pendingApproval)` (both already-answered unsent results and placeholders—with `result.settings.gemini.name` on every entry for Gemini—not placeholders alone, which would omit real results and trigger HTTP `400`) plus the clarifying `"user"` turn, pass `store: false`, and discard the returned ID without overwriting the main conversation's pointer. Because `store: false` disables server-side retention (and omits `turn.id` on Gemini), multi-turn follow-up side questions must resend the accumulated delta (`[toolMsg, userQ1, modelA1, userQ2]`) against the original main pointer; on OpenAI, `@ai-patterns/provider-openai` requires the preceding `"model"` turn in `request.messages` to infer non-function result types (`custom_tool_call`, `shell_call`, `apply_patch_call`, `computer_call`) instead of falling back to `function_call_output`; and on Gemini, combining `previous_interaction_id` with `store: false` is untested live (Google's Interactions docs state `store: false` disables `previous_interaction_id` chaining), so sending full `sideHistory` with `store: false` and stateful IDs omitted is preferred when in doubt.
 
 ### Ephemeral Side Call vs. In-Transcript Q&A
 
