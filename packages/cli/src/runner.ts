@@ -511,10 +511,15 @@ export function createRunner(options: RunnerOptions): Runner {
   const applyQueuedSteers = async (): Promise<void> => {
     const drained = pendingSteers.splice(0, pendingSteers.length);
     if (drained.length === 0) return;
-    const { parts, sanitizedInput, count } = coalesceSteers(drained);
-    const current = await session.messages();
-    await session.set([...current, user(...parts)]);
-    emit({ type: "steer_applied", input: sanitizedInput, count });
+    try {
+      const { parts, sanitizedInput, count } = coalesceSteers(drained);
+      const current = await session.messages();
+      await session.set([...current, user(...parts)]);
+      emit({ type: "steer_applied", input: sanitizedInput, count });
+    } catch (err) {
+      droppedSteers += drained.length;
+      throw err;
+    }
   };
 
   const meterContext = (forTool = true, callId?: string): MeterContext => {
@@ -1352,7 +1357,7 @@ export function createRunner(options: RunnerOptions): Runner {
     },
 
     steer(input) {
-      if (!acceptingSteers) {
+      if (!acceptingSteers || activeSignal?.aborted) {
         throw new Error("No active run accepting steer messages.");
       }
       const parsed = parsePromptInput(input);

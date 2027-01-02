@@ -507,7 +507,7 @@ Because `--post-turn` hooks and model edits can compact or rewrite earlier messa
 
 ### One-Shot VM / SSE Streaming (`--emit-events`) vs. `--mode rpc`
 
-`--emit-events` streams the exact same LF-delimited NDJSON `RunnerEvent` records as `--mode rpc` (`run_start` → canonical `RunnerEvent`s with `approval_needed` suppressed → terminal `run_end`), but with one-shot mode's fire-and-forget lifecycle—so `stdin` can be fed via `--parts`/`--messages` and closed immediately at EOF. Paired with `--emit-messages`, a stateless backend spawning `aip` per request inside an isolated VM/container gets live SSE forwarding *and* the final reconciled `AnyMessage[]` in one pass:
+`--emit-events` streams the exact same LF-delimited NDJSON `RunnerEvent` records as `--mode rpc` (`run_start` → canonical `RunnerEvent`s with `approval_needed` and `steer_applied` suppressed → terminal `run_end`), but with one-shot mode's fire-and-forget lifecycle—so `stdin` can be fed via `--parts`/`--messages` and closed immediately at EOF. Paired with `--emit-messages`, a stateless backend spawning `aip` per request inside an isolated VM/container gets live SSE forwarding *and* the final reconciled `AnyMessage[]` in one pass:
 
 ```js
 // One-shot SSE handler forwarding `aip --messages --auto-approve --emit-events --emit-messages`

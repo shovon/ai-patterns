@@ -1378,3 +1378,244 @@ test("issue #398: --mode rpc steer, clear_steer, get_state.queuedSteers, dropped
     env.cleanup();
   }
 });
+
+test("issue #398 PR #418 review fixes: pipelined prompt+steer, abort teardown rejection, post-close RPC teardown rejection, and applyQueuedSteers failure accounting", async () => {
+  const env = makeTempEnv("aip-steer-races-");
+  try {
+    // 1. Pipelined prompt + steer back-to-back on stdin (before waiting for run_start)
+    {
+      let turn = 0;
+      const catalog = makeFakeCatalog(async function* (messages) {
+        turn++;
+        if (turn === 1) {
+          yield textPart("turn1");
+          yield STOP;
+          return;
+        }
+        yield textPart(`got:${textOf(messages.at(-1)!)}`);
+        yield STOP;
+      });
+      const rpc = createRpcHarness(catalog, env.xdgPaths, {
+        cwd: env.cwd,
+        sessionFile: newSessionFile(env.cwd, env.xdgPaths),
+        initialModel: "anthropic",
+      });
+
+      // Write prompt and steer back-to-back without waiting for prompt ACK / run_start
+      const pId = rpc.send({ type: "prompt", input: "initial" });
+      const sId = rpc.send({ type: "steer", input: "pipelined nudge" });
+
+      const { record: pAck } = await rpc.waitFor(
+        (r): r is RpcResponse => r.type === "response" && r.id === pId,
+      );
+      const { record: sAck } = await rpc.waitFor(
+        (r): r is RpcResponse => r.type === "response" && r.id === sId,
+      );
+      assert.equal(pAck.ok, true);
+      assert.equal(sAck.ok, true);
+      assert.deepEqual(sAck.data, { queued: 1 });
+
+      const { record: end } = await rpc.waitFor(
+        (r): r is RpcRunEndEvent => r.type === "run_end",
+      );
+      assert.equal(end.status, "done");
+      assert.equal(end.droppedSteers, undefined);
+      const applied = rpc.records.find((r) => r.type === "steer_applied");
+      assert.ok(applied && applied.type === "steer_applied");
+      assert.equal(applied.input, "pipelined nudge");
+      assert.equal(applied.count, 1);
+      await rpc.close();
+    }
+
+    // 2. Steer arriving during abort teardown (while aborted tool is still unwinding) is rejected
+    {
+      const toolStarted = deferred();
+      const abortObserved = deferred();
+      const finishUnwind = deferred();
+
+      const slowUnwindTool = makeCustomTool("slow_unwind", async (_input, signal) => {
+        toolStarted.resolve();
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              abortObserved.resolve();
+              void finishUnwind.promise.then(resolve);
+            },
+            { once: true },
+          );
+        });
+        throw new Error("unwound after abort");
+      });
+
+      const catalog = makeFakeCatalog(async function* () {
+        yield { type: "tool_call", id: "c_slow", name: "slow_unwind", input: {} };
+        yield STOP;
+      });
+      const rpc = createRpcHarness(catalog, env.xdgPaths, {
+        cwd: env.cwd,
+        sessionFile: newSessionFile(env.cwd, env.xdgPaths),
+        initialModel: "anthropic",
+        tools: [slowUnwindTool],
+      });
+
+      const startIdx = rpc.records.length;
+      assert.equal((await rpc.sendAndAck({ type: "prompt", input: "run" })).ok, true);
+      await toolStarted.promise;
+      assert.deepEqual(okData(await rpc.sendAndAck({ type: "steer", input: "before-abort" })), {
+        queued: 1,
+      });
+
+      // Trigger abort; tool catches signal but stays unwinding until finishUnwind resolves
+      assert.equal((await rpc.sendAndAck({ type: "abort" })).ok, true);
+      await abortObserved.promise;
+
+      // Steer sent during abort teardown MUST be rejected and NOT increment queuedSteers or droppedSteers
+      const lateSteer = await rpc.sendAndAck({ type: "steer", input: "during-teardown" });
+      assert.equal(lateSteer.ok, false);
+      assert.equal(
+        (okData(await rpc.sendAndAck({ type: "get_state" })) as RpcStateData).queuedSteers,
+        0,
+      );
+
+      finishUnwind.resolve();
+      const { record: abEnd } = await rpc.waitFor(
+        (r): r is RpcRunEndEvent => r.type === "run_end",
+        startIdx,
+      );
+      assert.equal(abEnd.status, "aborted");
+      assert.equal(abEnd.droppedSteers, 1);
+      await rpc.close();
+    }
+
+    // 3. Post-ch.close() teardown rejection over --mode rpc (while stdout is backpressured)
+    {
+      const stdin = new PassThrough();
+      // Tiny highWaterMark + paused reader forces `output.write()` backpressure while `pump` finishes & closes `ch`
+      const stdout = new PassThrough({ highWaterMark: 16 });
+      const rawChunks: string[] = [];
+
+      let turn = 0;
+      const catalog = makeFakeCatalog(async function* (messages) {
+        turn++;
+        // Emit enough text chunks to trigger stdout backpressure so `pump` closes `ch` before `rpc.ts` drains `stdout`
+        for (let i = 0; i < 40; i++) {
+          yield textPart(`chunk-${i}-${"x".repeat(64)} `);
+        }
+        yield STOP;
+        void messages;
+      });
+
+      const server = createRpcServer(
+        catalog,
+        env.xdgPaths,
+        {
+          cwd: env.cwd,
+          sessionFile: newSessionFile(env.cwd, env.xdgPaths),
+          initialModel: "anthropic",
+        },
+        stdin,
+        stdout,
+      );
+
+      // Start prompt with stdout unconsumed (backpressured), wait long enough for `pump` to finish & close `ch`
+      stdin.write(`${JSON.stringify({ type: "prompt", id: "p1", input: "flood" })}\n`);
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Now send steer while `activeRun` is still set (blocked on `waitForDrain`), but `pump` already closed `ch`
+      stdin.write(`${JSON.stringify({ type: "steer", id: "s_late", input: "after close" })}\n`);
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Drain stdout and wait for run_end BEFORE closing stdin (EOF aborts active runs)
+      const sawRunEnd = deferred();
+      stdout.setEncoding("utf8");
+      stdout.on("data", (chunk: string) => {
+        rawChunks.push(chunk);
+        if (rawChunks.join("").includes('"type":"run_end"')) {
+          sawRunEnd.resolve();
+        }
+      });
+      await sawRunEnd.promise;
+      stdin.end();
+      await server.closed;
+
+      const records = rawChunks
+        .join("")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as RpcOutgoing);
+      const lateAck = records.find(
+        (r): r is RpcResponse => r.type === "response" && r.id === "s_late",
+      );
+      assert.ok(lateAck);
+      assert.equal(lateAck.ok, false);
+      assert.match(lateAck.error, /No active run accepting steer/);
+      const end = records.find((r): r is RpcRunEndEvent => r.type === "run_end");
+      assert.ok(end);
+      assert.equal(end.status, "done");
+      assert.equal(end.droppedSteers, undefined);
+      assert.equal(turn, 1);
+    }
+
+    // 4. applyQueuedSteers() failure in session.set() still accounts for droppedSteers
+    {
+      const started = deferred();
+      const release = deferred();
+      let mem: readonly AnyMessage[] = [];
+      let failNextUserSet = false;
+
+      const flakySession: DiskSession = {
+        file: join(env.dir, "flaky.json"),
+        messages: () => mem,
+        set: (next) => {
+          if (failNextUserSet && next.at(-1)?.from === "user") {
+            throw new Error("disk full on steer write");
+          }
+          mem = [...next];
+        },
+        commitTurn: (reply, results) => {
+          mem = attachTurn(mem, reply, results);
+        },
+        accept: () => {},
+        rollback: () => undefined,
+      };
+
+      const runner = createRunner({
+        cwd: env.cwd,
+        session: flakySession,
+        tools: [
+          makeCustomTool("work", async () => {
+            started.resolve();
+            await release.promise;
+            return "ok";
+          }),
+        ],
+        model: {
+          id: "test/m1",
+          price: ZERO_PRICE,
+          model: async function* () {
+            yield { type: "tool_call", id: "c1", name: "work", input: {} };
+            yield STOP;
+          },
+        },
+        autoApprove: true,
+      });
+
+      const events: RunnerEvent[] = [];
+      const p = (async () => {
+        for await (const ev of runner.run("start")) events.push(ev);
+      })();
+      await started.promise;
+      assert.equal(runner.steer("s1"), 1);
+      assert.equal(runner.steer("s2"), 2);
+      failNextUserSet = true;
+      release.resolve();
+
+      await assert.rejects(p, /disk full on steer write/);
+      assert.ok(!events.some((e) => e.type === "steer_applied"));
+      assert.equal(runner.consumeDroppedSteers(), 2);
+    }
+  } finally {
+    env.cleanup();
+  }
+});

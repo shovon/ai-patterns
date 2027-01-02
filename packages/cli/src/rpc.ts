@@ -482,6 +482,14 @@ export function createRpcServer(
       ...(sanitizedInput !== undefined && { input: sanitizedInput }),
     };
 
+    // Enter `Runner.drive()`'s synchronous preamble immediately (after `trace.startRun()`
+    // stamps `run_start`) so `acceptingSteers` is active before `handleLine` returns and
+    // pipelined `prompt` + `steer` commands never race. `createChannel()` buffers early
+    // events until consumed after `ack` and `run_start`.
+    const iter = startStream(ac.signal, trace)[Symbol.asyncIterator]();
+    const firstNext = iter.next();
+    firstNext.catch(() => {});
+
     const ack = sendOk(command, id, undefined, ac.signal);
 
     void (async () => {
@@ -491,19 +499,30 @@ export function createRpcServer(
       let validatedOutput: { readonly value: unknown } | undefined;
       let runError: unknown;
       let failed = false;
-      await ack;
-      await emitEvent(runStart, ac.signal);
+      let iterDone = false;
       try {
-        for await (const ev of startStream(ac.signal, trace)) {
-          const serialized = serializeRunnerEvent(ev);
-          if (!serialized) continue;
-          if (serialized.type === "approval_needed") {
-            approvalCall = serialized.call;
-            approvalAssessment = serialized.assessment;
-          } else if (serialized.type === "turn_end") {
-            lastEndReason = serialized.end.reason;
+        await ack;
+        await emitEvent(runStart, ac.signal);
+        try {
+          for (let step = await firstNext; ; step = await iter.next()) {
+            if (step.done) {
+              iterDone = true;
+              break;
+            }
+            const serialized = serializeRunnerEvent(step.value);
+            if (!serialized) continue;
+            if (serialized.type === "approval_needed") {
+              approvalCall = serialized.call;
+              approvalAssessment = serialized.assessment;
+            } else if (serialized.type === "turn_end") {
+              lastEndReason = serialized.end.reason;
+            }
+            await emitEvent(serialized, ac.signal);
           }
-          await emitEvent(serialized, ac.signal);
+        } finally {
+          if (!iterDone) {
+            await iter.return?.().catch(() => {});
+          }
         }
         if (
           options.shape !== undefined &&
