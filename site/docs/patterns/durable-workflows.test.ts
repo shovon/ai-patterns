@@ -698,7 +698,7 @@ export function startDurableCodingWorkflow(opts: {
         });
       }
     },
-    { makeId: nextAskId },
+    { makeId: nextAskId, now },
   );
 
   const branchSpans = (parentSpanId?: string) =>
@@ -941,6 +941,9 @@ test("durable spans + AskChannel survive worker eviction, out-of-order signals, 
   const deployAsk = byKindAndPath.get("form:lead>deploy")!;
   assert.ok(testsAsk && migAsk && deployAsk);
   assert.notEqual(testsAsk.askId, migAsk.askId);
+  assert.equal(testsAsk.openedAt, 1_700_000_000_000);
+  assert.equal(migAsk.openedAt, 1_700_000_000_000);
+  assert.equal(deployAsk.openedAt, 1_700_000_000_000);
 
   // Simulate worker crash / eviction overnight (abort scope & discard all in-memory promises).
   run1.evict(new Error("worker evicted"));

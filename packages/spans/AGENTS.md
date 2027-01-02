@@ -5,9 +5,9 @@ You are writing application or agent code with `@ai-patterns/spans` (not modifyi
 ## Key Exports
 
 - **Root entry (`@ai-patterns/spans` — zero Node imports, browser/edge safe):**
-  - `createSpans(ambient, onEvent, opts?)` — creates a span tracker (`spans.provider(label, provider)`, `spans.tool(...)`, `spans.currentId()`).
-  - `foldSpan(forest, event)`, `toRoseTree(forest, opts?)`, `agentDepth(forest, id)`, `breadcrumb(forest, id)`.
-  - `createAskChannel(getParentSpanId, onEvent, opts?)`, `askSchema` — bi-directional interactive prompt/approval channel scoped to active spans.
+  - `createSpans(ambient, onEvent, onSpanClose?, options?)` — creates a `SpanScope` (`spans.scope(name, provider)`, `spans.provider(name, provider)`, `spans.answer(answer)`, `spans.emit(detail, spanId?)`, `spans.currentId()`).
+  - `foldSpan(forest, event)`, `toRoseTree(forest, opts?)`, `agentDepth(forest, id)`, `breadcrumb(forest, id)`, `spanResult(node)`, `spanEnd(node)`.
+  - `createAskChannel<I, Meta = unknown>(getSpanId, onEvent?, options?)`, `askSchema` — bi-directional interactive prompt/approval channel scoped to active spans, supporting injectable `options.now`, `openedAt`/`closedAt` timing, portable `AskCancelCause`, and non-secret settlement `meta` on `respond` / `cancel` / `cancelBySpan` / `cancelAll`.
 - **Node/Bun/Deno/Workers entry (`@ai-patterns/spans/node`):**
   - `nodeAmbient()` — `AsyncLocalStorage`-backed `Ambient` context for automatic parent-span propagation across async tool and sub-agent calls.
 

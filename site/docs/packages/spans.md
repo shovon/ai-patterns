@@ -174,27 +174,73 @@ export const nodeAmbient: <T>() => Ambient<T>;
 ```ts
 export type InteractionMap = Record<string, { req: unknown; res: unknown }>;
 
-export type AskEvent<I extends InteractionMap> =
+export type AskCancelCause =
+  | "timeout"
+  | "abort"
+  | "cancel"
+  | "span_closed"
+  | "cancel_all";
+
+export type OpenAsk<I extends InteractionMap> = {
+  [K in keyof I]: {
+    readonly askId: string;
+    readonly spanId?: string;
+    readonly kind: K;
+    readonly req: I[K]["req"];
+    readonly openedAt: number;
+  };
+}[keyof I];
+
+export type AskEvent<I extends InteractionMap, Meta = unknown> =
   | ({ readonly type: "ask_open" } & OpenAsk<I>)
-  | {
+  | ({
       readonly type: "ask_closed";
       readonly askId: string;
       readonly spanId?: string;
-      readonly cancelled: boolean;
-    };
+      readonly kind: keyof I;
+      readonly openedAt: number;
+      readonly closedAt: number;
+      readonly meta?: Meta;
+    } & (
+      | { readonly cancelled: false; readonly cancelCause?: never }
+      | { readonly cancelled: true; readonly cancelCause: AskCancelCause }
+    ));
 
 export type CreateAskChannelOptions = {
   readonly makeId?: (info: {
     readonly spanId?: string;
     readonly kind: string;
   }) => string;
+  readonly now?: () => number;
 };
 
-export function createAskChannel<I extends InteractionMap>(
+export type AskChannel<I extends InteractionMap, Meta = unknown> = {
+  readonly ask: <K extends keyof I>(
+    kind: K,
+    req: I[K]["req"],
+    signal?: AbortSignal,
+    explicitSpanId?: string,
+  ) => Promise<I[K]["res"]>;
+  readonly respond: <K extends keyof I>(
+    askId: string,
+    res: I[K]["res"],
+    meta?: Meta,
+  ) => boolean;
+  readonly cancel: (askId: string, reason?: unknown, meta?: Meta) => boolean;
+  readonly cancelBySpan: (
+    spanId: string,
+    reason?: unknown,
+    meta?: Meta,
+  ) => void;
+  readonly cancelAll: (reason?: unknown, meta?: Meta) => void;
+  readonly pending: () => readonly OpenAsk<I>[];
+};
+
+export function createAskChannel<I extends InteractionMap, Meta = unknown>(
   getSpanId: () => string | undefined,
-  onEvent?: (event: AskEvent<I>) => void,
+  onEvent?: (event: AskEvent<I, Meta>) => void,
   options?: CreateAskChannelOptions,
-): AskChannel<I>;
+): AskChannel<I, Meta>;
 
 export function askSchema<const S extends object>(
   channel: { readonly ask: ... },
@@ -214,9 +260,10 @@ export function askSchema<const S extends object>(
 | **Unowned tool calls** | When `answer()` returns `null` (deferred tool call), `createSpans()` emits `span_discard` so `foldSpan()` deletes the tentative node instead of leaving an orphaned span. |
 | **Lazy `AsyncGenerator` binding** | `scope()` and `provider()` wrap iterator creation, `.next()`, and `.return()` inside `ambient.run()`, keeping `parentId` bound across `yield` boundaries and early consumer `break`. |
 | **Multiple concurrent asks** | `createAskChannel()` keys every parked prompt by unique `askId`, allowing a single tool span or parallel sub-agents to open multiple prompts concurrently and resolve them in any order. |
-| **JSON wire portability** | Every `SpanEvent` and `AskEvent` is plain JSON (`JSON.parse(JSON.stringify(ev))` preserves full tree and prompt reconstruction across IPC, SSE, WebSockets, and ACP). |
+| **JSON wire portability** | Every `SpanEvent` and `AskEvent` is plain JSON (`JSON.parse(JSON.stringify(ev))` preserves full tree and prompt reconstruction across IPC, SSE, WebSockets, and ACP). Keep custom `Detail` and `Meta` payloads plain JSON. |
 | **Cycle-safe total projection** | `toRoseTree(forest, { onCycle }?)` never drops nodes or crashes UIs on malformed forests: orphans promote to roots, and self-cycles or disconnected multi-node cycles are broken deterministically and reported to `onCycle` (which tests or strict pipelines can throw from). |
-| **Cancellation & cleanup** | Pre-aborted and in-flight `AbortSignal`s reject `ask()` immediately and emit `ask_closed` with `cancelled: true`; wiring `onSpanClose` to `asks.cancelBySpan` cleans up parked prompts if a span exits early. |
+| **Timing & non-secret settlement metadata** | `ask_open` stamps `openedAt: now()` before invoking `onEvent`, and `ask_closed` copies `kind` and `openedAt` alongside `closedAt: now()` so stateless exporters can compute human wait latency (`closedAt - openedAt`) without a side map. Optional settlement `meta?: Meta` on `respond()`, `cancel()`, `cancelBySpan()`, and `cancelAll()` is forwarded onto `ask_closed`, while raw `res` values and rejection `reason` messages are kept off `ask_closed` by default. |
+| **Cancellation & cleanup** | Pre-aborted `AbortSignal`s reject `ask()` immediately without calling `makeId()` or `now()` and emit no events. In-flight `AbortSignal`s emit `ask_closed` with `cancelled: true` and `cancelCause: "timeout"` (when `signal.reason?.name === "TimeoutError"`) or `"abort"`. `cancel()`, `cancelBySpan()`, and `cancelAll()` emit `cancelCause: "cancel"`, `"span_closed"`, and `"cancel_all"` respectively; wiring `onSpanClose` to `asks.cancelBySpan` cleans up parked prompts if a span exits early. |
 
 ## Related Pages
 

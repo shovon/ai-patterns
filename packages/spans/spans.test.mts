@@ -23,6 +23,8 @@ import {
   spanEnd,
   spanResult,
   toRoseTree,
+  type AskCancelCause,
+  type AskChannel,
   type AskEvent,
   type FormInteraction,
   type OpenAsk,
@@ -482,7 +484,7 @@ test("createSpans and createAskChannel support deterministic makeId and now hook
   type I = { approve: { req: string; res: boolean } };
   let tick = 1000;
   let forest: SpanForest<string> = new Map();
-  const seenAsks: string[] = [];
+  const seenAsks: AskEvent<I>[] = [];
 
   const spans = createSpans<string>(
     nodeAmbient(),
@@ -500,13 +502,14 @@ test("createSpans and createAskChannel support deterministic makeId and now hook
   const asks = createAskChannel<I>(
     () => spans.currentId(),
     (ev) => {
+      seenAsks.push(ev);
       if (ev.type === "ask_open") {
-        seenAsks.push(ev.askId);
         queueMicrotask(() => asks.respond(ev.askId, true));
       }
     },
     {
       makeId: ({ spanId, kind }) => `${spanId ?? "root"}:${kind}`,
+      now: () => (tick += 10),
     },
   );
 
@@ -529,11 +532,237 @@ test("createSpans and createAskChannel support deterministic makeId and now hook
   assert.equal(roots.length, 1);
   assert.equal(roots[0]!.node.id, "root/scope:lead");
   assert.equal(roots[0]!.node.startedAt, 1010);
-  assert.equal(roots[0]!.node.endedAt, 1040);
+  assert.equal(roots[0]!.node.endedAt, 1060);
   assert.equal(roots[0]!.children[0]!.node.id, "root/scope:lead/tool:call_7");
   assert.equal(roots[0]!.children[0]!.node.startedAt, 1020);
-  assert.equal(roots[0]!.children[0]!.node.endedAt, 1030);
-  assert.deepEqual(seenAsks, ["root/scope:lead/tool:call_7:approve"]);
+  assert.equal(roots[0]!.children[0]!.node.endedAt, 1050);
+  assert.deepEqual(seenAsks, [
+    {
+      type: "ask_open",
+      askId: "root/scope:lead/tool:call_7:approve",
+      spanId: "root/scope:lead/tool:call_7",
+      kind: "approve",
+      req: "bash",
+      openedAt: 1030,
+    },
+    {
+      type: "ask_closed",
+      askId: "root/scope:lead/tool:call_7:approve",
+      spanId: "root/scope:lead/tool:call_7",
+      kind: "approve",
+      openedAt: 1030,
+      closedAt: 1040,
+      cancelled: false,
+    },
+  ]);
+});
+
+test("AskEvent captures timing, cancelCause, and non-secret Meta with JSON round-trip and edge-case invariants", async () => {
+  type Interactions = FormInteraction & {
+    approve: { req: { readonly cmd: string }; res: { readonly token: string } };
+  };
+  // Interface without index signature verifies `Meta = unknown` acceptably types interfaces.
+  interface AuditMeta {
+    readonly actor: string;
+    readonly surface?: string;
+    readonly note?: string;
+  }
+
+  let clock = 5000;
+  let nowCalls = 0;
+  let makeIdCalls = 0;
+  const events: AskEvent<Interactions, AuditMeta>[] = [];
+
+  const asks: AskChannel<Interactions, AuditMeta> = createAskChannel<
+    Interactions,
+    AuditMeta
+  >(
+    () => undefined,
+    (ev) => {
+      events.push(ev);
+    },
+    {
+      makeId: ({ kind }) => `a-${++makeIdCalls}-${kind}`,
+      now: () => {
+        nowCalls++;
+        return (clock += 100);
+      },
+    },
+  );
+
+  // 1. Pre-aborted AbortSignal rejects immediately with zero events, makeId, or now calls.
+  const preAborted = new AbortController();
+  preAborted.abort(new DOMException("already aborted", "AbortError"));
+  await assert.rejects(
+    asks.ask("approve", { cmd: "rm -rf /" }, preAborted.signal),
+    /already aborted/,
+  );
+  assert.equal(events.length, 0);
+  assert.equal(makeIdCalls, 0);
+  assert.equal(nowCalls, 0);
+
+  // 2. respond() with Meta records openedAt/closedAt/kind/meta without leaking raw `res`.
+  const pRespond = asks.ask("approve", { cmd: "npm test" }, undefined, "span-1");
+  const pendingSnap = asks.pending();
+  assert.equal(pendingSnap.length, 1);
+  assert.equal(pendingSnap[0]!.openedAt, 5100);
+
+  const secretReply = { token: "super-secret-token-123" };
+  assert.equal(
+    asks.respond("a-1-approve", secretReply, {
+      actor: "alice",
+      surface: "tui",
+    }),
+    true,
+  );
+  assert.deepEqual(await pRespond, secretReply);
+
+  const closedRespond = events.at(-1)!;
+  assert.equal(closedRespond.type, "ask_closed");
+  assert.equal(closedRespond.cancelled, false);
+  assert.equal("cancelCause" in closedRespond, false);
+  assert.equal(closedRespond.kind, "approve");
+  assert.equal(closedRespond.openedAt, 5100);
+  assert.equal(closedRespond.closedAt, 5200);
+  assert.deepEqual(closedRespond.meta, { actor: "alice", surface: "tui" });
+  assert.equal(JSON.stringify(closedRespond).includes("super-secret-token-123"), false);
+
+  // 3. Duplicate or unknown respond()/cancel() with meta returns false, emits no event, and does not invoke now().
+  const nowBeforeDup = nowCalls;
+  const eventsBeforeDup = events.length;
+  assert.equal(
+    asks.respond("a-1-approve", secretReply, { actor: "dup" }),
+    false,
+  );
+  assert.equal(
+    asks.cancel("a-1-approve", new Error("late"), { actor: "dup" }),
+    false,
+  );
+  assert.equal(
+    asks.respond("does-not-exist", secretReply, { actor: "ghost" }),
+    false,
+  );
+  assert.equal(
+    asks.cancel("does-not-exist", undefined, { actor: "ghost" }),
+    false,
+  );
+  assert.equal(nowCalls, nowBeforeDup);
+  assert.equal(events.length, eventsBeforeDup);
+
+  // 4. Explicit cancel() with non-Error / Symbol reason and meta.
+  const symReason = Symbol("internal-cancel-secret");
+  const pCancel = asks.ask("approve", { cmd: "git push" }, undefined, "span-2");
+  assert.equal(
+    asks.cancel("a-2-approve", symReason, { actor: "bob", note: "denied" }),
+    true,
+  );
+  await assert.rejects(pCancel, (err) => err === symReason);
+  const closedCancel = events.at(-1)!;
+  assert.equal(closedCancel.type, "ask_closed");
+  assert.equal(closedCancel.cancelled, true);
+  if (closedCancel.type === "ask_closed" && closedCancel.cancelled) {
+    const cause: AskCancelCause = closedCancel.cancelCause;
+    assert.equal(cause, "cancel");
+  }
+  assert.deepEqual(closedCancel.meta, { actor: "bob", note: "denied" });
+
+  // 5. cancelBySpan() with plain-object reason and meta.
+  const objReason = { secret: "db-password-leak" };
+  const pSpan = asks.ask("approve", { cmd: "migrate" }, undefined, "span-3");
+  asks.cancelBySpan("span-3", objReason, { actor: "system" });
+  await assert.rejects(pSpan, (err) => err === objReason);
+  const closedSpan = events.at(-1)!;
+  assert.equal(closedSpan.type, "ask_closed");
+  assert.equal(closedSpan.cancelCause, "span_closed");
+  assert.deepEqual(closedSpan.meta, { actor: "system" });
+  assert.equal(JSON.stringify(closedSpan).includes("db-password-leak"), false);
+
+  // 6. cancelAll() with Error message (must not leak internal message) and undefined reason + meta.
+  const pAll1 = asks.ask("approve", { cmd: "a" });
+  const pAll2 = asks.ask("approve", { cmd: "b" });
+  asks.cancelAll(new Error("internal-stack-secret"), { actor: "shutdown" });
+  await assert.rejects(pAll1, /internal-stack-secret/);
+  await assert.rejects(pAll2, /internal-stack-secret/);
+  const closedAll = events.slice(-2);
+  for (const ev of closedAll) {
+    assert.equal(ev.type, "ask_closed");
+    assert.equal(ev.cancelCause, "cancel_all");
+    assert.equal("spanId" in ev, false);
+    assert.deepEqual(ev.meta, { actor: "shutdown" });
+    assert.equal(JSON.stringify(ev).includes("internal-stack-secret"), false);
+  }
+
+  const pAllDefault = asks.ask("approve", { cmd: "c" });
+  asks.cancelAll(undefined, { actor: "default-shutdown" });
+  await assert.rejects(
+    pAllDefault,
+    (err) => err instanceof DOMException && err.name === "AbortError",
+  );
+  const closedAllDefault = events.at(-1)!;
+  assert.equal(closedAllDefault.type, "ask_closed");
+  assert.equal(closedAllDefault.cancelCause, "cancel_all");
+  assert.deepEqual(closedAllDefault.meta, { actor: "default-shutdown" });
+
+  // 7. In-flight AbortController.abort() (including Symbol reason) -> cancelCause: "abort", no meta key.
+  const ac = new AbortController();
+  const symAbort = Symbol("abort-sym");
+  const pAbort = asks.ask("approve", { cmd: "wait" }, ac.signal);
+  ac.abort(symAbort);
+  await assert.rejects(pAbort, (err) => err === symAbort);
+  const closedAbort = events.at(-1)!;
+  assert.equal(closedAbort.type, "ask_closed");
+  assert.equal(closedAbort.cancelCause, "abort");
+  assert.equal("meta" in closedAbort, false);
+
+  // 8. In-flight AbortSignal.timeout() -> portable cancelCause: "timeout".
+  const pTimeout = asks.ask(
+    "approve",
+    { cmd: "slow" },
+    AbortSignal.timeout(10),
+  );
+  await assert.rejects(pTimeout, (err) =>
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "TimeoutError",
+  );
+  const closedTimeout = events.at(-1)!;
+  assert.equal(closedTimeout.type, "ask_closed");
+  assert.equal(closedTimeout.cancelCause, "timeout");
+  assert.equal("meta" in closedTimeout, false);
+
+  // 9. Every emitted AskEvent round-trips cleanly through JSON with exact key fidelity.
+  assert.deepEqual(JSON.parse(JSON.stringify(events)), events);
+});
+
+test("synchronous respond() inside ask_open callback captures openedAt before closedAt", async () => {
+  type I = { confirm: { req: string; res: boolean } };
+  let tick = 100;
+  const log: AskEvent<I>[] = [];
+
+  const asks = createAskChannel<I>(
+    () => "span-sync",
+    (ev) => {
+      log.push(ev);
+      if (ev.type === "ask_open") {
+        asks.respond(ev.askId, true);
+      }
+    },
+    { now: () => ++tick },
+  );
+
+  const ok = await asks.ask("confirm", "proceed?");
+  assert.equal(ok, true);
+  assert.equal(log.length, 2);
+  const [openEv, closeEv] = log;
+  assert.equal(openEv!.type, "ask_open");
+  assert.equal(closeEv!.type, "ask_closed");
+  if (openEv!.type === "ask_open" && closeEv!.type === "ask_closed") {
+    assert.equal(openEv.openedAt, 101);
+    assert.equal(closeEv.openedAt, 101);
+    assert.equal(closeEv.closedAt, 102);
+    assert.ok(closeEv.openedAt < closeEv.closedAt);
+  }
 });
 
 // Typed Ends flow through `spans.provider` and `spans.scope` into `collect()` (#143).
