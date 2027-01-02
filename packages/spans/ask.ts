@@ -6,6 +6,14 @@ import { parse, type Infer } from "@ai-patterns/conversation";
 /** Catalog of typed interactive prompts: each key maps request payload to reply type. */
 export type InteractionMap = Record<string, { req: unknown; res: unknown }>;
 
+/** Portable machine-readable cause for a cancelled `ask_closed` event. */
+export type AskCancelCause =
+  | "timeout"
+  | "abort"
+  | "cancel"
+  | "span_closed"
+  | "cancel_all";
+
 /** Snapshot of an open interactive prompt parked on a span. */
 export type OpenAsk<I extends InteractionMap> = {
   [K in keyof I]: {
@@ -13,21 +21,28 @@ export type OpenAsk<I extends InteractionMap> = {
     readonly spanId?: string;
     readonly kind: K;
     readonly req: I[K]["req"];
+    readonly openedAt: number;
   };
 }[keyof I];
 
 /** Plain JSON-serializable prompt lifecycle event. */
-export type AskEvent<I extends InteractionMap> =
+export type AskEvent<I extends InteractionMap, Meta = unknown> =
   | ({ readonly type: "ask_open" } & OpenAsk<I>)
-  | {
+  | ({
       readonly type: "ask_closed";
       readonly askId: string;
       readonly spanId?: string;
-      readonly cancelled: boolean;
-    };
+      readonly kind: keyof I;
+      readonly openedAt: number;
+      readonly closedAt: number;
+      readonly meta?: Meta;
+    } & (
+      | { readonly cancelled: false; readonly cancelCause?: never }
+      | { readonly cancelled: true; readonly cancelCause: AskCancelCause }
+    ));
 
 /** Channel returned by `createAskChannel()`. */
-export type AskChannel<I extends InteractionMap> = {
+export type AskChannel<I extends InteractionMap, Meta = unknown> = {
   /** Suspends the calling async branch until `respond(askId, res)`, `cancel()`, or `signal` abort. */
   readonly ask: <K extends keyof I>(
     kind: K,
@@ -39,13 +54,18 @@ export type AskChannel<I extends InteractionMap> = {
   readonly respond: <K extends keyof I>(
     askId: string,
     res: I[K]["res"],
+    meta?: Meta,
   ) => boolean;
   /** Rejects the parked `askId`. Returns `false` if already settled or unknown. */
-  readonly cancel: (askId: string, reason?: unknown) => boolean;
+  readonly cancel: (askId: string, reason?: unknown, meta?: Meta) => boolean;
   /** Rejects all open asks associated with `spanId` (wire into `createSpans`'s `onSpanClose`). */
-  readonly cancelBySpan: (spanId: string, reason?: unknown) => void;
+  readonly cancelBySpan: (
+    spanId: string,
+    reason?: unknown,
+    meta?: Meta,
+  ) => void;
   /** Rejects all currently open asks. */
-  readonly cancelAll: (reason?: unknown) => void;
+  readonly cancelAll: (reason?: unknown, meta?: Meta) => void;
   /** Returns a snapshot of all currently parked asks. */
   readonly pending: () => readonly OpenAsk<I>[];
 };
@@ -60,6 +80,12 @@ type ParkedAsk<I extends InteractionMap> = {
 const abortedError = (signal?: AbortSignal): unknown =>
   signal?.reason ?? new DOMException("Aborted", "AbortError");
 
+const isTimeoutError = (reason: unknown): boolean =>
+  typeof reason === "object" &&
+  reason !== null &&
+  "name" in reason &&
+  (reason as { readonly name?: unknown }).name === "TimeoutError";
+
 /** Optional customization hooks for `createAskChannel()`. */
 export type CreateAskChannelOptions = {
   /**
@@ -70,38 +96,56 @@ export type CreateAskChannelOptions = {
     readonly spanId?: string;
     readonly kind: string;
   }) => string;
+  /** Custom clock returning epoch milliseconds (defaults to `Date.now`). */
+  readonly now?: () => number;
 };
 
 /**
  * Creates a bi-directional prompt channel correlated with `getSpanId()`.
  * Supports multiple concurrent asks within the same span or across parallel sub-agents.
  */
-export function createAskChannel<I extends InteractionMap>(
+export function createAskChannel<I extends InteractionMap, Meta = unknown>(
   getSpanId: () => string | undefined,
-  onEvent?: (event: AskEvent<I>) => void,
+  onEvent?: (event: AskEvent<I, Meta>) => void,
   options?: CreateAskChannelOptions,
-): AskChannel<I> {
+): AskChannel<I, Meta> {
   let seq = 0;
+  const now = options?.now ?? Date.now;
   const makeId = options?.makeId ?? (() => `ask-${++seq}`);
   const parked = new Map<string, ParkedAsk<I>>();
 
   const settle = (
     askId: string,
-    mode: "resolve" | "reject",
-    value: unknown,
+    outcome:
+      | { readonly mode: "resolve"; readonly value: unknown }
+      | {
+          readonly mode: "reject";
+          readonly value: unknown;
+          readonly cancelCause: AskCancelCause;
+        },
+    meta?: Meta,
   ): boolean => {
     const entry = parked.get(askId);
     if (!entry) return false;
     parked.delete(askId);
     entry.cleanup();
-    onEvent?.({
-      type: "ask_closed",
+    const closedAt = now();
+    const base = {
+      type: "ask_closed" as const,
       askId,
       ...(entry.open.spanId !== undefined && { spanId: entry.open.spanId }),
-      cancelled: mode === "reject",
-    });
-    if (mode === "resolve") entry.resolve(value);
-    else entry.reject(value);
+      kind: entry.open.kind,
+      openedAt: entry.open.openedAt,
+      closedAt,
+      ...(meta !== undefined && { meta }),
+    };
+    if (outcome.mode === "resolve") {
+      onEvent?.({ ...base, cancelled: false });
+      entry.resolve(outcome.value);
+    } else {
+      onEvent?.({ ...base, cancelled: true, cancelCause: outcome.cancelCause });
+      entry.reject(outcome.value);
+    }
     return true;
   };
 
@@ -121,14 +165,21 @@ export function createAskChannel<I extends InteractionMap>(
         ...(spanId !== undefined && { spanId }),
         kind: String(kind),
       });
+      const openedAt = now();
       const openInfo = {
         askId,
         ...(spanId !== undefined && { spanId }),
         kind,
         req,
+        openedAt,
       } as OpenAsk<I>;
 
-      const onAbort = () => settle(askId, "reject", abortedError(signal));
+      const onAbort = () =>
+        settle(askId, {
+          mode: "reject",
+          value: abortedError(signal),
+          cancelCause: isTimeoutError(signal?.reason) ? "timeout" : "abort",
+        });
       signal?.addEventListener("abort", onAbort, { once: true });
 
       parked.set(askId, {
@@ -143,26 +194,43 @@ export function createAskChannel<I extends InteractionMap>(
 
   return {
     ask,
-    respond: (askId, res) => settle(askId, "resolve", res),
-    cancel: (askId, reason) =>
-      settle(askId, "reject", reason ?? new DOMException("Cancelled", "AbortError")),
-    cancelBySpan(spanId, reason) {
+    respond: (askId, res, meta) =>
+      settle(askId, { mode: "resolve", value: res }, meta),
+    cancel: (askId, reason, meta) =>
+      settle(
+        askId,
+        {
+          mode: "reject",
+          value: reason ?? new DOMException("Cancelled", "AbortError"),
+          cancelCause: "cancel",
+        },
+        meta,
+      ),
+    cancelBySpan(spanId, reason, meta) {
       for (const [askId, entry] of [...parked]) {
         if (entry.open.spanId === spanId) {
           settle(
             askId,
-            "reject",
-            reason ?? new DOMException("Span closed", "AbortError"),
+            {
+              mode: "reject",
+              value: reason ?? new DOMException("Span closed", "AbortError"),
+              cancelCause: "span_closed",
+            },
+            meta,
           );
         }
       }
     },
-    cancelAll(reason) {
+    cancelAll(reason, meta) {
       for (const askId of [...parked.keys()]) {
         settle(
           askId,
-          "reject",
-          reason ?? new DOMException("Cancelled", "AbortError"),
+          {
+            mode: "reject",
+            value: reason ?? new DOMException("Cancelled", "AbortError"),
+            cancelCause: "cancel_all",
+          },
+          meta,
         );
       }
     },

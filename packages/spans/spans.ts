@@ -29,6 +29,7 @@ export {
 export {
   askSchema,
   createAskChannel,
+  type AskCancelCause,
   type AskChannel,
   type AskEvent,
   type CreateAskChannelOptions,
