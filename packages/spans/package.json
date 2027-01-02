@@ -1,6 +1,6 @@
 {
   "name": "@ai-patterns/spans",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Rose Tree execution spans (`createSpans`, `foldSpan`, `toRoseTree`) and bi-directional `AskChannel` for @ai-patterns/conversation.",
   "license": "MIT",
   "homepage": "https://shovon.github.io/ai-patterns/",
